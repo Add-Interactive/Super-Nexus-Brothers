@@ -7,9 +7,11 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
@@ -27,9 +29,12 @@ import java.util.Locale;
 import java.util.Random;
 
 /**
- * Super Nexus Brothers v0.1 — one Canvas view, three screens (LOAD / MAP / LEVEL),
- * all art original and drawn in code as chunky pixels. Real installed apps are the
- * collectible icons standing on platforms; gear-turtles patrol and react to touch.
+ * Super Nexus Brothers v0.2 — one Canvas view, three screens (LOAD / MAP / LEVEL).
+ * v0.2: rendered pixel-art zone backgrounds + chroma-keyed rendered sprites for the
+ * hero, gear-turtles and the loading-screen cast; full-screen seeded level layouts
+ * (staircase platform chains from the ground to near the HUD), zone props, textured
+ * ground, ambient particles. Real installed apps are the collectible icons standing
+ * on platforms; gear-turtles patrol and react to touch. All art is original.
  */
 public class GameView extends View {
     // ---------- screens ----------
@@ -83,6 +88,15 @@ public class GameView extends View {
         new LevelDef("Final Star Gate",     "STAR NEXUS CASTLE",1013,6, 1.55f, 0xFF04081C, 0xFF1B2550, 0xFF121C3E, 0xFF4252A2, 0xFF28243C, 0xFF201C30),
     };
 
+    // platform styles: 0 classic, 1 brick, 2 metal plate, 3 cloud, 4 wood, 5 crystal-stone
+    static final int[][] STYLE_POOLS = {
+        {1, 4, 0, 1},   // Pixel Plains
+        {5, 2, 5, 0},   // Circuit Caverns
+        {3, 2, 3, 4},   // Sky Circuit
+        {2, 4, 2, 1},   // Gearworks Depths
+        {5, 1, 5, 2},   // Star Nexus Castle
+    };
+
     // ---------- shared state ----------
     final MainActivity host;
     final SharedPreferences prefs;
@@ -109,7 +123,8 @@ public class GameView extends View {
 
     // ---------- level runtime ----------
     int curLevel = 0;
-    static class Plat { float x, y, w; }   // y = top surface, cell coords
+    static class Plat { float x, y, w; int style; boolean chain; }   // y = top surface, cell coords
+    static class Prop { float x, y; int type; float ph; }  // decorative prop standing on a surface (y = surface)
     final List<Plat> plats = new ArrayList<>();
     static class Block { float x, y; float bump = 0f; boolean used = false; }
     final List<Block> blocks = new ArrayList<>();
@@ -132,6 +147,26 @@ public class GameView extends View {
     // clouds / stars per level
     final List<float[]> clouds = new ArrayList<>(); // x,y,w,speed
     final List<float[]> stars = new ArrayList<>();
+    final List<Prop> props = new ArrayList<>();
+    final List<Particle> amb = new ArrayList<>();   // ambient zone particles (pollen, embers, motes...)
+    float ambClock = 0f;
+
+    // ---------- rendered art (v0.2) ----------
+    Bitmap[] bgZone = new Bitmap[5];
+    Bitmap bgMapBmp;
+    Bitmap heroIdle, heroWalk1, heroWalk2, heroJump, turtleBmp, shellBmp;
+    Bitmap castBolt, castNova, castGearbeard, castVex;
+    final Paint bmpPaint = new Paint();
+    final Rect bmpSrc = new Rect();
+    final RectF bmpDst = new RectF();
+    static final String[] CAST_NAMES = {"PAX", "BOLT", "CAPTAIN NOVA", "GEARBEARD", "VEX"};
+    static final String[] CAST_LINES = {
+        "PAX: CURIOUS, BRAVE, FIRST TO TAP A MYSTERY BLOCK.",
+        "BOLT: BEEPS WHEN TREASURE IS NEAR. IT IS ALWAYS NEAR.",
+        "CAPTAIN NOVA: NAPS BETWEEN GALAXIES. LANDS ON HER FEET IN ALL OF THEM.",
+        "GEARBEARD: OLDEST TURTLE IN THE DEPTHS. UNDEFEATED AT SHELL CHESS.",
+        "VEX: FAST, SMUG, ALWAYS AHEAD - UNTIL THE FLAG."
+    };
 
     // ---------- apps overlay ----------
     boolean appsOpen = false;
@@ -149,7 +184,45 @@ public class GameView extends View {
         tp.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
         tp.setAntiAlias(false);
         p.setAntiAlias(false);
+        bmpPaint.setFilterBitmap(true);
+        bmpPaint.setAntiAlias(false);
+        loadArt();
         loadApps();
+    }
+
+    Bitmap decode(int id) {
+        try { return BitmapFactory.decodeResource(host.getResources(), id); }
+        catch (Exception e) { return null; }
+    }
+    void loadArt() {
+        bgZone[0] = decode(R.drawable.bg_zone1);
+        bgZone[1] = decode(R.drawable.bg_zone2);
+        bgZone[2] = decode(R.drawable.bg_zone3);
+        bgZone[3] = decode(R.drawable.bg_zone4);
+        bgZone[4] = decode(R.drawable.bg_zone5);
+        bgMapBmp = decode(R.drawable.bg_map);
+        heroIdle = decode(R.drawable.hero_idle);
+        heroWalk1 = decode(R.drawable.hero_walk1);
+        heroWalk2 = decode(R.drawable.hero_walk2);
+        heroJump = decode(R.drawable.hero_jump);
+        turtleBmp = decode(R.drawable.turtle_walk);
+        shellBmp = decode(R.drawable.turtle_shell);
+        castBolt = decode(R.drawable.cast_bolt);
+        castNova = decode(R.drawable.cast_nova);
+        castGearbeard = decode(R.drawable.cast_gearbeard);
+        castVex = decode(R.drawable.cast_vex);
+    }
+
+    /** Draw a bitmap anchored by its bottom-center at (cxCells, feetCells), height hCells, optional flip. */
+    void drawBmp(Canvas cv, Bitmap b, float cxCells, float feetCells, float hCells, boolean flip) {
+        if (b == null) return;
+        float hPx = hCells * C;
+        float wPx = hPx * b.getWidth() / (float) b.getHeight();
+        float cxPx = cxCells * C, feetPx = feetCells * C;
+        bmpSrc.set(0, 0, b.getWidth(), b.getHeight());
+        if (flip) bmpDst.set(cxPx + wPx / 2f, feetPx - hPx, cxPx - wPx / 2f, feetPx);
+        else bmpDst.set(cxPx - wPx / 2f, feetPx - hPx, cxPx + wPx / 2f, feetPx);
+        cv.drawBitmap(b, bmpSrc, bmpDst, bmpPaint);
     }
 
     void onHostResume() { battClock = 9f; }
@@ -210,26 +283,59 @@ public class GameView extends View {
         curLevel = idx;
         LevelDef d = LEVELS[idx];
         Random r = new Random(d.seed);
-        plats.clear(); blocks.clear(); spots.clear(); turtles.clear(); parts.clear(); clouds.clear(); stars.clear();
-        // floating platforms: 4 tiers
-        float[] tierY = { groundY - 6, groundY - 12, groundY - 18, groundY - 24 };
-        for (int t = 0; t < tierY.length; t++) {
-            if (tierY[t] < 10) continue;
-            int n = 1 + r.nextInt(2);
-            for (int k = 0; k < n; k++) {
-                Plat pl = new Plat();
-                pl.w = 8 + r.nextInt(8);
-                pl.x = 2 + r.nextInt(Math.max(4, COLS - 4 - (int) pl.w));
-                pl.y = tierY[t];
-                plats.add(pl);
+        plats.clear(); blocks.clear(); spots.clear(); turtles.clear(); parts.clear(); clouds.clear(); stars.clear(); props.clear(); amb.clear();
+        // FULL-SCREEN layout (v0.2): a guaranteed staircase chain of platforms climbs
+        // from the ground to just under the HUD (tier gap 5.1 cells < max jump ~5.9),
+        // chain centres drift at most 9 cells per tier so every step is reachable;
+        // extra seeded platforms fill each tier. The flag stays on the ground.
+        int zone = idx / 4;
+        int[] stylePool = STYLE_POOLS[zone];
+        float tierGap = 5.1f;
+        float chainCx = 6 + r.nextFloat() * 10;
+        List<Plat> chain = new ArrayList<>();
+        for (float ty = groundY - tierGap; ty >= 9.5f; ty -= tierGap) {
+            Plat cp = new Plat();
+            cp.w = 10 + r.nextInt(5);
+            chainCx += (r.nextFloat() * 2f - 1f) * 9f;
+            cp.x = Math.max(2, Math.min(COLS - 2 - cp.w, chainCx - cp.w / 2f));
+            cp.y = ty;
+            cp.chain = true;
+            cp.style = stylePool[r.nextInt(stylePool.length)];
+            plats.add(cp); chain.add(cp);
+            chainCx = cp.x + cp.w / 2f;
+            if (r.nextFloat() < 0.6f) {
+                Plat ex = new Plat();
+                ex.w = 7 + r.nextInt(7);
+                ex.x = 2 + r.nextFloat() * Math.max(4, COLS - 4 - ex.w);
+                ex.y = ty;
+                ex.style = stylePool[r.nextInt(stylePool.length)];
+                if (ex.x + ex.w < cp.x - 2 || ex.x > cp.x + cp.w + 2) plats.add(ex);
             }
         }
-        // collectible icons: real apps, offset per level so each level shows a different set
+        // decorative props: on platforms (at the ends, clear of icons) and along the ground
+        for (Plat pl : plats) {
+            if (r.nextFloat() < 0.55f) {
+                Prop pr = new Prop();
+                pr.x = r.nextBoolean() ? pl.x + 0.9f : pl.x + pl.w - 1.9f;
+                pr.y = pl.y; pr.type = r.nextInt(4); pr.ph = r.nextFloat() * 6.28f;
+                props.add(pr);
+            }
+        }
+        for (int i = 0; i < 10; i++) {
+            Prop pr = new Prop();
+            pr.x = 2.5f + r.nextFloat() * (COLS - 12);
+            pr.y = groundY; pr.type = r.nextInt(4); pr.ph = r.nextFloat() * 6.28f;
+            props.add(pr);
+        }
+        // collectible icons: real apps spread across the whole layout — chain platforms
+        // first (guaranteed reachable), then extra platforms, then the ground.
         if (!apps.isEmpty()) {
             int start = (idx * 7) % apps.size();
-            List<Plat> surfaces = new ArrayList<>(plats);
-            // ground spots too
-            int count = Math.min(apps.size(), surfaces.size() + 4);
+            List<Plat> surfaces = new ArrayList<>();
+            for (int i = 0; i < chain.size(); i += 2) surfaces.add(chain.get(i));
+            for (Plat pl : plats) if (!pl.chain) surfaces.add(pl);
+            int groundSpots = 4;
+            int count = Math.min(apps.size(), Math.min(26, surfaces.size() + groundSpots));
             for (int i = 0; i < count; i++) {
                 IconSpot s = new IconSpot();
                 s.app = apps.get((start + i) % apps.size());
@@ -238,21 +344,22 @@ public class GameView extends View {
                     s.x = s.plat.x + s.plat.w / 2f;
                     s.y = s.plat.y;
                 } else {
+                    int gi = i - surfaces.size();
                     s.plat = null;
-                    s.x = 8 + (i - surfaces.size()) * 11 + r.nextInt(3);
+                    s.x = 6 + gi * (COLS - 14) / (float) Math.max(1, groundSpots - 1) + r.nextInt(2);
                     s.y = groundY;
                 }
                 spots.add(s);
             }
         }
-        // Nexus blocks: 3 per level (2 over ground, 1 over a platform)
-        for (int i = 0; i < 3; i++) {
+        // Nexus blocks: 4 per level (2 over ground, 2 over platforms)
+        for (int i = 0; i < 4; i++) {
             Block b = new Block();
-            if (i == 2 && !plats.isEmpty()) {
+            if (i >= 2 && !plats.isEmpty()) {
                 Plat pl = plats.get(r.nextInt(plats.size()));
                 b.x = pl.x + pl.w / 2f - 1.5f; b.y = pl.y - 5;
             } else {
-                b.x = 10 + i * 15 + r.nextInt(4); b.y = groundY - 5;
+                b.x = 8 + i * 16 + r.nextInt(4); b.y = groundY - 5;
             }
             blocks.add(b);
         }
@@ -321,6 +428,36 @@ public class GameView extends View {
     void updateLevel(float dt) {
         LevelDef d = LEVELS[curLevel];
         for (float[] cl : clouds) { cl[0] += cl[3] * dt; if (cl[0] > COLS + 8) cl[0] = -10; }
+        // ambient zone particles (v0.2): pollen / motes / sky sparkles / embers / starfall
+        ambClock -= dt;
+        if (ambClock <= 0 && amb.size() < 42) {
+            ambClock = 0.22f;
+            Particle pt = new Particle();
+            int z = curLevel / 4;
+            pt.x = (float) Math.random() * COLS;
+            pt.size = 0.3f + (float) Math.random() * 0.4f;
+            if (z == 3) {            // Gearworks: embers rise off the ground
+                pt.y = groundY + 2; pt.vy = -4f - (float) Math.random() * 5f; pt.vx = (float) (Math.random() - 0.5) * 1.5f;
+                pt.life = pt.max = 2.2f + (float) Math.random() * 1.6f; pt.color = 0xFFFF8C3A;
+            } else if (z == 1) {     // Caverns: glowing motes drift up
+                pt.y = rows - 2; pt.vy = -1.2f - (float) Math.random(); pt.vx = (float) (Math.random() - 0.5);
+                pt.life = pt.max = 4f + (float) Math.random() * 3f; pt.color = 0xFF6FF5E0;
+            } else if (z == 4) {     // Castle: star sparkle falls slowly
+                pt.y = 6; pt.vy = 0.8f + (float) Math.random(); pt.vx = (float) (Math.random() - 0.5);
+                pt.life = pt.max = 4f + (float) Math.random() * 3f; pt.color = 0xFFDCE9FF;
+            } else {                 // Plains pollen / Sky sparkles drift across
+                pt.y = 6 + (float) Math.random() * Math.max(4, groundY - 12); pt.vy = 0.3f; pt.vx = 0.8f + (float) Math.random();
+                pt.life = pt.max = 5f + (float) Math.random() * 3f; pt.color = z == 0 ? 0xFFFFF2A8 : 0xFFFFC7E8;
+            }
+            amb.add(pt);
+        }
+        for (int i = amb.size() - 1; i >= 0; i--) {
+            Particle pt = amb.get(i);
+            pt.life -= dt;
+            pt.x += (pt.vx + (float) Math.sin(time * 1.7f + pt.y) * 0.4f) * dt;
+            pt.y += pt.vy * dt;
+            if (pt.life <= 0 || pt.y < 4 || pt.y > rows + 1) amb.remove(i);
+        }
         // hero physics
         if (hTarget != null) {
             float dx = hTarget - hx;
@@ -666,9 +803,22 @@ public class GameView extends View {
         bigTitle(cv, "NEXUS", COLS / 2f, rows * 0.20f + 5.4f, 4.6f, 0xFF2EC4B6, 0xFF0B4F47);
         bigTitle(cv, "BROTHERS", COLS / 2f, rows * 0.20f + 10.8f, 4.6f, 0xFFFF9F1C, 0xFF7A3400);
         text(cv, "A PIXEL WORLD THAT IS YOUR PHONE", COLS / 2f, rows * 0.20f + 15.6f, 1.35f, 0xFFDFF3FF, Paint.Align.CENTER);
-        // hero + turtle mascots
-        drawHero(cv, COLS * 0.30f, rows - 6, true, 0);
-        drawTurtle(cv, COLS * 0.62f, rows - 6, -1, 0, time);
+        // THE CAST (v0.2): five original characters lined up on the ground strip,
+        // each with a name label. Falls back to the v0.1 mascots if art is missing.
+        if (heroIdle != null && castBolt != null && castNova != null && castGearbeard != null && castVex != null) {
+            float gy = rows - 6;
+            float[] castX = {COLS * 0.13f, COLS * 0.315f, COLS * 0.50f, COLS * 0.685f, COLS * 0.87f};
+            Bitmap[] castB = {heroIdle, castBolt, castNova, castGearbeard, castVex};
+            float[] castH = {10.5f, 8.5f, 10f, 8.2f, 10.5f};
+            for (int i = 0; i < 5; i++) {
+                float bob = (float) Math.sin(time * 2 + i * 1.3f) * 0.15f;
+                drawBmp(cv, castB[i], castX[i], gy - bob, castH[i], false);
+                text(cv, CAST_NAMES[i], castX[i], gy + 2.3f, 1.0f, 0xFFFFD23F, Paint.Align.CENTER);
+            }
+        } else {
+            drawHero(cv, COLS * 0.30f, rows - 6, true, 0);
+            drawTurtle(cv, COLS * 0.62f, rows - 6, -1, 0, time);
+        }
         // loading bar
         float bw = COLS * 0.72f, bx = (COLS - bw) / 2f, by = rows * 0.66f;
         rect(cv, bx - 0.5f, by - 0.5f, bw + 1, 3.4f, 0xFFFFFFFF);
@@ -678,22 +828,32 @@ public class GameView extends View {
         text(cv, "LOADING WORLD...", COLS / 2f, by + 6.4f, 1.5f, 0xFFFFFFFF, Paint.Align.CENTER);
         String tip = TIPS[(int) (loadT / 0.75f) % TIPS.length];
         text(cv, tip, COLS / 2f, by + 9.6f, 1.05f, 0xFFFFD23F, Paint.Align.CENTER);
+        String castLine = CAST_LINES[(int) (loadT / 0.75f) % CAST_LINES.length];
+        text(cv, castLine, COLS / 2f, by + 12.6f, 0.92f, 0xFF9FD8FF, Paint.Align.CENTER);
         if ((time * 2) % 2 < 1) text(cv, "TAP TO SKIP", COLS / 2f, rows - 1.2f, 1.1f, 0xFF9FB6D8, Paint.Align.CENTER);
     }
 
     // ================= WORLD MAP =================
     void drawMap(Canvas cv) {
-        rect(cv, 0, 0, COLS, rows, 0xFF79A6E8);
-        // sky gradient bands
-        for (int i = 0; i < 8; i++) rect(cv, 0, i * rows / 8f, COLS, rows / 8f + 1, Color.rgb(90 + i * 8, 140 + i * 10, 220 - i * 6));
-        // distant hills
-        rect(cv, 0, rows * 0.78f, COLS, rows * 0.22f, 0xFF3E9E4F);
-        rect(cv, 0, rows * 0.86f, COLS, rows * 0.14f, 0xFF2F7D3C);
-        // blocky clouds
-        Random cr = new Random(7);
-        for (int i = 0; i < 5; i++) {
-            float cxp = ((cr.nextFloat() * COLS + time * 0.5f) % (COLS + 12)) - 6, cyp = 3 + cr.nextFloat() * 5;
-            rect(cv, cxp, cyp, 7, 1.6f, 0xF2FFFFFF); rect(cv, cxp + 1.5f, cyp - 1, 4, 1, 0xF2FFFFFF);
+        if (bgMapBmp != null) {
+            // rendered world-map backdrop (v0.2) under a light scrim for readability
+            bmpSrc.set(0, 0, bgMapBmp.getWidth(), bgMapBmp.getHeight());
+            bmpDst.set(0, 0, W, H);
+            cv.drawBitmap(bgMapBmp, bmpSrc, bmpDst, bmpPaint);
+            rect(cv, 0, 0, COLS, rows, 0x2B000000);
+        } else {
+            rect(cv, 0, 0, COLS, rows, 0xFF79A6E8);
+            // sky gradient bands
+            for (int i = 0; i < 8; i++) rect(cv, 0, i * rows / 8f, COLS, rows / 8f + 1, Color.rgb(90 + i * 8, 140 + i * 10, 220 - i * 6));
+            // distant hills
+            rect(cv, 0, rows * 0.78f, COLS, rows * 0.22f, 0xFF3E9E4F);
+            rect(cv, 0, rows * 0.86f, COLS, rows * 0.14f, 0xFF2F7D3C);
+            // blocky clouds
+            Random cr = new Random(7);
+            for (int i = 0; i < 5; i++) {
+                float cxp = ((cr.nextFloat() * COLS + time * 0.5f) % (COLS + 12)) - 6, cyp = 3 + cr.nextFloat() * 5;
+                rect(cv, cxp, cyp, 7, 1.6f, 0xF2FFFFFF); rect(cv, cxp + 1.5f, cyp - 1, 4, 1, 0xF2FFFFFF);
+            }
         }
         bigTitle(cv, "WORLD MAP", COLS / 2f, 4.6f, 3.4f, 0xFFFFD23F, 0xFF8A4B00);
         text(cv, "20 LEVELS - 5 ZONES - CLEAR ONE TO UNLOCK THE NEXT", COLS / 2f, 7.6f, 1.05f, 0xFFFFFFFF, Paint.Align.CENTER);
@@ -769,8 +929,18 @@ public class GameView extends View {
         m.put('B', 0xFF6B4226); m.put('K', 0xFFFFD23F);
         return m;
     }
-    /** Hero: original Nexus explorer — teal cap, orange shirt, teal jumpsuit, gold backpack. */
+    /** Hero (v0.2): rendered sprite — idle / walk1 / walk2 / jump frames, code sprite as fallback.
+     *  frame: 0 idle, 1 walk1, 3 walk2, 2 jump. */
     void drawHero(Canvas cv, float cxCells, float feetCells, boolean faceRight, int frame) {
+        Bitmap b = frame == 2 ? heroJump : frame == 1 ? heroWalk1 : frame == 3 ? heroWalk2 : heroIdle;
+        if (b == null) { drawHeroCode(cv, cxCells, feetCells, faceRight, frame == 3 ? 2 : frame); return; }
+        p.setColor(0x38000000); p.setStyle(Paint.Style.FILL);
+        cv.drawOval(new RectF((cxCells - 1.7f) * C, (feetCells - 0.35f) * C, (cxCells + 1.7f) * C, (feetCells + 0.25f) * C), p);
+        float bob = frame == 0 ? (float) Math.sin(time * 2.2f) * 0.08f : 0f;
+        drawBmp(cv, b, cxCells, feetCells - bob, 4.9f, !faceRight);
+    }
+    /** v0.1 code-drawn hero: original Nexus explorer — teal cap, orange shirt, teal jumpsuit, gold backpack. */
+    void drawHeroCode(Canvas cv, float cxCells, float feetCells, boolean faceRight, int frame) {
         float u = C * 0.34f;
         float wCells = 10 * u / C, hCells = 14 * u / C;
         float xPx = (cxCells - wCells / 2f) * C, yPx = (feetCells - hCells) * C;
@@ -807,8 +977,35 @@ public class GameView extends View {
         m.put('E', 0xFF20242E); m.put('L', 0xFF14705F);
         return m;
     }
-    /** Gear-turtle: teal shell with a gold gear hub. state 0/3 walk, 1 shell, 2 slide. */
+    /** Gear-turtle (v0.2): rendered sprites. Walk sprite faces left, so it flips when
+     *  moving right. Shell state uses the shell-only sprite; sliding rolls it.
+     *  state 0/3 walk, 1 shell, 2 slide. Code-drawn turtle remains as fallback. */
     void drawTurtle(Canvas cv, float xCells, float surfY, float dir, int state, float legPh) {
+        if (turtleBmp == null || shellBmp == null) { drawTurtleCode(cv, xCells, surfY, dir, state, legPh); return; }
+        float cx = xCells + 2.2f;
+        p.setColor(0x30000000); p.setStyle(Paint.Style.FILL);
+        cv.drawOval(new RectF(xCells * C, (surfY - 0.3f) * C, (xCells + 4.6f) * C, (surfY + 0.25f) * C), p);
+        if (state == 1 || state == 2) {
+            float bounce = state == 2 ? Math.abs((float) Math.sin(time * 18)) * 0.2f : 0f;
+            if (state == 2) {
+                float hPx = 3.1f * C, wPx = hPx * shellBmp.getWidth() / (float) shellBmp.getHeight();
+                cv.save();
+                cv.translate(cx * C, (surfY - 1.55f - bounce) * C);
+                cv.rotate((time * 320f * dir) % 360f);
+                bmpSrc.set(0, 0, shellBmp.getWidth(), shellBmp.getHeight());
+                bmpDst.set(-wPx / 2f, -hPx / 2f, wPx / 2f, hPx / 2f);
+                cv.drawBitmap(shellBmp, bmpSrc, bmpDst, bmpPaint);
+                cv.restore();
+            } else {
+                drawBmp(cv, shellBmp, cx, surfY, 3.1f, false);
+            }
+        } else {
+            float bob = (float) Math.sin(legPh * 2f) * 0.06f;
+            drawBmp(cv, turtleBmp, cx, surfY - bob, 3.9f, dir > 0);
+        }
+    }
+    /** v0.1 code-drawn gear-turtle: teal shell with a gold gear hub. */
+    void drawTurtleCode(Canvas cv, float xCells, float surfY, float dir, int state, float legPh) {
         float u = C * 0.37f;
         float hCells = 8 * u / C;
         float xPx = xCells * C, yPx = (surfY - hCells) * C;
@@ -840,42 +1037,56 @@ public class GameView extends View {
     // ================= LEVEL DRAW =================
     void drawLevel(Canvas cv) {
         LevelDef d = LEVELS[curLevel];
-        // sky bands (gradient)
-        int bands = 14;
-        for (int i = 0; i < bands; i++) {
-            float f = i / (float) bands;
-            int col = Color.rgb(
-                    (int) (Color.red(d.skyA) + (Color.red(d.skyB) - Color.red(d.skyA)) * f),
-                    (int) (Color.green(d.skyA) + (Color.green(d.skyB) - Color.green(d.skyA)) * f),
-                    (int) (Color.blue(d.skyA) + (Color.blue(d.skyB) - Color.blue(d.skyA)) * f));
-            rect(cv, 0, i * rows / bands, COLS, rows / bands + 1.2f, col);
-        }
-        boolean dark = curLevel >= 4;
-        if (dark) for (float[] s : stars) {
-            float tw = 0.35f + 0.3f * (float) Math.sin(time * 2 + s[2] * 9);
-            rect(cv, s[0], s[1], tw, tw, 0xFFDCE9FF);
+        int zone = curLevel / 4;
+        // rendered zone backdrop (v0.2) with a subtle hero-tied parallax drift;
+        // falls back to the v0.1 code sky if the bitmap is missing.
+        Bitmap bg = bgZone[zone];
+        if (bg != null) {
+            float m = W * 0.035f;
+            float off = (hx / (float) COLS - 0.5f) * W * 0.03f;
+            bmpSrc.set(0, 0, bg.getWidth(), bg.getHeight());
+            bmpDst.set(-m - off, 0, W + m - off, H);
+            cv.drawBitmap(bg, bmpSrc, bmpDst, bmpPaint);
+            rect(cv, 0, 0, COLS, rows, 0x14000000); // cohesion scrim
         } else {
-            // pixel sun
-            float sx = COLS - 10, sy = 7;
-            rect(cv, sx, sy, 5, 5, 0xFFFFD23F); rect(cv, sx + 0.7f, sy + 0.7f, 3.6f, 3.6f, 0xFFFFE97A);
-        }
-        // hills (stepped pixel mounds)
-        Random hr = new Random(d.seed);
-        for (int i = 0; i < 4; i++) {
-            float hx0 = hr.nextFloat() * COLS - 6, hw = 12 + hr.nextFloat() * 10, hh = 4 + hr.nextFloat() * 4;
-            for (int sIdx = 0; sIdx < 4; sIdx++) {
-                float inset = sIdx * hw * 0.14f, top = groundY - hh + sIdx * hh * 0.25f;
-                rect(cv, hx0 + inset, top, hw - inset * 2, groundY - top, d.hill);
+            int bands = 14;
+            for (int i = 0; i < bands; i++) {
+                float f = i / (float) bands;
+                int col = Color.rgb(
+                        (int) (Color.red(d.skyA) + (Color.red(d.skyB) - Color.red(d.skyA)) * f),
+                        (int) (Color.green(d.skyA) + (Color.green(d.skyB) - Color.green(d.skyA)) * f),
+                        (int) (Color.blue(d.skyA) + (Color.blue(d.skyB) - Color.blue(d.skyA)) * f));
+                rect(cv, 0, i * rows / bands, COLS, rows / bands + 1.2f, col);
+            }
+            boolean dark = curLevel >= 4;
+            if (dark) for (float[] s : stars) {
+                float tw = 0.35f + 0.3f * (float) Math.sin(time * 2 + s[2] * 9);
+                rect(cv, s[0], s[1], tw, tw, 0xFFDCE9FF);
+            } else {
+                float sx = COLS - 10, sy = 7;
+                rect(cv, sx, sy, 5, 5, 0xFFFFD23F); rect(cv, sx + 0.7f, sy + 0.7f, 3.6f, 3.6f, 0xFFFFE97A);
+            }
+            Random hr = new Random(d.seed);
+            for (int i = 0; i < 4; i++) {
+                float hx0 = hr.nextFloat() * COLS - 6, hw = 12 + hr.nextFloat() * 10, hh = 4 + hr.nextFloat() * 4;
+                for (int sIdx = 0; sIdx < 4; sIdx++) {
+                    float inset = sIdx * hw * 0.14f, top = groundY - hh + sIdx * hh * 0.25f;
+                    rect(cv, hx0 + inset, top, hw - inset * 2, groundY - top, d.hill);
+                }
             }
         }
-        // clouds
-        for (float[] cl : clouds) {
-            rect(cv, cl[0], cl[1], cl[2], 1.5f, 0xEFFFFFFF);
-            rect(cv, cl[0] + cl[2] * 0.25f, cl[1] - 0.9f, cl[2] * 0.5f, 0.9f, 0xEFFFFFFF);
+        // light code-drawn life layer over the backdrop: twinkles + drifting clouds
+        if (zone == 1 || zone == 4) for (float[] s : stars) {
+            float tw = 0.3f + 0.28f * (float) Math.sin(time * 2 + s[2] * 9);
+            rect(cv, s[0], s[1], tw, tw, 0xFFDCE9FF);
+        }
+        if (zone == 0 || zone == 2) for (float[] cl : clouds) {
+            rect(cv, cl[0], cl[1], cl[2], 1.5f, 0x59FFFFFF);
+            rect(cv, cl[0] + cl[2] * 0.25f, cl[1] - 0.9f, cl[2] * 0.5f, 0.9f, 0x59FFFFFF);
         }
         // platforms
         for (Plat pl : plats) drawPlatform(cv, pl, d);
-        // ground
+        // ground: zone top strip + checker dirt + seeded texture detail
         rect(cv, 0, groundY, COLS, 1, d.grass);
         rect(cv, 0, groundY + 1, COLS, 0.5f, Color.rgb(Color.red(d.grass) / 2, Color.green(d.grass) / 2, Color.blue(d.grass) / 2));
         for (int gx = 0; gx < COLS; gx += 2) {
@@ -884,6 +1095,16 @@ public class GameView extends View {
                 rect(cv, gx, gy, 2, 1.6f, col);
             }
         }
+        for (int gx = 0; gx < COLS; gx++) {
+            int hsh = (gx * 37 + d.seed * 11) % 9;
+            if (hsh == 0) rect(cv, gx + 0.3f, groundY + 2.2f + (gx % 3), 0.7f, 0.45f, d.dirtB);       // pebble / crack
+            else if (hsh == 3) rect(cv, gx + 0.15f, groundY + 4.4f, 1.3f, 0.4f, d.dirtB);              // long crack
+            if (zone == 3) { if (gx % 4 == 0) rect(cv, gx + 0.35f, groundY + 0.3f, 0.3f, 0.3f, 0xFF2A2A33); } // rivets
+            else if (zone == 1 || zone == 4) { if (hsh == 5) rect(cv, gx + 0.4f, groundY - 0.35f, 0.22f, 0.35f, 0xFF6FF5E0); } // crystal glints
+            else if (hsh == 6) { rect(cv, gx + 0.2f, groundY - 0.5f, 0.18f, 0.5f, d.grass); rect(cv, gx + 0.55f, groundY - 0.7f, 0.18f, 0.7f, d.grass); } // grass tufts
+        }
+        // decorative props on platforms + ground
+        for (Prop pr : props) drawProp(cv, pr, zone);
         // goal flag
         drawFlag(cv);
         // Nexus blocks
@@ -904,11 +1125,18 @@ public class GameView extends View {
             }
         }
         // hero
-        int frame = !hOnGround ? 2 : (hTarget != null ? ((int) hLegPh % 2 == 0 ? 1 : 2) : ((int) (time * 1.6f) % 2 == 0 ? 0 : 2));
+        int frame = !hOnGround ? 2 : (hTarget != null ? ((int) hLegPh % 2 == 0 ? 1 : 3) : 0);
         drawHero(cv, hx, hy, hFace, frame);
         // particles
         for (Particle pt : parts) {
             int a = Math.max(0, Math.min(255, (int) (255 * pt.life / pt.max)));
+            int col = Color.argb(a, Color.red(pt.color), Color.green(pt.color), Color.blue(pt.color));
+            rect(cv, pt.x - pt.size / 2, pt.y - pt.size / 2, pt.size, pt.size, col);
+        }
+        // ambient zone particles (soft, behind the HUD)
+        for (Particle pt : amb) {
+            float lf = pt.life / pt.max;
+            int a = Math.max(0, Math.min(200, (int) (200 * Math.min(1f, lf * 2))));
             int col = Color.argb(a, Color.red(pt.color), Color.green(pt.color), Color.blue(pt.color));
             rect(cv, pt.x - pt.size / 2, pt.y - pt.size / 2, pt.size, pt.size, col);
         }
@@ -919,13 +1147,149 @@ public class GameView extends View {
     }
 
     void drawPlatform(Canvas cv, Plat pl, LevelDef d) {
-        rect(cv, pl.x, pl.y, pl.w, 0.9f, d.grass);
-        rect(cv, pl.x, pl.y + 0.9f, pl.w, 1.7f, d.dirtA);
-        rect(cv, pl.x, pl.y + 2.6f, pl.w, 0.4f, d.dirtB);
-        for (float bx = pl.x + 1.2f; bx < pl.x + pl.w - 1; bx += 2.4f)
-            rect(cv, bx, pl.y + 1.5f, 0.5f, 0.5f, d.dirtB);
-        rect(cv, pl.x, pl.y, 0.35f, 3f, 0x33000000);
-        rect(cv, pl.x + pl.w - 0.35f, pl.y, 0.35f, 3f, 0x33000000);
+        float x = pl.x, y = pl.y, w = pl.w;
+        switch (pl.style) {
+            case 1: // brick
+                rect(cv, x, y, w, 0.8f, 0xFFC96A3A);
+                rect(cv, x, y + 0.8f, w, 2.2f, 0xFFA34A28);
+                for (float bx = x + 0.6f; bx < x + w - 0.6f; bx += 2.2f) {
+                    rect(cv, bx, y + 1.15f, 0.28f, 0.7f, 0xFF7E3A1E);
+                    rect(cv, bx + 1.1f, y + 2f, 0.28f, 0.7f, 0xFF7E3A1E);
+                }
+                rect(cv, x, y + 3f, w, 0.35f, 0xFF6E2F18);
+                break;
+            case 2: // riveted metal plate
+                rect(cv, x, y, w, 0.7f, 0xFFB9C4CE);
+                rect(cv, x, y + 0.7f, w, 1.9f, 0xFF6E7A88);
+                rect(cv, x, y + 2.6f, w, 0.4f, 0xFF454F5A);
+                for (float bx = x + 0.8f; bx < x + w - 0.5f; bx += 2.6f)
+                    rect(cv, bx, y + 1.25f, 0.34f, 0.34f, 0xFF39424C);
+                break;
+            case 3: // cloud
+                rect(cv, x, y + 0.5f, w, 1.7f, 0xFFF4F9FF);
+                rect(cv, x + 0.8f, y, w * 0.4f, 1.1f, 0xFFFFFFFF);
+                rect(cv, x + w * 0.55f, y + 0.1f, w * 0.32f, 1f, 0xFFFFFFFF);
+                rect(cv, x + 0.5f, y + 2.2f, w - 1, 0.7f, 0xFFC9D9EE);
+                break;
+            case 4: // wood planks
+                rect(cv, x, y, w, 0.8f, 0xFFC98A4B);
+                rect(cv, x, y + 0.8f, w, 2f, 0xFF9A6530);
+                for (float bx = x + 2.2f; bx < x + w - 0.4f; bx += 2.6f)
+                    rect(cv, bx, y + 0.85f, 0.26f, 1.9f, 0xFF6E451E);
+                rect(cv, x + 0.5f, y + 1.3f, 0.3f, 0.3f, 0xFF5A3A1A);
+                rect(cv, x + w - 0.8f, y + 1.3f, 0.3f, 0.3f, 0xFF5A3A1A);
+                rect(cv, x, y + 2.8f, w, 0.3f, 0xFF4E3010);
+                break;
+            case 5: // crystal-stone
+                rect(cv, x, y, w, 0.8f, d.grass);
+                rect(cv, x, y + 0.8f, w, 2.1f, 0xFF3A3F55);
+                rect(cv, x, y + 2.9f, w, 0.3f, 0xFF23263A);
+                for (float bx = x + 1f; bx < x + w - 0.8f; bx += 3.1f)
+                    rect(cv, bx, y + 1.4f, 0.4f, 0.4f, 0xFF6FF5E0);
+                break;
+            default: // 0 classic
+                rect(cv, x, y, w, 0.9f, d.grass);
+                rect(cv, x, y + 0.9f, w, 1.7f, d.dirtA);
+                rect(cv, x, y + 2.6f, w, 0.4f, d.dirtB);
+                for (float bx = x + 1.2f; bx < x + w - 1; bx += 2.4f)
+                    rect(cv, bx, y + 1.5f, 0.5f, 0.5f, d.dirtB);
+                rect(cv, x, y, 0.35f, 3f, 0x33000000);
+                rect(cv, x + w - 0.35f, y, 0.35f, 3f, 0x33000000);
+        }
+    }
+
+    /** Small rotating brass gear (decorative), centre/radius in cells. */
+    void drawGear(Canvas cv, float cx, float cy, float r, float ang) {
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(0xFFB8860B);
+        cv.drawCircle(cx * C, cy * C, r * C, p);
+        p.setColor(0xFF8A6508);
+        for (int k = 0; k < 6; k++) {
+            float a = ang + k * (float) Math.PI / 3f;
+            float tx = cx + (float) Math.cos(a) * r * 1.08f, ty = cy + (float) Math.sin(a) * r * 1.08f;
+            rect(cv, tx - r * 0.22f, ty - r * 0.22f, r * 0.44f, r * 0.44f, 0xFFB8860B);
+        }
+        p.setColor(0xFF6E4F06);
+        cv.drawCircle(cx * C, cy * C, r * 0.55f * C, p);
+        p.setColor(0xFFFFD23F);
+        cv.drawCircle(cx * C, cy * C, r * 0.2f * C, p);
+    }
+
+    /** Zone-themed decorative prop standing on surface pr.y at pr.x (v0.2). */
+    void drawProp(Canvas cv, Prop pr, int zone) {
+        float x = pr.x, y = pr.y;
+        if (zone == 0) {            // Pixel Plains
+            if (pr.type == 0) {     // bush
+                rect(cv, x, y - 1.1f, 2f, 1.1f, 0xFF2F7D3C); rect(cv, x + 0.4f, y - 1.7f, 1.2f, 0.7f, 0xFF3E9E4F);
+                rect(cv, x + 0.5f, y - 1.2f, 0.3f, 0.3f, 0xFFE63946);
+            } else if (pr.type == 1) { // flowers
+                rect(cv, x + 0.4f, y - 1f, 0.16f, 1f, 0xFF2F7D3C);
+                rect(cv, x + 0.15f, y - 1.5f, 0.65f, 0.65f, 0xFFFF6FA5); rect(cv, x + 0.32f, y - 1.33f, 0.3f, 0.3f, 0xFFFFD23F);
+                rect(cv, x + 1.1f, y - 0.7f, 0.5f, 0.5f, 0xFFB388FF);
+            } else if (pr.type == 2) { // signpost
+                rect(cv, x + 0.4f, y - 2.4f, 0.3f, 2.4f, 0xFF7A4A22);
+                rect(cv, x - 0.1f, y - 2.6f, 1.7f, 0.8f, 0xFFA9713A); rect(cv, x + 0.1f, y - 2.4f, 0.5f, 0.4f, 0xFFFFD23F);
+            } else {                // grass tuft
+                rect(cv, x, y - 0.8f, 0.2f, 0.8f, 0xFF46C93C); rect(cv, x + 0.45f, y - 1.1f, 0.2f, 1.1f, 0xFF37AC2E); rect(cv, x + 0.9f, y - 0.7f, 0.2f, 0.7f, 0xFF46C93C);
+            }
+        } else if (zone == 1) {     // Circuit Caverns
+            if (pr.type == 0) {     // crystal cluster
+                rect(cv, x + 0.3f, y - 1.8f, 0.55f, 1.8f, 0xFF37E0C8); rect(cv, x + 0.95f, y - 1.2f, 0.45f, 1.2f, 0xFF1FA08C);
+                rect(cv, x + 0.42f, y - 1.8f, 0.3f, 0.5f, 0xFFBFFFF2);
+            } else if (pr.type == 1) { // glowcap mushroom
+                rect(cv, x + 0.55f, y - 0.8f, 0.35f, 0.8f, 0xFFD8DEE8);
+                rect(cv, x, y - 1.5f, 1.45f, 0.75f, 0xFF2EC4B6); rect(cv, x + 0.3f, y - 1.3f, 0.3f, 0.3f, 0xFFBFFFF2);
+            } else if (pr.type == 2) { // copper pipe stub
+                rect(cv, x + 0.3f, y - 1.7f, 0.7f, 1.7f, 0xFFB06A32); rect(cv, x + 0.1f, y - 1.85f, 1.1f, 0.3f, 0xFFD08A4A);
+            } else {                // rock
+                rect(cv, x, y - 0.8f, 1.7f, 0.8f, 0xFF4A4460); rect(cv, x + 0.3f, y - 1.2f, 1f, 0.45f, 0xFF5A5470);
+            }
+        } else if (zone == 2) {     // Sky Circuit
+            if (pr.type == 0) {     // cloud puff
+                rect(cv, x, y - 0.9f, 2f, 0.9f, 0xEFFFFFFF); rect(cv, x + 0.5f, y - 1.4f, 1.1f, 0.6f, 0xEFFFFFFF);
+            } else if (pr.type == 1) { // copper coil
+                for (int i = 0; i < 3; i++) rect(cv, x + 0.2f, y - 0.6f - i * 0.55f, 1.3f, 0.34f, i % 2 == 0 ? 0xFFD08A4A : 0xFFB06A32);
+                rect(cv, x + 0.7f, y - 2.4f, 0.3f, 0.4f, 0xFFFFD23F);
+            } else if (pr.type == 2) { // banner pole
+                rect(cv, x + 0.2f, y - 3f, 0.22f, 3f, 0xFF8A93A5);
+                float wv = (float) Math.sin(time * 4 + pr.ph) * 0.25f;
+                rect(cv, x + 0.42f, y - 3f, 1.5f + wv, 0.8f, 0xFFFF9F1C); rect(cv, x + 0.42f, y - 2.2f, 1.2f + wv, 0.6f, 0xFFFF9F1C);
+            } else {                // sparkle puff
+                rect(cv, x + 0.3f, y - 0.8f, 1.4f, 0.8f, 0xEFFFFFFF);
+                rect(cv, x + 0.8f, y - 1.7f, 0.22f, 0.7f, 0xFFFFD23F); rect(cv, x + 0.59f, y - 1.49f, 0.64f, 0.22f, 0xFFFFD23F);
+            }
+        } else if (zone == 3) {     // Gearworks Depths
+            if (pr.type == 0) {     // slowly rotating decorative gear
+                drawGear(cv, x + 1f, y - 1.05f, 1.05f, time * 0.7f + pr.ph);
+                rect(cv, x + 0.85f, y - 0.35f, 0.3f, 0.35f, 0xFF5A4632);
+            } else if (pr.type == 1) { // piston (bobs gently)
+                float bob = (float) Math.sin(time * 2.2f + pr.ph) * 0.18f;
+                rect(cv, x + 0.25f, y - 1.2f, 1.1f, 1.2f, 0xFF6E7A88);
+                rect(cv, x + 0.55f, y - 2.3f - bob, 0.5f, 1.2f + bob, 0xFFB9C4CE);
+                rect(cv, x + 0.4f, y - 2.5f - bob, 0.8f, 0.25f, 0xFFD08A4A);
+            } else if (pr.type == 2) { // valve wheel
+                rect(cv, x + 0.6f, y - 1.1f, 0.25f, 1.1f, 0xFFB06A32);
+                drawGear(cv, x + 0.72f, y - 1.45f, 0.55f, time * 1.4f + pr.ph);
+            } else {                // barrel
+                rect(cv, x + 0.15f, y - 1.7f, 1.3f, 1.7f, 0xFF7A4A22);
+                rect(cv, x + 0.15f, y - 1.35f, 1.3f, 0.22f, 0xFF4E3010); rect(cv, x + 0.15f, y - 0.5f, 1.3f, 0.22f, 0xFF4E3010);
+            }
+        } else {                    // Star Nexus Castle
+            if (pr.type == 0) {     // hanging banner
+                rect(cv, x + 0.7f, y - 3.2f, 0.2f, 3.2f, 0xFF8A93A5);
+                float wv = (float) Math.sin(time * 3 + pr.ph) * 0.15f;
+                rect(cv, x + 0.25f + wv, y - 3.1f, 1.1f, 1.9f, 0xFF7A2E8A); rect(cv, x + 0.55f + wv, y - 2.6f, 0.5f, 0.5f, 0xFFFFD23F);
+            } else if (pr.type == 1) { // torch with flickering flame
+                rect(cv, x + 0.6f, y - 1.6f, 0.25f, 1.6f, 0xFF7A4A22);
+                float fl = 0.55f + 0.18f * (float) Math.sin(time * 11 + pr.ph * 3);
+                rect(cv, x + 0.45f, y - 1.6f - fl, 0.55f, fl, 0xFFFF8C3A); rect(cv, x + 0.57f, y - 1.6f - fl * 0.6f, 0.3f, fl * 0.6f, 0xFFFFD23F);
+            } else if (pr.type == 2) { // star crystal
+                rect(cv, x + 0.35f, y - 1.9f, 0.6f, 1.9f, 0xFF8FD8FF); rect(cv, x + 0.5f, y - 1.9f, 0.28f, 0.6f, 0xFFEAF7FF);
+                rect(cv, x + 1.05f, y - 1.1f, 0.4f, 1.1f, 0xFF5AA8E8);
+            } else {                // stone pillar stub
+                rect(cv, x + 0.2f, y - 1.8f, 1.2f, 1.8f, 0xFF4A4468); rect(cv, x, y - 2.05f, 1.6f, 0.3f, 0xFF5E5880); rect(cv, x + 0.05f, y - 0.3f, 1.5f, 0.3f, 0xFF3A3654);
+            }
+        }
     }
 
     void drawBlock(Canvas cv, Block b) {

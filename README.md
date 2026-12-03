@@ -6,12 +6,15 @@ installed apps stand on platforms as collectible icons, gear-turtles patrol the
 level and react to you, and an original Nexus explorer hero walks and jumps
 around the world at your command.
 
-> **IP note:** Every sprite, name, and piece of art in this project is original
-> and drawn in code at runtime. It is a generic homage to 16-bit platformers —
-> no Nintendo/Mario assets, sprites, music, characters, or names are used.
+> **IP note:** Every sprite, name, and piece of art in this project is original.
+> Backgrounds and character sprites are rendered pixel-art images generated for
+> this project (sprites chroma-keyed from magenta with `assets-src/key_sprites.py`);
+> props, platforms, and particles are drawn in code. It is a generic homage to
+> 16-bit platformers — no Nintendo/Mario assets, sprites, music, characters, or
+> names are used.
 
 - Package: `com.addinteractive.supernexus`
-- Portrait-locked, single Canvas view, pure framework Java (no assets, no engine)
+- Portrait-locked, single Canvas view, pure framework Java (no engine)
 - Registers as HOME + LAUNCHER; "SET AS HOME" on the world map uses the
   Android RoleManager HOME request.
 
@@ -70,6 +73,36 @@ All 20 levels are enterable in v0.1: the engine is parameterised per level
 - **COINS** = collected coins, persisted across sessions
 - **TIME** = your real clock
 - Hearts = lives (decorative in v0.1)
+
+## The cast (meet them on the loading screen)
+
+- **Pax** — the Nexus Explorer. Curious, brave, first to tap a mystery block.
+- **Bolt** — a cheerful little robot sidekick. Beeps when treasure is near. It is always near.
+- **Captain Nova** — star-captain cat. Naps between galaxies; lands on her feet in all of them.
+- **Gearbeard** — the oldest gear-turtle in the Depths. Grumpy, wise, and undefeated at shell chess.
+- **Vex** — Pax's rival. Fast, smug, and somehow always ahead — until the flag.
+
+## v0.2 — what's new
+
+- **Rendered zone backgrounds**: one detailed pixel-art backdrop per zone
+  (1080×1920) with a subtle hero-tied parallax drift, plus a rendered world-map
+  backdrop; a light code-drawn layer (twinkling stars, drifting clouds) on top.
+- **Rendered sprites**: the hero has real idle/walk/jump frames; gear-turtles use
+  a rendered walk sprite and a shell-only sprite (the sliding shell rolls);
+  the v0.1 code-drawn sprites remain as fallbacks.
+- **Full-screen levels**: the seeded layout now fills the whole portrait screen —
+  a guaranteed staircase platform chain climbs from the ground to just under the
+  HUD (tier gap 5.1 cells, inside the hero's ~5.9-cell jump), extra seeded
+  platforms fill each tier, and app icons spread across the whole layout
+  (chain platforms first, so they're all reachable; the flag stays on the ground).
+- **Level dressing**: 6 platform styles (classic, brick, riveted metal, cloud,
+  wood, crystal-stone) mixed per zone, zone-themed props on platforms and ground
+  (bushes/signposts, crystals/glowcaps, coils/banners, rotating gears/pistons/
+  valves, castle banners/flickering torches), textured ground (pebbles, cracks,
+  rivets, crystal glints, grass tufts), and ambient particles per zone
+  (pollen, cavern motes, sky sparkles, rising embers, falling star sparkle).
+- **The cast on the loading screen**: all five characters lined up with name
+  labels and rotating one-liners, alongside the loading bar and tips.
 
 ## v0.1 scope vs roadmap
 

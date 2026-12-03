@@ -8,7 +8,8 @@ import android.view.View;
 import android.view.WindowManager;
 
 /** Super Nexus Brothers — a pixel-art platformer that is also a real HOME launcher.
- *  All art is original and drawn in code (16-bit platformer homage, no third-party assets). */
+ *  All art is original: rendered pixel-art backgrounds/sprites plus code-drawn detail
+ *  (16-bit platformer homage, no third-party assets). */
 public class MainActivity extends Activity {
     private GameView game;
 
