@@ -26,6 +26,8 @@ around the world at your command.
 3. **Level** — parallax sky/hills/clouds, tiled checker dirt, platforms, Nexus
    blocks, a star-flag goal, patrolling gear-turtles, and your real apps as
    collectible icons. Reach the flag to clear the level (+10 coins).
+4. **Level Builder** (v0.3) — the red **BUILD** button on the world map opens a
+   full drag-and-drop editor for any of the 20 levels (see below).
 
 ## The 20 levels
 
@@ -55,16 +57,35 @@ around the world at your command.
 All 20 levels are enterable in v0.1: the engine is parameterised per level
 (seed-generated platform layouts, zone palettes, turtle count/speed).
 
-## Controls
+## Controls (v0.3 — virtual gamepad)
 
-- **Tap an app icon** — launches that real app (+1 coin).
-- **Tap the ground** — the explorer walks there (dust puffs); nearby turtles startle and dash.
-- **Swipe up / double-tap** — jump. Jump under a Nexus block (or tap it) to bump it for coins.
-- **Tap a gear-turtle** — it pops into its shell ("HEY!"), tap the shell and it spins away; after ~3s it pops back out.
-- **Swipe down on a turtle** — stomp: shell + shell-slide.
-- **Tap the star flag / walk to it** — level clear.
-- **MAP button** (in level) — back to the world map. **APPS button / ALL APPS** — full app grid overlay.
+The hero is driven by an on-screen gamepad (play mode and builder TEST mode):
+
+- **Bottom-left ◀ ▶ buttons** — hold to run. Smooth acceleration/deceleration,
+  snappy top speed; release and friction stops him. Facing flips the sprite.
+  Buttons are true multi-touch: hold ▶ and tap/hold JUMP at the same time.
+- **▼ button** (above the direction pair) — fast-fall / dive while airborne.
+- **Bottom-right A / JUMP button** — jump. **Variable height**: tap for a short
+  hop, hold for the full jump (~5.9 cells — still clears the 5.1-cell tier gap).
+  Includes ~100 ms **coyote time** and ~120 ms **jump buffering**, so jumps feel
+  responsive instead of slippery.
+- **Tap interactions remain** for objects, not movement: tap an **app icon** to
+  launch it (+1 coin); tap a **Nexus block** to bump it (or jump under it);
+  tap a **gear-turtle** to shell it, tap the shell to send it sliding.
+- **Stomping** is done with the gamepad now: land on an enemy from above.
+- Tap-to-walk and swipe-up jump were **removed** in v0.3 (they fought the pad).
+- **MAP / EDIT button** (in level) — back to the world map (or to the builder
+  in TEST mode). **APPS button / ALL APPS** — full app grid overlay.
 - **Back** — closes the app grid, or returns from a level to the map.
+
+### Getting hurt (new in v0.3)
+
+Hearts are **real** now: you have **3 hearts**. Touching a hazard (spikes, lava,
+a lit fire vent, a saw) or an enemy's side costs 1 heart, with knockback and
+~1.2 s of invincibility (the hero blinks between full and ~40% opacity — never
+fully invisible). At 0 hearts the level restarts with hearts refilled; coins
+are kept. A kicked **sliding shell hurts too** — give it room. Stomping follows
+the per-enemy rules in the table below.
 
 ## HUD (all real data)
 
@@ -72,7 +93,7 @@ All 20 levels are enterable in v0.1: the engine is parameterised per level
 - **SCORE** = your real battery %
 - **COINS** = collected coins, persisted across sessions
 - **TIME** = your real clock
-- Hearts = lives (decorative in v0.1)
+- Hearts = your 3 real lives (v0.3)
 
 ## The cast (meet them on the loading screen)
 
@@ -104,13 +125,108 @@ All 20 levels are enterable in v0.1: the engine is parameterised per level
 - **The cast on the loading screen**: all five characters lined up with name
   labels and rotating one-liners, alongside the loading bar and tips.
 
+## Level Builder (v0.3) — the manual
+
+Open it with the red **BUILD** button on the world map. It opens on the last
+level you played; use the **◀ ▶ arrows** next to the level name in the top bar
+to switch to any of the 20 levels (locked levels can be edited too — building
+is creative mode). Levels with a saved custom layout carry a gold **B** badge
+on the world map, and normal play from the map uses the custom layout.
+
+**The scene is alive while you edit**: enemies patrol, hop, fly and dash, saws
+run their tracks, fire vents cycle, moving platforms glide — what you see is
+what plays.
+
+### The object library (bottom tray)
+
+The tray slides up/down by its handle. Seven category tabs, every item a live
+animated preview with a name label:
+
+- **LAND** — platforms in all 8 styles (Classic, Brick, Metal, Cloud, Wood,
+  Crystal, Bridge, Island), Stairs, Slope. Platforms resize from 1–14 cells.
+  Stairs and slopes use stepped collision under a smooth look — no fakes.
+- **BLOCKS** — Nexus Block (bump for coins), Solid Block (stand on it, bump
+  your head, can't walk through it), Spring Pad (launches the hero ~14 cells),
+  Mover Side / Mover Up-Dn (moving platforms that carry the hero, dotted rail
+  shows the path), Belt Right / Belt Left (conveyor platforms that push the
+  hero along while he stands on them).
+- **HAZARDS** — Spikes (1–4 cells wide), Fire Vent (warning puff, then a timed
+  flame burst), Saw Short / Saw Long (a spinning saw running a track), Lava Pit.
+- **ENEMIES** — seven kinds, each with a real, different ability (table below).
+- **DECOR** — the zone's prop set (bushes, crystals, coils, gears, torches…),
+  purely decorative, no collision.
+- **APPS** — your real installed apps. Drag one onto the level to place its
+  icon as a launcher (tap in play = open the app, +1 coin). A customized level
+  contains **exactly** the icons you placed — the auto-spread is replaced.
+  Max 30 app icons per level.
+- **SPECIAL** — Star Flag (the goal), Hero Start, Coin (walk-through pickup,
+  +1 coin). There is always exactly one flag and one start: placing a new one
+  moves the existing one.
+
+### Editing gestures
+
+- **Drag** an item out of the tray: a ghost follows your finger with a lift
+  shadow and a snap highlight (half-cell grid). Release to place — particle
+  burst included. Or **tap** a tray item to *arm* it, then tap the level to
+  place it (tap the item again to disarm).
+- **Drag a placed object** to move it. **Tap it** to select: a pulsing ring and
+  a floating toolbar appear — **DEL** (delete), **FLIP** (mirror), **VAR**
+  (cycle style/behavior: platform style, mover direction, belt direction, saw
+  track, decor type, enemy kind), **DUP** (duplicate), and **W− / W+** width
+  buttons on resizable objects.
+- **UNDO** (top bar) — up to 20 steps. **SAVE** persists the layout.
+  **TEST** plays your layout immediately with the gamepad (sandbox: clearing
+  a TEST does not unlock anything; the MAP button reads EDIT and returns you
+  to the builder). **RESET** restores the seeded default (asks first).
+  **EXIT** returns to the map — with unsaved changes it asks
+  SAVE+EXIT / DISCARD / CANCEL.
+- The ground row always exists and can't be deleted; there are no pits.
+
+### Enemy abilities
+
+| Enemy | Behaviour | Stomp rule |
+|-------|-----------|------------|
+| **Walker** | Classic gear-turtle patrol. | Shells it; stomp/tap the shell to kick it sliding. |
+| **Speeder** | Same patrol at ~2× speed, shorter fuse. | Same as Walker. |
+| **Hopper** | Hops forward in arcs as it patrols. | Same as Walker. |
+| **Winged** | Flies a sine wave across its range, ignores platforms. | Stomp defeats it outright (+1 coin). Side contact hurts. |
+| **Charger** | Idles until the hero comes near, then dashes at him, then rests. | Same as Walker (shell it mid-dash for style points). |
+| **Spiky** | Patrols; its shell is covered in steel spikes. | **Do not stomp** — you bounce off with knockback (no damage). Side contact hurts. It never shells. |
+| **Gear-Bot** | Walks, then periodically stops and pops spikes out. | Stomp it **only while it's moving**: it powers down for ~3 s (+1 coin). While paused with spikes out, stomping bounces you off and side contact hurts. While powered down it's harmless. |
+
+Side contact with any active enemy (or a sliding shell) costs a heart — see
+"Getting hurt" above.
+
+### Persistence
+
+Each custom level is JSON in the app's private files
+(`custom_levels/level_<n>.json`, format `"v": 1`): a list of objects
+`{type, variant, x, y, w, flip, rng, pkg, cls}` in cell coordinates. Loading is
+defensive — a corrupt or flag-less file falls back to the seeded default and
+never crashes. Deleting a level's file (or RESET in the builder) restores the
+seeded default.
+
+## v0.3 — what's new
+
+- **Level Builder** (above): full drag-and-drop editor, 7-tab object library,
+  undo, test mode, per-level JSON persistence, custom badges on the map.
+- **Virtual gamepad + real platformer controls**: multi-touch ◀ ▶ ▼ and a big
+  JUMP button, acceleration/friction running, variable jump height, coyote
+  time, jump buffering. Tap-to-walk removed.
+- **Hero visibility fixes**: the hero is always drawn on top of everything,
+  with a dark outline, soft glow and drop shadow; he's clamped on-screen at
+  all times; respawns get a flash ring; a bouncing edge arrow points to him
+  if he ever leaves the visible area; the hurt-blink never goes fully invisible.
+- **Real hearts + hurt system**, springs, moving platforms, conveyors, solid
+  blocks, stairs, slopes, coins, and hazards (spikes, fire vents, saws, lava).
+- **Seven enemy kinds** with distinct abilities (table above).
+
 ## v0.1 scope vs roadmap
 
 In v0.1: load screen, world map + progression, full level engine, reactive
 turtles, hero walk/jump, real app icons + app grid, SET AS HOME, HUD.
-Not yet: sound/music (visual only for now), long-press icon edit mode
-(swap/remove apps on platforms), per-level unique hand-built layouts,
-widget hosting, hero power-ups, boss levels for x-4 stages.
+Not yet: sound/music (visual only for now), widget hosting, hero power-ups,
+boss levels for x-4 stages.
 
 ## Build
 
