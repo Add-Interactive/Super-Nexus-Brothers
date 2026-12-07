@@ -1902,3 +1902,68 @@ session restore (WELCOME BACK after process death) works as before.
   cold-boot block removes exactly the five session keys and writes
   exactly one key, no progress key appears in it, and safeRestart()
   is untouched. All five prior harnesses still pass.
+
+## v1.8 — BUILDER 2.0, PHASE P1: THE BUILDER BECOMES A GAME (2026-12-07)
+
+The level builder stops looking like a settings screen. The whole
+builder is re-chromed through the v1.0 menu kit and the app's three
+themes (`th()`), one **zone accent** follows the level you're editing
+(Plains green, Caverns violet, Sky cyan, Depths orange, Castle gold),
+every button is a kit button with a real press state, every editor
+action clicks and ticks (SFX + haptics), and the level's designed hero
+stands in a **mascot speech bubble** coaching you instead of the old
+bare hint line — long coach lines the first time, terse forever after.
+**Nothing you know costs more taps than it did**: place, delete, dup,
+flip, variant, resize, save, test, watch and undo are all still one
+tap, in the same places (asserted by the new harness).
+
+New tools (BUILDER2_DESIGN.md §3, P1 column):
+
+- **Redo** — UNDO finally has its pair in the top bar. Whole-list
+  snapshots make it exact: edit → undo → redo lands you back
+  object-for-object.
+- **Marquee multi-select** — the new PLACE / MARQUEE / FILL tool row
+  under the mascot. In MARQUEE, drag a box (or tap objects) to select
+  a group, then move it as one, DUP it, FLIP it around its centre, or
+  DEL it — all from the deck's MULTI row. Selection can never dangle:
+  every structural edit clears or rebuilds it.
+- **Copy / paste** — COPY any selection (or single object), then PASTE
+  it anywhere: another spot, another level, or inside a door room
+  (groups that don't fit the room are clamped in, and anything that
+  still can't fit is reported, never silently dropped).
+- **Line draw + rect fill** — in FILL, drag with a platform armed and
+  the drag *is* the platform: horizontal runs size to the drag,
+  vertical drags stack a PLAT tower or a CLIMB column, and a 2-D drag
+  lays a GROUND / SPIKES / LAVA run (or a grid of platforms). One drag
+  = one undo step, previewed live as you pull.
+- **Zoom** — pinch, or the − / 1.0× / + cluster at the viewport's
+  corner (0.7×–2× steps; double-tap the readout to reset). Only the
+  world layer scales — chrome, deck and minimap stay put, and the
+  minimap's window shrinks and grows with the real view.
+- **Search + RECENT** — FIND in the tray searches the whole library by
+  name (live keyboard, same bridge as app search), and a RECENT strip
+  keeps your last eight placed pieces one tap away.
+- **Autosave drafts** — edits autosave (debounced, and on pause) to a
+  separate `.draft` file — never the live level. Kill the app mid-edit
+  and re-entering the builder offers **RESUME / DISCARD**. SAVE
+  promotes the work and deletes the draft; RESET deletes both. Drafts
+  never affect play.
+
+Unchanged on purpose: the custom-level JSON format is still v3 (v2
+without rooms) — P1 writes byte-for-byte what v1.7 wrote. All 20
+seeded levels, ROOM mode, TEST/WATCH, half-cell snap, the minimap and
+every object type 0–28 work exactly as before.
+
+**Verification**: new `hidden_files/verify_editor.py` — undo/redo
+symmetry + a ported round-trip model (300 random sequences), the
+selection index-clearing rule, clipboard deep-copy paths, the zoom
+transform's scoping (world only), draft-file separation, the
+JSON-unchanged assertion, and the tap-parity hooks. All six prior
+harnesses (gen / ai / migration / enemy physics / gear / boot) still
+pass.
+
+**Coming next (not in this build)**: P2 / v1.9 — reusable stamps,
+level settings + JSON v4, a level picker, TEST FROM HERE, the VERIFY
+reachability checker, and shareable level codes. P3 / v2.0 — the AUTO
+campaign: pick AUTO on the map and a designed hero attempts the whole
+game level by level.

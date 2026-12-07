@@ -1157,7 +1157,48 @@ public class GameView extends View {
     int editLevel = 0;
     final List<LObj> edObjs = new ArrayList<>();
     final List<List<LObj>> undoStack = new ArrayList<>();
+    final List<List<LObj>> redoStack = new ArrayList<>();   // v1.8 (§3.1): mirror of undoStack
     int edSel = -1;                       // selected object index in edObjs
+    // v1.8 BUILDER 2.0 P1 (§3.2): multi-select. edSelSet holds the set when
+    // >= 2 objects are selected; edSel stays the primary (last-touched).
+    // INDEX DISCIPLINE (the §3.2 rule, written on the code): move/flip
+    // mutate in place (indices stable); delete / duplicate / paste / undo /
+    // redo / load CLEAR or REBUILD the set explicitly per op — see
+    // clearEdSel() and the group ops. Nothing else may hold an index
+    // across a structural edit.
+    final java.util.LinkedHashSet<Integer> edSelSet = new java.util.LinkedHashSet<>();
+    // v1.8 (§2.1/§3.4): the PLACE | MARQUEE | FILL tool segmented control.
+    static final int ED_PLACE = 0, ED_MARQUEE = 1, ED_FILL = 2;
+    int edTool = ED_PLACE;
+    // v1.8 (§3.3): in-memory clipboard — deep copies + the selection bbox
+    // origin (cell space). Never written to disk; survives slot switches
+    // and ROOM mode both ways inside the editor session.
+    final List<LObj> edClip = new ArrayList<>();
+    float edClipOX = 0f, edClipOY = 0f;
+    boolean pasteArmed = false;
+    // v1.8 (§3.2/§3.4): marquee + fill drag state (cell coords)
+    boolean mqActive = false; float mqX0 = 0f, mqY0 = 0f, mqX1 = 0f, mqY1 = 0f;
+    boolean fillActive = false; float fillX0 = 0f, fillY0 = 0f, fillX1 = 0f, fillY1 = 0f;
+    // v1.8 (§3.6): zoom — a canvas transform over the editor's world layer
+    // ONLY (chrome draws outside it). Session state, never persisted.
+    float edZoom = 1f;
+    boolean pinchActive = false; float pinchD0 = 1f, pinchZ0 = 1f;
+    long lastZoomTapMs = 0;
+    // group-drag start positions (for the pinch-cancel restore, §3.6)
+    int[] dragIdxs = null; float[] dragStartXs = null, dragStartYs = null;
+    // v1.8 (§3.10): library search query (EditText bridge mode 3) + RECENT
+    String libQuery = "";
+    final RectF edBtnLibSearch = new RectF(), edBtnLibSearchX = new RectF();
+    final RectF libSearchRectScratch = new RectF();
+    int edTipsCache = -1;                 // prefs ed_tips bitmask (lazy)
+    // v1.8 (§3.13): autosave draft scheduling + the pending-draft prompt
+    long edDraftDueMs = 0; boolean edDraftWriting = false;
+    List<LObj> edDraftObjs = null; List<LObj>[] edDraftRooms = null; float edDraftWorldW = 0f;
+    final RectF edBtnRedo = new RectF();
+    final RectF tbCopy = new RectF(), edBtnPaste = new RectF(), edBtnPasteDone = new RectF();
+    final RectF edToolPlace = new RectF(), edToolMarquee = new RectF(), edToolFill = new RectF();
+    final RectF edBtnZoomIn = new RectF(), edBtnZoomOut = new RectF(), edZoomBox = new RectF();
+    final android.graphics.Path edClipPath = new android.graphics.Path();
     boolean edDirty = false;
     int edCat = CAT_LAND;
     float trayScroll = 0f, trayAnim = 1f; boolean trayOpen = true;
@@ -1585,6 +1626,7 @@ public class GameView extends View {
      *  reschedule while hidden) and snapshot the session for restore. */
     void onHostPause() {
         hostVisible = false;
+        if (screen == S_EDIT && edDirty) writeDraftNow();   // v1.8 (§3.13): autosave on pause — an edit survives the app dying
         saveSession();
         if (snd != null) snd.stop();
     }
@@ -2367,6 +2409,15 @@ public class GameView extends View {
         rebuildMenuSections();
         appScroll = 0; appScrollVel = 0;
     }
+    /** v1.8 (§3.10): bridge callback for the BUILDER library search
+     *  (MainActivity input mode 3 — live text over the tray header). */
+    public void onLibSearchText(String s) {
+        libQuery = s == null ? "" : s.trim();
+        trayScroll = 0;
+    }
+    /** Where MainActivity parks its EditText while library-search typing:
+     *  the tray's tab row (the search header draws under it). */
+    RectF libSearchRect() { layoutEditor(); libSearchRectScratch.set(0, edContentY, W, edContentY + tabH()); return libSearchRectScratch; }
     /** Bridge callback from MainActivity's city prompt (IME Done). */
     public void onCityText(String s) {
         String city = s == null ? "" : s.trim();
@@ -2500,6 +2551,21 @@ public class GameView extends View {
      *  An old build reading a v3 file rejects the version and falls back
      *  to the seeded level — defensive by design, never a crash. */
     boolean saveCustom(int idx, List<LObj> objs, float worldWCells, List<LObj>[] rooms) {
+        String json = buildCustomJson(objs, worldWCells, rooms);
+        if (json == null) return false;
+        try {
+            FileOutputStream fos = new FileOutputStream(customFile(idx));
+            fos.write(json.getBytes("UTF-8"));
+            fos.close();
+            customSet.add(idx);
+            return true;
+        } catch (Exception e) { return false; }
+    }
+    /** v1.8: the custom-level JSON as a string — ONE builder shared by the
+     *  live file (saveCustom) and the autosave draft (§3.13), so a draft is
+     *  byte-for-byte what a SAVE would write. Format unchanged in P1:
+     *  v3 when rooms are present, else v2. NO v4, NO meta object. */
+    String buildCustomJson(List<LObj> objs, float worldWCells, List<LObj>[] rooms) {
         try {
             boolean hasRooms = false;
             if (rooms != null) for (List<LObj> rl : rooms) if (rl != null && !rl.isEmpty()) { hasRooms = true; break; }
@@ -2522,12 +2588,8 @@ public class GameView extends View {
                 }
                 root.put("rooms", rarr);
             }
-            FileOutputStream fos = new FileOutputStream(customFile(idx));
-            fos.write(root.toString().getBytes("UTF-8"));
-            fos.close();
-            customSet.add(idx);
-            return true;
-        } catch (Exception e) { return false; }
+            return root.toString();
+        } catch (Exception e) { return null; }
     }
     JSONObject objJson(LObj o) throws Exception {
         JSONObject j = new JSONObject();
@@ -2552,11 +2614,11 @@ public class GameView extends View {
     }
     /** v1.3: parse a custom file's rooms (room-local coords, §3.5).
      *  Returns four lists (empty where the file has no such room). */
-    List<LObj>[] loadCustomRooms(int idx) {
+    List<LObj>[] loadCustomRooms(int idx) { return loadRoomsFile(customFile(idx)); }
+    List<LObj>[] loadRoomsFile(File f) {
         @SuppressWarnings("unchecked") List<LObj>[] out = new List[4];
         for (int i = 0; i < 4; i++) out[i] = new ArrayList<>();
         try {
-            File f = customFile(idx);
             if (!f.exists()) return out;
             FileInputStream fis = new FileInputStream(f);
             byte[] buf = new byte[(int) f.length()];
@@ -2594,9 +2656,9 @@ public class GameView extends View {
 
     /** Parse a custom layout file. clamp=true applies the play/editor safety
      *  clamps; clamp=false returns the raw stored values (migration checks). */
-    List<LObj> parseCustom(int idx, boolean clamp) {
+    List<LObj> parseCustom(int idx, boolean clamp) { return parseCustomFile(customFile(idx), clamp); }
+    List<LObj> parseCustomFile(File f, boolean clamp) {
         try {
-            File f = customFile(idx);
             if (!f.exists()) return null;
             FileInputStream fis = new FileInputStream(f);
             byte[] buf = new byte[(int) f.length()];
@@ -2633,9 +2695,9 @@ public class GameView extends View {
     }
 
     /** World width stored in a custom file (COLS for legacy v1 files / no file). */
-    float customWorldW(int idx) {
+    float customWorldW(int idx) { return fileWorldW(customFile(idx)); }
+    float fileWorldW(File f) {
         try {
-            File f = customFile(idx);
             if (!f.exists()) return COLS;
             FileInputStream fis = new FileInputStream(f);
             byte[] buf = new byte[(int) f.length()];
@@ -2648,6 +2710,100 @@ public class GameView extends View {
     void deleteCustom(int idx) {
         try { customFile(idx).delete(); } catch (Exception ignored) {}
         customSet.remove(idx);
+    }
+
+    // ---------- v1.8 autosave drafts (§3.13) ----------
+    // A draft is the SAME JSON a SAVE would write, in a SEPARATE file:
+    // level_<n>.draft beside level_<n>.json. Drafts never affect play —
+    // only SAVE promotes work into the live file. Writes are tmp-file +
+    // rename on a background thread, so a crash mid-write can corrupt
+    // neither the draft nor (ever) the live file.
+    File draftFile(int idx) { return new File(customDir(), "level_" + (idx + 1) + ".draft"); }
+    void deleteDraft(int idx) { try { draftFile(idx).delete(); } catch (Exception ignored) {} }
+    /** The editor's rooms with the ACTIVE room's live list folded in
+     *  (mid-room-edit, edObjs IS the room; edRooms[edRoomId] is stale). */
+    @SuppressWarnings("unchecked")
+    List<LObj>[] editorRoomsSnapshot() {
+        if (edRooms == null) return null;
+        if (!edRoomMode) return edRooms;
+        List<LObj>[] out = new List[4];
+        for (int i = 0; i < 4; i++) out[i] = edRooms[i];
+        out[edRoomId] = new ArrayList<>(edObjs);
+        return out;
+    }
+    String editorDraftJson() {
+        List<LObj> course = edRoomMode ? edCourseStash : edObjs;
+        float w = edRoomMode ? edCourseW : edWorldW;
+        if (course == null) return null;
+        return buildCustomJson(course, w, editorRoomsSnapshot());
+    }
+    void writeDraftNow() {
+        String json = editorDraftJson();
+        if (json == null) return;
+        try {
+            File tmp = new File(customDir(), "level_" + (editLevel + 1) + ".draft.tmp");
+            FileOutputStream fos = new FileOutputStream(tmp);
+            fos.write(json.getBytes("UTF-8"));
+            fos.close();
+            if (!tmp.renameTo(draftFile(editLevel))) { tmp.delete(); }
+        } catch (Exception ignored) {}
+    }
+    void writeDraftAsync() {
+        if (edDraftWriting) return;
+        final String json = editorDraftJson();
+        if (json == null) return;
+        final int idx = editLevel;
+        edDraftWriting = true;
+        new Thread(() -> {
+            try {
+                File tmp = new File(customDir(), "level_" + (idx + 1) + ".draft.tmp");
+                FileOutputStream fos = new FileOutputStream(tmp);
+                fos.write(json.getBytes("UTF-8"));
+                fos.close();
+                if (!tmp.renameTo(draftFile(idx))) tmp.delete();
+            } catch (Exception ignored) {}
+            edDraftWriting = false;
+        }).start();
+    }
+    boolean roomsEqual(List<LObj>[] a, List<LObj>[] b) {
+        if (a == null || b == null) return a == b;
+        for (int i = 0; i < 4; i++) {
+            List<LObj> x = a[i], y = b[i];
+            if (x == null || y == null) { if (x != y) return false; continue; }
+            if (x.size() != y.size()) return false;
+            if (!x.isEmpty() && !objsMatch(x, y)) return false;
+        }
+        return true;
+    }
+    /** Entering the editor: if a draft exists and differs from the saved
+     *  file, the mascot asks (the "draft" modal). A draft that MATCHES the
+     *  saved state is not a draft at all — it is deleted quietly. */
+    void checkDraftResume(int idx) {
+        File df = draftFile(idx);
+        if (!df.exists()) return;
+        List<LObj> dObjs = parseCustomFile(df, true);
+        if (dObjs == null) { deleteDraft(idx); return; }
+        List<LObj>[] dRooms = loadRoomsFile(df);
+        float dW = fileWorldW(df);
+        boolean differs = !objsMatch(edObjs, dObjs) || Math.abs(dW - edWorldW) > 0.6f || !roomsEqual(edRooms, dRooms);
+        if (!differs) { deleteDraft(idx); return; }
+        edDraftObjs = dObjs; edDraftRooms = dRooms; edDraftWorldW = dW;
+        modal = "draft";
+    }
+    void applyDraftResume() {
+        if (edDraftObjs == null) return;
+        edObjs.clear();
+        for (LObj o : edDraftObjs) edObjs.add(o.copy());
+        edRooms = edDraftRooms;
+        edWorldW = edDraftWorldW;
+        edDraftObjs = null; edDraftRooms = null;
+        edRoomMode = false; edCourseStash = null;
+        clearUndoRedo(); clearEdSel();
+        edCamX = 0f;
+        edDirty = true;   // still dirty: the draft is not a save
+        edDraftDueMs = System.currentTimeMillis() + 1500;
+        editorRebuild();
+        showToast("DRAFT RESUMED — SAVE WHEN IT'S READY");
     }
 
     /** v0.4.1: is this layout object-for-object the SEEDED layout for idx?
@@ -8997,17 +9153,19 @@ public class GameView extends View {
         // for a custom, the seeded rooms for a default layout.
         edRoomMode = false; edRoomId = 0; edCourseStash = null;
         edRooms = custom != null ? loadCustomRooms(idx) : seededRooms(idx);
-        undoStack.clear();
-        edSel = -1; edDirty = false; modal = null;
+        clearUndoRedo();
+        clearEdSel(); edDirty = false; modal = null;
         dragMode = 0; armedLib = null; armedApp = null;
+        edTool = ED_PLACE; pasteArmed = false; mqActive = false; fillActive = false; pinchActive = false;
         trayOpen = false; trayAnim = 0f;
         edCamX = 0f; edPanDir = 0; miniDrag = false;
         editorRebuild();
         screen = S_EDIT;
+        checkDraftResume(idx);   // v1.8 (§3.13): an unsaved draft asks, via the mascot modal
     }
 
     void editorRebuild() { buildCustomRuntime(edObjs, editLevel, edWorldW); }
-    float clampEdCam(float v) { return Math.max(0, Math.min(Math.max(0, edWorldW - COLS), v)); }
+    float clampEdCam(float v) { return Math.max(0, Math.min(Math.max(0, edWorldW - edVisibleCells()), v)); }
 
     List<LObj> snapshotObjs() {
         List<LObj> s = new ArrayList<>();
@@ -9017,16 +9175,109 @@ public class GameView extends View {
     void pushUndo() {
         undoStack.add(snapshotObjs());
         while (undoStack.size() > 20) undoStack.remove(0);
+        redoStack.clear();   // v1.8 (§3.1): any fresh edit kills the redo future
     }
     void doUndo() {
         if (undoStack.isEmpty()) { showToast("NOTHING TO UNDO"); return; }
+        redoStack.add(snapshotObjs());   // v1.8 (§3.1): current state becomes redoable
+        while (redoStack.size() > 20) redoStack.remove(0);
         List<LObj> s = undoStack.remove(undoStack.size() - 1);
         edObjs.clear();
         for (LObj o : s) edObjs.add(o.copy());
-        edSel = -1; edDirty = true;
+        clearEdSel();   // v1.8 (§3.2): undo is a structural op — selection clears
+        edDirty = true;
+        sfx(Snd.TAP); buzzMenu();
         editorRebuild();
     }
-    void markDirty() { edDirty = true; }
+    /** v1.8 (§3.1): the mirror of doUndo — exact because undo is whole-list
+     *  snapshots; no inverse operations exist to get wrong. */
+    void doRedo() {
+        if (redoStack.isEmpty()) { showToast("NOTHING TO REDO"); return; }
+        undoStack.add(snapshotObjs());
+        while (undoStack.size() > 20) undoStack.remove(0);
+        List<LObj> s = redoStack.remove(redoStack.size() - 1);
+        edObjs.clear();
+        for (LObj o : s) edObjs.add(o.copy());
+        clearEdSel();   // v1.8 (§3.2): redo is a structural op — selection clears
+        edDirty = true;
+        sfx(Snd.TAP); buzzMenu();
+        editorRebuild();
+    }
+    /** v1.8 (§3.2): the ONLY way selection state is torn down. Every
+     *  structural op (delete / duplicate / paste / undo / redo / load /
+     *  room swap) routes through here or rebuilds the set explicitly. */
+    void clearEdSel() { edSel = -1; edSelSet.clear(); }
+    void clearUndoRedo() { undoStack.clear(); redoStack.clear(); }
+    void markDirty() {
+        edDirty = true;
+        edDraftDueMs = System.currentTimeMillis() + 1500;   // v1.8 (§3.13): autosave debounce
+    }
+
+    // ---------- v1.8 editor helpers ----------
+    /** Zone accent (§2.3): ONE colour per zone, from the zone's palette
+     *  family (Plains green, Caverns violet, Sky cyan, Depths orange,
+     *  Castle gold). th() owns surfaces + text; the zone owns accents. */
+    static final int[] ZONE_ACCENT = {0xFF46C93C, 0xFF9B6BE8, 0xFF38B6E8, 0xFFFF8A3C, 0xFFFFD23F};
+    int edAccent() { return ZONE_ACCENT[Math.max(0, Math.min(4, editLevel / 4))]; }
+    /** Editor haptics (§2.5): punctuation, not narration — honours the
+     *  set_haptics pref via buzzMenu's gate; durations ride buzz(). */
+    void edBuzz(long ms) { buzz(ms); }
+    void edTap() { sfx(Snd.TAP); buzzMenu(); }
+    // coach tips (§2.4): shown once each, then the short form forever
+    static final int TIP_PLACE = 1, TIP_SELECT = 2, TIP_MARQUEE = 4, TIP_FILL = 8, TIP_ZOOM = 16;
+    int edTips() { if (edTipsCache < 0) edTipsCache = prefs.getInt("ed_tips", 0); return edTipsCache; }
+    boolean tipSeen(int bit) { return (edTips() & bit) != 0; }
+    void setTip(int bit) {
+        if (!tipSeen(bit)) { edTipsCache = edTips() | bit; prefs.edit().putInt("ed_tips", edTipsCache).apply(); }
+    }
+    // RECENT row (§3.10): LIB indices, most recent first, prefs ed_recent
+    final List<Integer> edRecent = new ArrayList<>();
+    boolean edRecentLoaded = false;
+    List<Integer> recentList() {
+        if (!edRecentLoaded) {
+            edRecentLoaded = true;
+            try {
+                String s = prefs.getString("ed_recent", "");
+                if (s != null && !s.isEmpty()) for (String part : s.split(",")) {
+                    int v = Integer.parseInt(part.trim());
+                    if (v >= 0 && v < LIB.size() && !edRecent.contains(v)) edRecent.add(v);
+                }
+            } catch (Exception ignored) {}
+        }
+        return edRecent;
+    }
+    void pushRecent(LibItem li) {
+        int idx = LIB.indexOf(li);
+        if (idx < 0) return;
+        List<Integer> r = recentList();
+        r.remove((Integer) idx);
+        r.add(0, idx);
+        while (r.size() > 8) r.remove(r.size() - 1);
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < r.size(); i++) { if (i > 0) sb.append(','); sb.append(r.get(i)); }
+        prefs.edit().putString("ed_recent", sb.toString()).apply();
+    }
+    /** The tray strip's item list: search results (all tabs, APPS excluded)
+     *  while a query lives, else the current tab's items. */
+    List<LibItem> trayItems() {
+        if (!libQuery.isEmpty()) {
+            String q = libQuery.toLowerCase(Locale.US);
+            List<LibItem> out = new ArrayList<>();
+            for (LibItem i : LIB) if (i.cat != CAT_APPS && i.name.toLowerCase(Locale.US).contains(q)) out.add(i);
+            return out;
+        }
+        return libFor(edCat);
+    }
+    boolean recentRowVisible() { return trayOpen && libQuery.isEmpty() && edCat != CAT_APPS && !recentList().isEmpty(); }
+    float recentRowH() { return recentRowVisible() ? C * 3.9f : 0f; }
+    float recentBox() { return C * 3.1f; }
+    float recentX0() { return C * 5.6f; }
+    float trayStripY() { return trayTop() + tabH() + C * 0.4f + recentRowH(); }
+    // zoom (§3.6): the transform is translate(focus)·scale(z)·translate(-focus)
+    // about the viewport centre; these invert it for touch.
+    float edVisibleCells() { return COLS / edZoom; }
+    float edCellX(float px) { float fx = W / 2f; return (fx + (px - fx) / edZoom) / C + edCamX; }
+    float edCellY(float py) { float fy = viewH / 2f; return (fy + (py - fy) / edZoom) / C; }
 
     float snap(float v) { return Math.round(v * 2f) / 2f; }
 
@@ -9115,27 +9366,246 @@ public class GameView extends View {
         }
     }
 
-    void placeObject(LObj o) {
+    /** v1.8: the raw structural add — singleton rule + app cap + list add
+     *  + rebuild, with NO toasts / SFX / recents. placeObject (library
+     *  placements) and paste/fill route through here. Returns false when
+     *  the app cap refused the object. Selection is rebuilt by callers. */
+    boolean addObjRaw(LObj o) {
         if (o.type == O_FLAG || o.type == O_START) {
             for (int i = edObjs.size() - 1; i >= 0; i--) if (edObjs.get(i).type == o.type) edObjs.remove(i);
         }
         if (o.type == O_APP) {
             int n = 0;
             for (LObj q : edObjs) if (q.type == O_APP) n++;
-            if (n >= 30) { showToast("MAX 30 APP ICONS PER LEVEL"); return; }
+            if (n >= 30) return false;
         }
         edObjs.add(o);
+        editorRebuild();
+        return true;
+    }
+
+    void placeObject(LObj o) {
+        if (!addObjRaw(o)) { showToast("MAX 30 APP ICONS PER LEVEL"); return; }
+        clearEdSel();
         edSel = edObjs.size() - 1;
         markDirty();
+        // v1.8 (§2.5/§3.10/§2.4): placement punctuation — blip + 10ms buzz,
+        // the RECENT row learns the item, the first-placement tip is spent.
+        sfx(Snd.TAP); edBuzz(10);
+        setTip(TIP_PLACE);
+        if (lastPlacedLib != null && lastPlacedLib.type == o.type && lastPlacedLib.variant == o.variant) pushRecent(lastPlacedLib);
         // v1.3: doors are live — select one and tap ROOM to build its room.
         // Tubes stay props until Phase D (§5) and say so.
         if (o.type == O_DOOR) showToast("DOOR " + (o.variant + 1) + " — SELECT IT, TAP ROOM TO BUILD ITS ROOM");
         else if (o.type == O_TUBE) showToast("TUBE — VARIANT: PAIR 1-4, THEN WORLD 1-3 (WORLD RIDES ONLY IN SEEDED LEVELS)");
         else if (o.type == O_CHEST) showToast("CHEST — TAP VARIANT FOR THE REWARD KIND");
         else if (o.type == O_GEAR_GATE) showToast("GATE: " + GEAR_NAMES[Math.max(0, Math.min(7, o.variant))] + " — TAP VARIANT TO CHANGE");
-        editorRebuild();
         float[] a = anchorOf(o);
-        burst(o.x + a[0], o.y - 0.5f, 0xFF2EC4B6);
+        burst(o.x + a[0], o.y - 0.5f, edAccent());
+    }
+    LibItem lastPlacedLib = null;   // v1.8: set by the tray paths before placeObject
+
+    // ---------- v1.8 group ops (§3.2) + clipboard (§3.3) ----------
+    /** COPY: deep copies (LObj.copy()) of the selection + its bbox origin. */
+    void copySelection() {
+        edClip.clear();
+        List<Integer> idxs = new ArrayList<>();
+        if (edSelSet.size() >= 2) idxs.addAll(edSelSet);
+        else if (edSel >= 0 && edSel < edObjs.size()) idxs.add(edSel);
+        if (idxs.isEmpty()) return;
+        java.util.Collections.sort(idxs);
+        float ox = Float.MAX_VALUE, oy = Float.MAX_VALUE;
+        for (int i : idxs) {
+            LObj o = edObjs.get(i);
+            edClip.add(o.copy());   // §3.3: the clipboard holds COPIES, never live objects
+            float[] b = bboxOf(o);
+            ox = Math.min(ox, b[0]); oy = Math.min(oy, b[1]);
+        }
+        edClipOX = ox; edClipOY = oy;
+        edTap();
+        showToast("COPIED ×" + edClip.size() + " — PASTE FROM THE BROWSE ROW");
+    }
+    /** PASTE commit at cell (cx, cy): the clipboard bbox origin lands on
+     *  the tap. One undo step; the pasted objects become the selection
+     *  (the set is REBUILT with their new indices, §3.2). In ROOM mode the
+     *  group is clamped into the room's 54 cells; members that still fall
+     *  outside are dropped with a mascot warning. */
+    void doPaste(float cx, float cy) {
+        if (edClip.isEmpty()) return;
+        float dx = snap(cx) - edClipOX, dy = snap(cy) - edClipOY;
+        if (edRoomMode) {
+            float maxR = 0f;
+            for (LObj o : edClip) { float[] b = bboxOf(o); maxR = Math.max(maxR, b[0] + b[2]); }
+            if (edClipOX + dx < 0) dx = -edClipOX;
+            if (maxR + dx > 54f) dx = 54f - maxR;
+        }
+        pushUndo();
+        clearEdSel();
+        int dropped = 0;
+        List<Integer> pasted = new ArrayList<>();
+        for (LObj src : edClip) {
+            LObj o = src.copy();   // paste stamps COPIES of the clipboard, so repeat pastes stay clean
+            o.x += dx; o.y += dy;
+            if (o.type == O_GROUND) o.y = groundY;
+            if (edRoomMode && (o.x < -2 || o.x > 55)) { dropped++; continue; }
+            o.x = Math.max(-2, Math.min(edWorldW - 1, o.x));
+            o.y = Math.max(3, Math.min(rows, o.y));
+            if (addObjRaw(o)) pasted.add(edObjs.size() - 1);
+        }
+        if (pasted.size() >= 2) { edSelSet.addAll(pasted); edSel = pasted.get(pasted.size() - 1); }
+        else if (pasted.size() == 1) edSel = pasted.get(0);
+        markDirty();
+        sfx(Snd.POWER); edBuzz(10);
+        if (dropped > 0) showToast(dropped + " OBJECT(S) DIDN'T FIT THE ROOM — LEFT OUT");
+        editorRebuild();
+    }
+    void groupDelete() {
+        if (edSelSet.size() < 2) return;
+        pushUndo();
+        List<Integer> idxs = new ArrayList<>(edSelSet);
+        idxs.sort((a, b) -> b - a);   // descending: earlier indices stay valid while removing
+        for (int i : idxs) if (i >= 0 && i < edObjs.size()) edObjs.remove((int) i);
+        clearEdSel();   // §3.2: delete CLEARS the set
+        markDirty();
+        sfx(Snd.TAP); edBuzz(15);
+        editorRebuild();
+    }
+    void groupDup() {
+        if (edSelSet.size() < 2) return;
+        pushUndo();
+        List<Integer> idxs = new ArrayList<>(edSelSet);
+        java.util.Collections.sort(idxs);
+        List<Integer> clones = new ArrayList<>();
+        boolean singletonBlocked = false;
+        for (int i : idxs) {
+            LObj c = edObjs.get(i).copy();
+            if (c.type == O_FLAG || c.type == O_START) { singletonBlocked = true; continue; }
+            c.x = snap(c.x + 2); c.y = snap(c.y);   // §3.2: clones at +2 cells x
+            c.x = Math.max(-2, Math.min(edWorldW - 1, c.x));
+            if (addObjRaw(c)) clones.add(edObjs.size() - 1);
+        }
+        clearEdSel();   // §3.2: duplicate REBUILDS the set with the clones
+        if (clones.size() >= 2) { edSelSet.addAll(clones); edSel = clones.get(clones.size() - 1); }
+        else if (clones.size() == 1) edSel = clones.get(0);
+        if (singletonBlocked) showToast("ONLY ONE FLAG / START PER LEVEL");
+        markDirty();
+        edTap();
+        editorRebuild();
+    }
+    void groupFlip() {
+        if (edSelSet.size() < 2) return;
+        pushUndo();
+        float cxSum = 0f; int n = 0;
+        for (int i : edSelSet) { float[] b = bboxOf(edObjs.get(i)); cxSum += b[0] + b[2] / 2f; n++; }
+        float centroid = n > 0 ? cxSum / n : 0f;
+        for (int i : edSelSet) {   // in-place mutation: indices stay stable (§3.2)
+            LObj o = edObjs.get(i);
+            float[] b = bboxOf(o);
+            float newLeft = 2f * centroid - (b[0] + b[2]);
+            o.x += (newLeft - b[0]);
+            o.x = snap(o.x);
+            o.flip = !o.flip;
+            if (o.type == O_GROUND) o.y = groundY;
+        }
+        markDirty();
+        edTap();
+        editorRebuild();
+    }
+
+    // ---------- v1.8 fill / line construction (§3.4) ----------
+    /** What a FILL drag with the armed item would commit, as ordinary
+     *  objects. Shared by the drag preview and the commit so the preview
+     *  never lies. (x0,y0)->(x1,y1) are cell coords (unsnapped). */
+    List<LObj> buildFillObjs(LibItem li, float x0, float y0, float x1, float y1) {
+        List<LObj> out = new ArrayList<>();
+        float dx = Math.abs(x1 - x0), dy = Math.abs(y1 - y0);
+        float left = Math.min(x0, x1), top = Math.min(y0, y1);
+        if (dx >= 2f && dy >= 2f) {
+            // 2-D drag
+            if (li.type == O_GROUND || li.type == O_SPIKES || li.type == O_LAVA) {
+                LObj o = new LObj(li.type, snap(left), li.type == O_GROUND ? groundY : snap(Math.max(y0, y1)));
+                o.variant = li.variant; o.w = Math.max(1, Math.min(maxW(o), Math.round(dx)));
+                out.add(o);
+                return out;
+            }
+            if (li.type == O_PLAT) {
+                // NICE (§3.4): plat-grid fill — plats tile the rect, rows a
+                // plat-thickness apart, capped at 60 objects.
+                int cols = Math.max(1, (int) Math.ceil(dx / li.w));
+                int rowsN = Math.max(1, (int) Math.ceil(dy / 3.2f));
+                for (int r = 0; r < rowsN && out.size() < 60; r++)
+                    for (int cix = 0; cix < cols && out.size() < 60; cix++) {
+                        LObj o = new LObj(O_PLAT, snap(left + cix * li.w), snap(top + r * 3.2f));
+                        o.variant = li.variant; o.w = li.w;
+                        out.add(o);
+                    }
+                if (out.size() >= 60) fillCapped = true;
+                return out;
+            }
+            return out;   // other types: the caller falls back to single placement
+        }
+        if (dy > dx) {
+            // mostly-vertical drag
+            if (li.type == O_PLAT) {
+                int n = Math.min(14, Math.max(1, Math.round(dy)));
+                if (n >= 14) fillCapped = true;
+                for (int i = 0; i < n; i++) {
+                    LObj o = new LObj(O_PLAT, snap(x0), snap(top + i * 1.0f));
+                    o.variant = li.variant; o.w = 4;
+                    out.add(o);
+                }
+                return out;
+            }
+            if (li.type == O_CLIMB) {
+                int h = Math.max(6, Math.min(21, Math.round(dy)));
+                LObj o = new LObj(O_CLIMB, snap(x0), snap(Math.max(y0, y1)) - h);
+                o.variant = h; o.w = li.w;
+                out.add(o);
+                return out;
+            }
+            return out;
+        }
+        // mostly-horizontal drag: one w-sized object at the drag's row
+        if (li.type == O_PLAT || li.type == O_GROUND || li.type == O_CONVEYOR || li.type == O_SPIKES || li.type == O_LAVA) {
+            LObj o = objFromLib(li, left + dx / 2f, y0);
+            o.x = snap(left);
+            if (dx >= 1.5f) o.w = Math.max(1, Math.min(maxW(o), Math.round(dx)));
+            if (o.type == O_GROUND) o.y = groundY;
+            out.add(o);
+            return out;
+        }
+        return out;   // other types place one at a time (caller falls back)
+    }
+    boolean fillCapped = false;
+    /** Commit a FILL drag as ONE undo step. */
+    void commitFill(float x0, float y0, float x1, float y1) {
+        if (armedLib == null) return;
+        fillCapped = false;
+        List<LObj> objs = buildFillObjs(armedLib, x0, y0, x1, y1);
+        if (objs.isEmpty()) {
+            // §3.4 fallback: this type places one at a time
+            showToast("THAT ONE PLACES ONE AT A TIME");
+            pushUndo();
+            LObj o = objFromLib(armedLib, x1, y1);
+            lastPlacedLib = armedLib;
+            placeObject(o);
+            return;
+        }
+        pushUndo();
+        clearEdSel();
+        int placed = 0;
+        for (LObj o : objs) {
+            o.x = Math.max(-2, Math.min(edWorldW - 1, o.x));
+            o.y = Math.max(3, Math.min(rows, o.y));
+            if (addObjRaw(o)) placed++;
+        }
+        if (placed == 1) edSel = edObjs.size() - 1;
+        markDirty();
+        sfx(Snd.TAP); edBuzz(10);
+        setTip(TIP_FILL);
+        pushRecent(armedLib);
+        if (fillCapped) showToast("THAT'S THE LIMIT FOR ONE DRAG");
+        editorRebuild();
     }
 
     /** v1.3 ROOM mode (§3.5): swap the course list for the door's room
@@ -9150,8 +9620,8 @@ public class GameView extends View {
         boolean hasDoor = false;
         for (LObj o : edObjs) if (o.type == O_DOOR) { hasDoor = true; break; }
         if (!hasDoor) { LObj dr = new LObj(O_DOOR, 3, groundY); dr.variant = id; edObjs.add(dr); }
-        edWorldW = 54f; edSel = -1; edCamX = 0f;
-        undoStack.clear();
+        edWorldW = 54f; clearEdSel(); edCamX = 0f;
+        clearUndoRedo();
         markDirty();
         editorRebuild();
         showToast("ROOM " + (id + 1) + " — BUILD IT, THEN TAP EXIT ROOM");
@@ -9161,7 +9631,8 @@ public class GameView extends View {
         edRooms[edRoomId].clear(); edRooms[edRoomId].addAll(edObjs);   // write the room back before restoring the course
         edObjs.clear(); edObjs.addAll(edCourseStash);
         edWorldW = edCourseW;
-        edRoomMode = false; edSel = -1; edCamX = clampEdCam(edCamX);
+        edRoomMode = false; clearEdSel(); edCamX = clampEdCam(edCamX);
+        clearUndoRedo();
         markDirty();
         editorRebuild();
         showToast("BACK TO THE COURSE");
@@ -9183,14 +9654,16 @@ public class GameView extends View {
                 : isSeededEquivalent(editLevel, edObjs));
         if (seededCopy) {
             deleteCustom(editLevel);
+            deleteDraft(editLevel);   // v1.8 (§3.13): SAVE promotes — the draft dies either way
             edDirty = false;
             showToast("SAME AS DEFAULT - NO CUSTOM SAVED");
             return;
         }
-        if (saveCustom(editLevel, edObjs, edWorldW, edRooms)) { edDirty = false; showToast("LEVEL " + (editLevel + 1) + " SAVED!"); }
+        if (saveCustom(editLevel, edObjs, edWorldW, edRooms)) { edDirty = false; deleteDraft(editLevel); showToast("LEVEL " + (editLevel + 1) + " SAVED!"); }
         else showToast("SAVE FAILED");
     }
     void tryExitEditor() {
+        try { host.hideSearchInput(); } catch (Exception ignored) {}   // v1.8: never leak the library-search keyboard
         if (edDirty) modal = "exit";
         else { screen = S_MAP; }
     }
@@ -9217,28 +9690,54 @@ public class GameView extends View {
         float tw = tp.measureText(title);
         float nx = C * 4.6f + tw + C * 0.7f;
         edBtnNext.set(nx, ty, nx + C * 3.4f, ty + bh);
-        edBtnUndo.set(W - C * 13.1f, ty, W - C * 7.3f, ty + bh);
+        edBtnUndo.set(W - C * 19.3f, ty, W - C * 13.5f, ty + bh);
+        edBtnRedo.set(W - C * 13.1f, ty, W - C * 7.3f, ty + bh);   // v1.8 (§3.1)
         edBtnReset.set(W - C * 6.9f, ty, W - C * 0.7f, ty + bh);
         // deck: pan buttons + minimap row
         float py = viewH + C * 0.55f, ph = C * 2.6f;
         edBtnPanL.set(C * 0.6f, py, C * 0.6f + C * 4.4f, py + ph);
         edBtnPanR.set(W - C * 5.0f, py, W - C * 0.6f, py + ph);
         edMini.set(C * 5.6f, py, W - C * 5.6f, py + ph);
-        edContentY = viewH + C * 5.0f;
+        // v1.8 (§2.1): the PLACE | MARQUEE | FILL segmented control sits
+        // under the mascot bubble; PASTE's DONE parks at its right end.
+        float toolY = viewH + C * 5.05f, toolH = C * 2.7f, segW = C * 8.6f;
+        edToolPlace.set(C * 0.6f, toolY, C * 0.6f + segW, toolY + toolH);
+        edToolMarquee.set(C * 1.0f + segW, toolY, C * 1.0f + segW * 2, toolY + toolH);
+        edToolFill.set(C * 1.4f + segW * 2, toolY, C * 1.4f + segW * 3, toolY + toolH);
+        if (pasteArmed) edBtnPasteDone.set(W - C * 9.9f, toolY, W - C * 0.6f, toolY + toolH);
+        else edBtnPasteDone.set(0, 0, 0, 0);
+        // v1.8 (§3.6): zoom cluster, floating at the viewport's bottom-right
+        float zy = viewH - C * 4.3f, zb = C * 3.2f;
+        edBtnZoomOut.set(W - C * 10.4f, zy, W - C * 7.2f, zy + zb);
+        edZoomBox.set(W - C * 7.0f, zy, W - C * 3.8f, zy + zb);
+        edBtnZoomIn.set(W - C * 3.6f, zy, W - C * 0.4f, zy + zb);
+        edContentY = viewH + C * 7.95f;
         float r1 = edContentY + C * 0.3f, r2 = r1 + C * 4.4f, bhh = C * 3.6f;
-        if (!trayOpen && edSel >= 0 && edSel < edObjs.size()) {
-            // selection actions row (7 big buttons; 8 with a door selected
-            // or in ROOM mode — the ROOM/EXIT button joins, §3.5)
+        if (!trayOpen && edSelSet.size() >= 2) {
+            // v1.8 (§2.2): MULTI state — group ops on r1, main row on r2
+            RectF[] tb = new RectF[]{tbDel, tbDup, tbFlip, tbCopy, edBtnDone};
+            float bwM = (W - C * 1.2f - 4 * C * 0.45f) / 5f;
+            for (int i = 0; i < 5; i++) tb[i].set(C * 0.6f + i * (bwM + C * 0.45f), r1, C * 0.6f + i * (bwM + C * 0.45f) + bwM, r1 + bhh);
+            tbVar.set(0, 0, 0, 0); tbWm.set(0, 0, 0, 0); tbWp.set(0, 0, 0, 0); tbRoom.set(0, 0, 0, 0);
+            edBtnPaste.set(0, 0, 0, 0);
+            edBtnLib.set(C * 0.6f, r2, W * 0.45f, r2 + bhh);
+            edBtnTest.set(W * 0.45f + C * 0.5f, r2, W * 0.72f, r2 + bhh);
+            edBtnWatch.set(W * 0.72f + C * 0.5f, r2, W - C * 0.6f, r2 + bhh);
+        } else if (!trayOpen && edSel >= 0 && edSel < edObjs.size()) {
+            // selection actions row (8 big buttons; 9 with a door selected
+            // or in ROOM mode — the ROOM/EXIT button joins, §3.5; COPY is
+            // the v1.8 §3.3 addition, same row, still one tap)
             LObj selO = edObjs.get(edSel);
             boolean showRoom = edRoomMode || selO.type == O_DOOR;
-            int nb = showRoom ? 8 : 7;
+            int nb = showRoom ? 9 : 8;
             float bwA = (W - C * 1.2f - (nb - 1) * C * 0.45f) / nb;
-            RectF[] tb = showRoom ? new RectF[]{tbDel, tbFlip, tbVar, tbDup, tbRoom, tbWm, tbWp, edBtnDone}
-                    : new RectF[]{tbDel, tbFlip, tbVar, tbDup, tbWm, tbWp, edBtnDone};
+            RectF[] tb = showRoom ? new RectF[]{tbDel, tbFlip, tbVar, tbDup, tbCopy, tbRoom, tbWm, tbWp, edBtnDone}
+                    : new RectF[]{tbDel, tbFlip, tbVar, tbDup, tbCopy, tbWm, tbWp, edBtnDone};
             for (int i = 0; i < nb; i++) tb[i].set(C * 0.6f + i * (bwA + C * 0.45f), r1, C * 0.6f + i * (bwA + C * 0.45f) + bwA, r1 + bhh);
             if (!showRoom) tbRoom.set(0, 0, 0, 0);
             if (!hasVariant(selO)) tbVar.set(0, 0, 0, 0);
             if (!resizable(selO)) { tbWm.set(0, 0, 0, 0); tbWp.set(0, 0, 0, 0); }
+            edBtnPaste.set(0, 0, 0, 0);
             edBtnLib.set(C * 0.6f, r2, W * 0.45f, r2 + bhh);
             edBtnTest.set(W * 0.45f + C * 0.5f, r2, W * 0.72f, r2 + bhh);
             edBtnWatch.set(W * 0.72f + C * 0.5f, r2, W - C * 0.6f, r2 + bhh);
@@ -9246,18 +9745,34 @@ public class GameView extends View {
             // v1.3: in ROOM mode with nothing selected, EXIT ROOM owns r1
             tbRoom.set(C * 0.6f, r1, W * 0.45f, r1 + bhh);
             edBtnLib.set(0, 0, 0, 0); edBtnTest.set(0, 0, 0, 0); edBtnWatch.set(0, 0, 0, 0);
+            edBtnPaste.set(0, 0, 0, 0);
             edBtnSave.set(C * 0.6f, r2, W / 2f - C * 0.3f, r2 + bhh);
             edBtnExit.set(W / 2f + C * 0.3f, r2, W - C * 0.6f, r2 + bhh);
         } else if (!trayOpen) {
             tbRoom.set(0, 0, 0, 0);
-            edBtnLib.set(C * 0.6f, r1, W * 0.45f, r1 + bhh);
-            edBtnTest.set(W * 0.45f + C * 0.5f, r1, W * 0.72f, r1 + bhh);
-            edBtnWatch.set(W * 0.72f + C * 0.5f, r1, W - C * 0.6f, r1 + bhh);
+            if (!edClip.isEmpty()) {
+                // v1.8 (§3.3): PASTE joins the BROWSE row while the clipboard lives
+                float avail = W - C * 1.2f - 3 * C * 0.5f;
+                float w0 = avail * 0.34f, wN = avail * 0.22f;
+                edBtnLib.set(C * 0.6f, r1, C * 0.6f + w0, r1 + bhh);
+                edBtnTest.set(C * 0.6f + w0 + C * 0.5f, r1, C * 0.6f + w0 + C * 0.5f + wN, r1 + bhh);
+                edBtnWatch.set(C * 0.6f + w0 + wN + C * 1.0f, r1, C * 0.6f + w0 + wN * 2 + C * 1.0f, r1 + bhh);
+                edBtnPaste.set(W - C * 0.6f - wN, r1, W - C * 0.6f, r1 + bhh);
+            } else {
+                edBtnPaste.set(0, 0, 0, 0);
+                edBtnLib.set(C * 0.6f, r1, W * 0.45f, r1 + bhh);
+                edBtnTest.set(W * 0.45f + C * 0.5f, r1, W * 0.72f, r1 + bhh);
+                edBtnWatch.set(W * 0.72f + C * 0.5f, r1, W - C * 0.6f, r1 + bhh);
+            }
             edBtnSave.set(C * 0.6f, r2, W / 2f - C * 0.3f, r2 + bhh);
             edBtnExit.set(W / 2f + C * 0.3f, r2, W - C * 0.6f, r2 + bhh);
         }
-        // tray: CLOSE lives in the tray header (tabs row), always reachable
+        // tray: CLOSE lives in the tray header (tabs row), always reachable;
+        // v1.8 (§3.10): the FIND chip parks beside it, the ✕ chip takes
+        // FIND's place while a query lives.
         edBtnLibClose.set(W - C * 9.3f, edContentY, W - C * 0.6f, edContentY + C * 3.2f);
+        edBtnLibSearch.set(W - C * 14.9f, edContentY, W - C * 9.7f, edContentY + C * 3.2f);
+        edBtnLibSearchX.set(W - C * 14.9f, edContentY, W - C * 9.7f, edContentY + C * 3.2f);
         float stripH = H - C * 0.5f - (edContentY + tabH() + C * 0.4f);
         edItemBox = Math.max(C * 3.4f, Math.min(C * 5.6f, stripH - C * 1.5f));
     }
@@ -9266,13 +9781,34 @@ public class GameView extends View {
     float itemBox() { return edItemBox > 0 ? edItemBox : C * 5.6f; }
     float miniToCam(float px) {
         float frac = (px - edMini.left) / Math.max(1f, edMini.width());
-        return clampEdCam(frac * edWorldW - COLS / 2f);
+        return clampEdCam(frac * edWorldW - edVisibleCells() / 2f);
     }
+    /** v1.8 (§2.4): the mascot's line — contextual, selection-aware, with
+     *  a first-time coach form for each new trick (shown once, then the
+     *  short form; the bits live in prefs ed_tips). */
     String edHint() {
+        if (pasteArmed) return "TAP THE LEVEL TO PASTE ×" + edClip.size() + " — TAP PLACE OR DONE TO STOP";
+        if (edSelSet.size() >= 2) return "×" + edSelSet.size() + " SELECTED — DRAG ONE TO MOVE THEM ALL";
         if (armedApp != null) return armedApp.label.toUpperCase(Locale.US) + " ARMED - TAP THE LEVEL TO PLACE IT";
-        if (armedLib != null) return armedLib.name + " ARMED - TAP THE LEVEL TO PLACE IT";
-        if (edSel >= 0 && edSel < edObjs.size()) return "DRAG TO MOVE IT - EDIT WITH THE BUTTONS BELOW";
-        if (trayOpen) return "TAP AN ITEM TO ARM IT, THEN TAP THE LEVEL - OR DRAG IT OUT";
+        if (armedLib != null) {
+            if (edTool == ED_FILL && !tipSeen(TIP_FILL)) return armedLib.name + " ARMED — NOW DRAG ON THE LEVEL: ACROSS DRAWS A RUN, UP BUILDS A TOWER";
+            return armedLib.name + " ARMED - TAP THE LEVEL TO PLACE IT";
+        }
+        if (edSel >= 0 && edSel < edObjs.size()) {
+            if (!tipSeen(TIP_SELECT)) return "SELECTED! DRAG IT TO MOVE — OR MARQUEE A WHOLE SET AND COPY THEM AROUND";
+            return "DRAG TO MOVE IT - EDIT WITH THE BUTTONS BELOW";
+        }
+        if (trayOpen) {
+            if (!tipSeen(TIP_PLACE)) return "TAP AN ITEM TO ARM IT, THEN TAP THE LEVEL — OR DRAG IT STRAIGHT OUT";
+            if (!libQuery.isEmpty()) return "SEARCHING EVERY TAB — TAP ✕ TO GO BACK";
+            return "TAP AN ITEM TO ARM IT, THEN TAP THE LEVEL - OR DRAG IT OUT";
+        }
+        if (edTool == ED_MARQUEE) {
+            if (!tipSeen(TIP_MARQUEE)) return "MARQUEE: DRAG A BOX AROUND OBJECTS — THEN MOVE, COPY OR FLIP THEM TOGETHER";
+            return "DRAG A BOX TO SELECT A SET — TAP ONE TO TOGGLE IT";
+        }
+        if (edTool == ED_FILL) return "FILL: ARM AN ITEM IN THE LIBRARY, THEN DRAG TO DRAW IT";
+        if (!tipSeen(TIP_ZOOM)) return "TAP AN OBJECT TO SELECT IT — PINCH OR USE − + TO ZOOM";
         return "TAP AN OBJECT TO SELECT IT - OPEN THE LIBRARY TO ADD MORE";
     }
 
@@ -9288,47 +9824,94 @@ public class GameView extends View {
                 if (modal != null) return true;
                 // top band (inside the viewport)
                 if (edBtnUndo.contains(x, y)) { doUndo(); return true; }
-                if (edBtnReset.contains(x, y)) { modal = "reset"; return true; }
-                if (edBtnPrev.contains(x, y)) { switchEditLevel((editLevel + 19) % 20); return true; }
-                if (edBtnNext.contains(x, y)) { switchEditLevel((editLevel + 1) % 20); return true; }
+                if (edBtnRedo.contains(x, y)) { doRedo(); return true; }
+                if (edBtnReset.contains(x, y)) { modal = "reset"; edTap(); return true; }
+                if (edBtnPrev.contains(x, y)) { edTap(); switchEditLevel((editLevel + 19) % 20); return true; }
+                if (edBtnNext.contains(x, y)) { edTap(); switchEditLevel((editLevel + 1) % 20); return true; }
+                // v1.8 (§3.6): zoom cluster (viewport bottom-right)
+                if (edBtnZoomIn.contains(x, y)) { stepZoom(1); return true; }
+                if (edBtnZoomOut.contains(x, y)) { stepZoom(-1); return true; }
+                if (edZoomBox.contains(x, y)) {
+                    long nowMs = System.currentTimeMillis();
+                    if (nowMs - lastZoomTapMs < 350) { edZoom = 1f; edCamX = clampEdCam(edCamX); edTap(); }   // double-tap resets (§3.6)
+                    lastZoomTapMs = nowMs;
+                    return true;
+                }
+                // v1.8 (§2.1): the tool segmented control + paste DONE
+                if (edToolPlace.contains(x, y)) { edTool = ED_PLACE; pasteArmed = false; edTap(); return true; }
+                if (edToolMarquee.contains(x, y)) { edTool = ED_MARQUEE; pasteArmed = false; edTap(); return true; }
+                if (edToolFill.contains(x, y)) { edTool = ED_FILL; pasteArmed = false; edTap(); return true; }
+                if (pasteArmed && edBtnPasteDone.contains(x, y)) { pasteArmed = false; edTap(); return true; }
                 // deck: hold-to-pan buttons + minimap scrub
                 if (edBtnPanL.contains(x, y)) { edPanDir = -1; return true; }
                 if (edBtnPanR.contains(x, y)) { edPanDir = 1; return true; }
                 if (edMini.contains(x, y)) { miniDrag = true; edCamX = miniToCam(x); return true; }
-                // tray (open): CLOSE first, then tabs, then items
+                // tray (open): CLOSE first, then FIND/✕, tabs, RECENT, items
                 if (trayOpen) {
-                    if (edBtnLibClose.contains(x, y)) { trayOpen = false; return true; }
+                    if (edBtnLibClose.contains(x, y)) { trayOpen = false; try { host.hideSearchInput(); } catch (Exception ignored) {} edTap(); return true; }
                     float tt = trayTop();
+                    // v1.8 (§3.10): FIND opens the keyboard; while a query
+                    // lives the same chip is ✕ and clears it.
+                    if (!libQuery.isEmpty() && edBtnLibSearchX.contains(x, y)) {
+                        libQuery = ""; trayScroll = 0;
+                        try { host.hideSearchInput(); } catch (Exception ignored) {}
+                        edTap(); return true;
+                    }
+                    if (libQuery.isEmpty() && edBtnLibSearch.contains(x, y)) {
+                        if (searchBridgeOk) { host.showLibSearchInput(libQuery); edTap(); }
+                        return true;
+                    }
                     if (y >= tt && y < tt + tabH()) {
-                        float tabW = (edBtnLibClose.left - C * 0.4f) / 7f;
-                        int cat = (int) (x / tabW);
-                        if (cat >= 0 && cat < 7) { edCat = cat; trayScroll = 0; appTrayScroll = 0; }
+                        if (libQuery.isEmpty()) {
+                            float tabW = (edBtnLibSearch.left - C * 0.4f) / 7f;
+                            int cat = (int) (x / tabW);
+                            if (cat >= 0 && cat < 7) { edCat = cat; trayScroll = 0; appTrayScroll = 0; edTap(); }
+                        }
+                        return true;
+                    }
+                    // v1.8 (§3.10): the RECENT strip — the last items you placed
+                    if (recentRowVisible() && y >= tt + tabH() + C * 0.4f && y < trayStripY()) {
+                        List<Integer> rec = recentList();
+                        float rb = recentBox();
+                        for (int i = 0; i < rec.size(); i++) {
+                            float rx = recentX0() + i * (rb + C * 0.5f);
+                            if (x >= rx && x <= rx + rb) { dragMode = 1; dragLib = LIB.get(rec.get(i)); dragPx = x; dragPy = y; return true; }
+                        }
                         return true;
                     }
                     if (y >= tt + tabH()) {
-                        if (edCat == CAT_APPS) {
+                        if (edCat == CAT_APPS && libQuery.isEmpty()) {
                             int i = appIndexAt(x, y);
                             if (i >= 0 && i < apps.size()) { dragMode = 3; dragApp = apps.get(i); dragPx = x; dragPy = y; }
                             return true;
                         }
-                        List<LibItem> items = libFor(edCat);
+                        List<LibItem> items = trayItems();
                         int i = trayIndexAt(items, x, y);
                         if (i >= 0) { dragMode = 1; dragLib = items.get(i); dragPx = x; dragPy = y; }
                         return true;
                     }
                     return true;   // taps in the deck while the tray is open do nothing else
                 }
+                // deck: MULTI actions (v1.8 §3.2 — the set owns the row)
+                if (edSelSet.size() >= 2) {
+                    if (tbDel.contains(x, y)) { groupDelete(); return true; }
+                    if (tbDup.contains(x, y)) { groupDup(); return true; }
+                    if (tbFlip.contains(x, y)) { groupFlip(); return true; }
+                    if (tbCopy.contains(x, y)) { copySelection(); return true; }
+                    if (edBtnDone.contains(x, y)) { clearEdSel(); edTap(); return true; }
+                }
                 // deck: selection actions
                 if (edSel >= 0 && edSel < edObjs.size()) {
                     LObj sel = edObjs.get(edSel);
-                    if (tbDel.contains(x, y)) { pushUndo(); edObjs.remove(edSel); edSel = -1; markDirty(); editorRebuild(); return true; }
-                    if (tbFlip.contains(x, y)) { pushUndo(); sel.flip = !sel.flip; if (sel.type == O_GROUND) sel.y = groundY; markDirty(); editorRebuild(); return true; }
-                    if (tbVar.contains(x, y) && hasVariant(sel)) { pushUndo(); cycleVariant(sel); markDirty(); editorRebuild(); return true; }
+                    if (tbDel.contains(x, y)) { pushUndo(); edObjs.remove(edSel); clearEdSel(); markDirty(); sfx(Snd.TAP); edBuzz(15); editorRebuild(); return true; }
+                    if (tbFlip.contains(x, y)) { pushUndo(); sel.flip = !sel.flip; if (sel.type == O_GROUND) sel.y = groundY; markDirty(); edTap(); editorRebuild(); return true; }
+                    if (tbVar.contains(x, y) && hasVariant(sel)) { pushUndo(); cycleVariant(sel); markDirty(); edTap(); editorRebuild(); return true; }
+                    if (tbCopy.contains(x, y)) { copySelection(); return true; }
                     if (tbDup.contains(x, y)) {
                         pushUndo();
                         LObj c = sel.copy(); c.x = snap(c.x + 3); c.y = snap(c.y);
                         if (c.type == O_FLAG || c.type == O_START) { showToast("ONLY ONE PER LEVEL"); }
-                        else { edObjs.add(c); edSel = edObjs.size() - 1; markDirty(); editorRebuild(); }
+                        else { edObjs.add(c); clearEdSel(); edSel = edObjs.size() - 1; markDirty(); edTap(); editorRebuild(); }
                         return true;
                     }
                     if (tbRoom.width() > 0 && tbRoom.contains(x, y)) {   // v1.3: ROOM / EXIT (§3.5)
@@ -9336,44 +9919,80 @@ public class GameView extends View {
                         else if (sel.type == O_DOOR) enterRoomEdit(sel);
                         return true;
                     }
-                    if (tbWm.contains(x, y) && resizable(sel)) { pushUndo(); sel.w = Math.max(1, sel.w - 1); markDirty(); editorRebuild(); return true; }
-                    if (tbWp.contains(x, y) && resizable(sel)) { pushUndo(); sel.w = Math.min(maxW(sel), sel.w + 1); markDirty(); editorRebuild(); return true; }
-                    if (edBtnDone.contains(x, y)) { edSel = -1; return true; }
+                    if (tbWm.contains(x, y) && resizable(sel)) { pushUndo(); sel.w = Math.max(1, sel.w - 1); markDirty(); edTap(); editorRebuild(); return true; }
+                    if (tbWp.contains(x, y) && resizable(sel)) { pushUndo(); sel.w = Math.min(maxW(sel), sel.w + 1); markDirty(); edTap(); editorRebuild(); return true; }
+                    if (edBtnDone.contains(x, y)) { clearEdSel(); edTap(); return true; }
                 }
                 // deck: main buttons (always visible when the tray is closed)
-                if (edRoomMode && (edSel < 0 || edSel >= edObjs.size()) && tbRoom.contains(x, y)) { exitRoomEdit(); return true; }   // v1.3
-                if (edBtnLib.contains(x, y)) { trayOpen = true; return true; }
-                if (edBtnTest.contains(x, y)) { testEditor(); return true; }
-                if (edBtnWatch.contains(x, y)) { startWatch(); return true; }
-                if (edSel < 0 || edSel >= edObjs.size()) {
-                    if (edBtnSave.contains(x, y)) { saveEditor(); return true; }
-                    if (edBtnExit.contains(x, y)) { tryExitEditor(); return true; }
+                if (edRoomMode && edSelSet.size() < 2 && (edSel < 0 || edSel >= edObjs.size()) && tbRoom.contains(x, y)) { exitRoomEdit(); return true; }   // v1.3
+                if (edBtnLib.contains(x, y)) { trayOpen = true; edTap(); return true; }
+                if (edBtnTest.contains(x, y)) { edTap(); testEditor(); return true; }
+                if (edBtnWatch.contains(x, y)) { edTap(); startWatch(); return true; }
+                if (edSelSet.size() < 2 && edBtnPaste.width() > 0 && edBtnPaste.contains(x, y)) {
+                    pasteArmed = true; edTap();
+                    showToast("PASTE ARMED — TAP THE LEVEL TO STAMP ×" + edClip.size());
+                    return true;
                 }
-                // canvas: armed placement, or grab an object, or deselect (world coords)
+                if (edSel < 0 || edSel >= edObjs.size()) {
+                    if (edBtnSave.contains(x, y)) { edTap(); saveEditor(); return true; }
+                    if (edBtnExit.contains(x, y)) { edTap(); tryExitEditor(); return true; }
+                }
+                // canvas: paste / marquee / fill / armed placement / grab /
+                // deselect — in editor cell coords (zoom-inverted, §3.6)
                 if (y < viewH) {
-                    float cx = x / C + edCamX, cy = y / C;
+                    float cx = edCellX(x), cy = edCellY(y);
+                    if (pasteArmed) { doPaste(cx, cy); return true; }
+                    if (edTool == ED_MARQUEE) {
+                        mqActive = true; mqX0 = mqX1 = cx; mqY0 = mqY1 = cy;
+                        return true;
+                    }
+                    if (edTool == ED_FILL) {
+                        if (armedLib != null) { fillActive = true; fillX0 = fillX1 = cx; fillY0 = fillY1 = cy; }
+                        else if (armedApp != null) {
+                            pushUndo();
+                            LObj o = makeObjFromArmed(cx, cy);
+                            if (o != null) { lastPlacedLib = null; placeObject(o); }
+                        } else showToast("ARM AN ITEM IN THE LIBRARY FIRST");
+                        return true;
+                    }
                     if (armedLib != null || armedApp != null) {
                         pushUndo();
                         LObj o = makeObjFromArmed(cx, cy);
-                        if (o != null) placeObject(o);
+                        if (o != null) { lastPlacedLib = armedLib; placeObject(o); }
                         return true;
                     }
                     int hit = objAt(cx, cy);
                     if (hit >= 0) {
+                        boolean groupGrab = edSelSet.size() >= 2 && edSelSet.contains(hit);
+                        if (!groupGrab) { clearEdSel(); setTip(TIP_SELECT); }
                         edSel = hit;
                         dragMode = 2; dragObjIdx = hit;
+                        captureDragStarts();
                         LObj o = edObjs.get(hit);
                         dragOffX = cx - o.x; dragOffY = cy - o.y;
                         dragPx = x; dragPy = y;
                     } else {
-                        edSel = -1;
+                        clearEdSel();
                     }
                 }
                 return true;
             }
             case MotionEvent.ACTION_MOVE: {
+                // v1.8 (§3.6): an active pinch owns the move stream
+                if (pinchActive) {
+                    if (e.getPointerCount() == 2) {
+                        float d = pointerDist(e);
+                        if (d > 0 && pinchD0 > 0) {
+                            edZoom = Math.max(0.6f, Math.min(2.2f, pinchZ0 * d / pinchD0));
+                            edCamX = clampEdCam(edCamX);
+                        }
+                    }
+                    return true;
+                }
                 if (Math.abs(x - downX) > C * 0.5f || Math.abs(y - downY) > C * 0.5f) dragged = true;
                 if (miniDrag) { edCamX = miniToCam(x); return true; }
+                if (mqActive) { mqX1 = edCellX(x); mqY1 = edCellY(y); return true; }
+                if (fillActive) { fillX1 = edCellX(x); fillY1 = edCellY(y); return true; }
                 if (dragMode == 1 || dragMode == 3) {
                     dragPx = x; dragPy = y;
                     if (y < viewH) dragMoved = true;
@@ -9386,10 +10005,20 @@ public class GameView extends View {
                     if (x < C * 2.2f) edCamX = clampEdCam(edCamX - 0.9f);
                     else if (x > W - C * 2.2f) edCamX = clampEdCam(edCamX + 0.9f);
                     LObj o = edObjs.get(dragObjIdx);
-                    o.x = snap(x / C + edCamX - dragOffX);
-                    o.y = o.type == O_GROUND ? groundY : snap(y / C - dragOffY);
-                    o.x = Math.max(-2, Math.min(edWorldW - 1, o.x));
-                    o.y = Math.max(3, Math.min(rows, o.y));
+                    float txp = Math.max(-2, Math.min(edWorldW - 1, snap(edCellX(x) - dragOffX)));
+                    float typ = o.type == O_GROUND ? groundY : Math.max(3, Math.min(rows, snap(edCellY(y) - dragOffY)));
+                    float ddx = txp - o.x, ddy = typ - o.y;
+                    // v1.8 (§3.2): group move — every member takes the same
+                    // snapped delta; relative offsets are kept exactly.
+                    if (edSelSet.size() >= 2 && edSelSet.contains(dragObjIdx)) {
+                        for (int mi : edSelSet) {
+                            if (mi == dragObjIdx || mi < 0 || mi >= edObjs.size()) continue;
+                            LObj m = edObjs.get(mi);
+                            m.x = Math.max(-2, Math.min(edWorldW - 1, snap(m.x + ddx)));
+                            m.y = m.type == O_GROUND ? groundY : Math.max(3, Math.min(rows, snap(m.y + ddy)));
+                        }
+                    }
+                    o.x = txp; o.y = typ;
                     dragPx = x; dragPy = y;
                     editorRebuild();
                 } else if (trayOpen && downY >= trayTop() + tabH() && Math.abs(y - downY) < C * 0.4f) {
@@ -9400,13 +10029,50 @@ public class GameView extends View {
                 }
                 return true;
             }
+            case MotionEvent.ACTION_POINTER_DOWN: {
+                // v1.8 (§3.6): a second finger on the canvas cancels any
+                // drag in flight — a moved object returns to its drag-start
+                // position — and the gesture becomes a pinch. Pinch never
+                // places, never selects.
+                if (e.getPointerCount() == 2 && modal == null && y < viewH) {
+                    if (dragMode == 2) restoreDragStarts();
+                    dragMode = 0; dragLib = null; dragApp = null; dragObjIdx = -1;
+                    mqActive = false; fillActive = false;
+                    pinchActive = true;
+                    pinchD0 = pointerDist(e); pinchZ0 = edZoom;
+                    setTip(TIP_ZOOM);
+                }
+                return true;
+            }
+            case MotionEvent.ACTION_POINTER_UP: {
+                if (pinchActive) { pinchActive = false; edCamX = clampEdCam(edCamX); }
+                return true;
+            }
             case MotionEvent.ACTION_UP: case MotionEvent.ACTION_CANCEL: {
-                edPanDir = 0; miniDrag = false;
+                edPanDir = 0; miniDrag = false; pinchActive = false;
                 if (modal != null) { handleModalTap(x, y); return true; }
+                // v1.8 (§3.2): marquee finish — a drag boxes a set, a tap toggles one
+                if (mqActive) {
+                    mqActive = false;
+                    if (!dragged) {
+                        int hit = objAt(mqX0, mqY0);
+                        if (hit >= 0) toggleSel(hit);
+                    } else {
+                        selectInBox(Math.min(mqX0, mqX1), Math.min(mqY0, mqY1), Math.max(mqX0, mqX1), Math.max(mqY0, mqY1));
+                    }
+                    return true;
+                }
+                // v1.8 (§3.4): fill finish — one drag, one undo step
+                if (fillActive) {
+                    fillActive = false;
+                    commitFill(fillX0, fillY0, fillX1, fillY1);
+                    return true;
+                }
                 if (dragMode == 1 && dragLib != null) {
                     if (dragMoved && y < viewH - C * 0.3f) {
                         pushUndo();
-                        LObj o = objFromLib(dragLib, x / C + edCamX, y / C);
+                        LObj o = objFromLib(dragLib, edCellX(x), edCellY(y));
+                        lastPlacedLib = dragLib;
                         placeObject(o);
                     } else if (!dragMoved) {
                         if (armedLib == dragLib) { armedLib = null; showToast("DISARMED"); }
@@ -9415,8 +10081,9 @@ public class GameView extends View {
                 } else if (dragMode == 3 && dragApp != null) {
                     if (dragMoved && y < viewH - C * 0.3f) {
                         pushUndo();
-                        LObj o = new LObj(O_APP, snap(x / C + edCamX), snap(y / C));
+                        LObj o = new LObj(O_APP, snap(edCellX(x)), snap(edCellY(y)));
                         o.pkg = dragApp.pkg; o.cls = dragApp.cls;
+                        lastPlacedLib = null;
                         placeObject(o);
                     } else if (!dragMoved) {
                         if (armedApp == dragApp) { armedApp = null; showToast("DISARMED"); }
@@ -9425,11 +10092,81 @@ public class GameView extends View {
                 } else if (dragMode == 2) {
                     if (dragMoved) markDirty();
                 }
-                dragMode = 0; dragLib = null; dragApp = null; dragObjIdx = -1;
+                dragMode = 0; dragLib = null; dragApp = null; dragObjIdx = -1; dragIdxs = null;
                 return true;
             }
         }
         return true;
+    }
+
+    // ---------- v1.8 touch helpers (zoom + selection) ----------
+    float pointerDist(MotionEvent e) {
+        try {
+            float dx = e.getX(0) - e.getX(1), dy = e.getY(0) - e.getY(1);
+            return (float) Math.sqrt(dx * dx + dy * dy);
+        } catch (Exception ex) { return 0f; }
+    }
+    /** The zoom steps (§3.6): 0.7 / 1.0 / 1.4 / 2.0 (pinch roams between). */
+    void stepZoom(int dir) {
+        float[] steps = {0.7f, 1.0f, 1.4f, 2.0f};
+        int best = 0; float bd = Float.MAX_VALUE;
+        for (int i = 0; i < steps.length; i++) { float d = Math.abs(steps[i] - edZoom); if (d < bd) { bd = d; best = i; } }
+        int ni = Math.max(0, Math.min(steps.length - 1, best + dir));
+        edZoom = steps[ni];
+        edCamX = clampEdCam(edCamX);
+        setTip(TIP_ZOOM);
+        edTap();
+    }
+    /** Capture the drag-start positions of the grabbed object (+ the whole
+     *  set on a group grab) so a pinch can cancel the drag exactly (§3.6). */
+    void captureDragStarts() {
+        List<Integer> idxs = new ArrayList<>();
+        if (edSelSet.size() >= 2 && edSelSet.contains(dragObjIdx)) idxs.addAll(edSelSet);
+        else if (dragObjIdx >= 0) idxs.add(dragObjIdx);
+        dragIdxs = new int[idxs.size()];
+        dragStartXs = new float[idxs.size()];
+        dragStartYs = new float[idxs.size()];
+        for (int i = 0; i < idxs.size(); i++) {
+            dragIdxs[i] = idxs.get(i);
+            LObj o = edObjs.get(idxs.get(i));
+            dragStartXs[i] = o.x; dragStartYs[i] = o.y;
+        }
+    }
+    void restoreDragStarts() {
+        if (dragIdxs == null) return;
+        for (int i = 0; i < dragIdxs.length; i++) {
+            int ix = dragIdxs[i];
+            if (ix >= 0 && ix < edObjs.size()) { edObjs.get(ix).x = dragStartXs[i]; edObjs.get(ix).y = dragStartYs[i]; }
+        }
+        dragIdxs = null;
+        editorRebuild();
+    }
+    /** Marquee tap (§3.2): toggle one object in/out of the set. The set is
+     *  REBUILT from the current primary + the toggled index each time. */
+    void toggleSel(int hit) {
+        java.util.LinkedHashSet<Integer> next = new java.util.LinkedHashSet<>();
+        if (edSelSet.size() >= 2) next.addAll(edSelSet);
+        else if (edSel >= 0 && edSel < edObjs.size()) next.add(edSel);
+        if (next.contains(hit) && next.size() > 1) next.remove(hit);
+        else if (next.contains(hit)) next.clear();
+        else next.add(hit);
+        clearEdSel();
+        if (next.size() >= 2) { edSelSet.addAll(next); edSel = hit; setTip(TIP_MARQUEE); }
+        else if (next.size() == 1) edSel = next.iterator().next();
+        edTap();
+    }
+    /** Marquee box (§3.2): every object whose bbox CENTRE falls in the box. */
+    void selectInBox(float lx, float ty2, float rx, float by2) {
+        List<Integer> hits = new ArrayList<>();
+        for (int i = 0; i < edObjs.size(); i++) {
+            float[] b = bboxOf(edObjs.get(i));
+            float cxm = b[0] + b[2] / 2f, cym = b[1] + b[3] / 2f;
+            if (cxm >= lx && cxm <= rx && cym >= ty2 && cym <= by2) hits.add(i);
+        }
+        clearEdSel();   // §3.2: a fresh box REBUILDS the set
+        if (hits.size() >= 2) { edSelSet.addAll(hits); edSel = hits.get(hits.size() - 1); setTip(TIP_MARQUEE); }
+        else if (hits.size() == 1) { edSel = hits.get(0); setTip(TIP_SELECT); }
+        if (!hits.isEmpty()) edTap();
     }
 
     void switchEditLevel(int idx) {
@@ -9465,7 +10202,7 @@ public class GameView extends View {
         float box = itemBox(), gap = C * 0.8f;
         float ix = C * 0.7f - trayScroll;
         for (int i = 0; i < items.size(); i++) {
-            if (x >= ix && x <= ix + box && y >= trayTop() + tabH() + C * 0.4f && y <= trayTop() + tabH() + C * 0.4f + box) return i;
+            if (x >= ix && x <= ix + box && y >= trayStripY() && y <= trayStripY() + box) return i;
             ix += box + gap;
         }
         return -1;
@@ -9480,21 +10217,27 @@ public class GameView extends View {
     }
 
     void handleModalTap(float x, float y) {
+        if ("draft".equals(modal)) {   // v1.8 (§3.13)
+            if (mBtn1.contains(x, y)) { modal = null; applyDraftResume(); }
+            else if (mBtn2.contains(x, y)) { modal = null; edDraftObjs = null; edDraftRooms = null; deleteDraft(editLevel); showToast("DRAFT THROWN AWAY"); }
+            return;
+        }
         if ("exit".equals(modal)) {
             if (mBtn1.contains(x, y)) { saveEditor(); modal = null; screen = S_MAP; }
-            else if (mBtn2.contains(x, y)) { modal = null; edDirty = false; screen = S_MAP; }
+            else if (mBtn2.contains(x, y)) { modal = null; edDirty = false; deleteDraft(editLevel); screen = S_MAP; }   // v1.8: an explicit DISCARD buries the draft too
             else if (mBtn3.contains(x, y)) { modal = null; }
         } else if ("reset".equals(modal)) {
             if (mBtn1.contains(x, y)) {
                 modal = null;
                 deleteCustom(editLevel);
+                deleteDraft(editLevel);   // v1.8 (§3.13): RESET deletes both files
                 // v0.5: reset restores the WIDE seeded layout (grounds included)
                 List<LObj> seeded = wideSeededObjs(editLevel);
                 edObjs.clear();
                 for (LObj o : seeded) edObjs.add(o.copy());
                 edWorldW = COLS * 5f; edCamX = 0f;
                 edRoomMode = false; edCourseStash = null; edRooms = seededRooms(editLevel);   // v1.3: rooms reset too
-                undoStack.clear(); edSel = -1; edDirty = false;
+                clearUndoRedo(); clearEdSel(); edDirty = false;
                 editorRebuild();
                 showToast("LEVEL RESET TO DEFAULT");
             } else if (mBtn3.contains(x, y)) { modal = null; }
@@ -12230,37 +12973,87 @@ public class GameView extends View {
         layoutEditor();
         if (edPanDir != 0) edCamX = clampEdCam(edCamX + edPanDir * 1.15f);
         trayAnim += ((trayOpen ? 1f : 0f) - trayAnim) * 0.22f;
+        // v1.8 (§3.13): the debounced autosave draft, checked on the frame
+        if (edDirty && edDraftDueMs > 0 && System.currentTimeMillis() >= edDraftDueMs && !edDraftWriting) {
+            edDraftDueMs = 0;
+            writeDraftAsync();
+        }
         cv.save();
         cv.clipRect(0, 0, W, viewH);
+        // v1.8 (§3.6): the zoom transform wraps ONLY the world layer. The
+        // sky pre-fill covers the corners a zoom-out leaves behind; every
+        // world draw below already computes px from (x - edCamX) * C, so
+        // no draw code changes — the transform does the work.
+        rectPx(cv, 0, 0, W, viewH, LEVELS[editLevel].skyB);
+        cv.save();
+        cv.translate(W / 2f, viewH / 2f);
+        cv.scale(edZoom, edZoom);
+        cv.translate(-W / 2f, -viewH / 2f);
         drawScene(cv, true);
         // half-cell grid overlay (verticals track the editor camera)
         p.setColor(0x14FFFFFF); p.setStyle(Paint.Style.FILL);
-        for (float gx = (float) Math.floor(edCamX); gx <= edCamX + COLS; gx += 2) rectPx(cv, (gx - edCamX) * C, 0, 1, viewH, 0x14FFFFFF);
-        for (float gy = 6; gy <= rows; gy += 2) rectPx(cv, 0, gy * C, W, 1, 0x10FFFFFF);
-        // selection outline (world coords, editor camera)
+        for (float gx = (float) Math.floor(edCamX); gx <= edCamX + edVisibleCells(); gx += 2) rectPx(cv, (gx - edCamX) * C, 0, 1, viewH / edZoom + C, 0x14FFFFFF);
+        for (float gy = 6; gy <= rows; gy += 2) rectPx(cv, -C, gy * C, W + 2 * C, 1, 0x10FFFFFF);
+        // selection outlines (world coords, editor camera): the primary in
+        // gold, every other set member in the zone accent (§3.2)
+        cv.save();
+        cv.translate(-edCamX * C, 0);
+        float pulse = 0.5f + 0.5f * (float) Math.sin(time * 5);
+        p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(3.5f);
+        for (int mi : edSelSet) {
+            if (mi == edSel || mi < 0 || mi >= edObjs.size()) continue;
+            float[] b = bboxOf(edObjs.get(mi));
+            p.setColor(edAccent());
+            cv.drawRect((b[0] - 0.3f) * C, (b[1] - 0.3f) * C, (b[0] + b[2] + 0.3f) * C, (b[1] + b[3] + 0.3f) * C, p);
+        }
         if (edSel >= 0 && edSel < edObjs.size()) {
             LObj sel = edObjs.get(edSel);
             float[] b = bboxOf(sel);
-            float pulse = 0.5f + 0.5f * (float) Math.sin(time * 5);
-            cv.save();
-            cv.translate(-edCamX * C, 0);
             p.setColor(Color.argb(140 + (int) (100 * pulse), 255, 210, 63));
-            p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(3.5f);
             cv.drawRect((b[0] - 0.3f) * C, (b[1] - 0.3f) * C, (b[0] + b[2] + 0.3f) * C, (b[1] + b[3] + 0.3f) * C, p);
-            p.setStyle(Paint.Style.FILL);
-            cv.restore();
         }
+        p.setStyle(Paint.Style.FILL);
+        // v1.8 (§3.2): the marquee box, zone-accent, while it is being dragged
+        if (mqActive) {
+            float lx = Math.min(mqX0, mqX1), rx = Math.max(mqX0, mqX1);
+            float ty2 = Math.min(mqY0, mqY1), by2 = Math.max(mqY0, mqY1);
+            rect(cv, lx, ty2, rx - lx, by2 - ty2, 0x2E000000 | (edAccent() & 0x00FFFFFF));
+            p.setColor(edAccent()); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(3f);
+            cv.drawRect(lx * C, ty2 * C, rx * C, by2 * C, p);
+            p.setStyle(Paint.Style.FILL);
+        }
+        // v1.8 (§3.4): the fill preview — the very objects the release
+        // would commit (buildFillObjs is shared, so the preview never lies)
+        if (fillActive && armedLib != null) {
+            List<LObj> prev = buildFillObjs(armedLib, fillX0, fillY0, fillX1, fillY1);
+            for (LObj o : prev) {
+                float[] b = bboxOf(o);
+                rect(cv, b[0], b[1], b[2], b[3], 0x38000000 | (edAccent() & 0x00FFFFFF));
+            }
+            if (prev.size() <= 12) for (LObj o : prev) drawObjStandalone(cv, o);
+        }
+        // v1.8 (§3.3): the paste ghost follows the finger while armed
+        if (pasteArmed && pressActive && pressY < viewH && !edClip.isEmpty()) {
+            float dx = snap(edCellX(pressX)) - edClipOX, dy = snap(edCellY(pressY)) - edClipOY;
+            for (LObj src : edClip) {
+                LObj g = src.copy(); g.x += dx; g.y += dy;
+                float[] b = bboxOf(g);
+                rect(cv, b[0], b[1], b[2], b[3], 0x3000E5FF);
+                drawObjStandalone(cv, g);
+            }
+        }
+        cv.restore();
         // drag ghost: snap highlight + the object itself at the snapped position
         if ((dragMode == 1 && dragLib != null && dragMoved) || (dragMode == 3 && dragApp != null && dragMoved)) {
             LObj ghost = dragMode == 3
-                    ? new LObj(O_APP, snap(dragPx / C + edCamX), snap(dragPy / C))
-                    : objFromLib(dragLib, dragPx / C + edCamX, dragPy / C);
+                    ? new LObj(O_APP, snap(edCellX(dragPx)), snap(edCellY(dragPy)))
+                    : objFromLib(dragLib, edCellX(dragPx), edCellY(dragPy));
             if (dragMode == 3) { ghost.pkg = dragApp.pkg; ghost.cls = dragApp.cls; }
             float[] gb = bboxOf(ghost);
             cv.save();
             cv.translate(-edCamX * C, 0);
-            rect(cv, gb[0], gb[1], gb[2], gb[3], 0x382EC4B6);
-            p.setColor(0xFF2EC4B6); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(3);
+            rect(cv, gb[0], gb[1], gb[2], gb[3], 0x38000000 | (edAccent() & 0x00FFFFFF));
+            p.setColor(edAccent()); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(3);
             cv.drawRect(gb[0] * C, gb[1] * C, (gb[0] + gb[2]) * C, (gb[1] + gb[3]) * C, p);
             p.setStyle(Paint.Style.FILL);
             p.setColor(0x38000000);
@@ -12269,27 +13062,41 @@ public class GameView extends View {
             cv.restore();
         }
         cv.restore();
+        // v1.8 (§3.6): zoom cluster — chrome, drawn OUTSIDE the transform
+        pixelButtonAt(cv, edBtnZoomOut, "−", th().pill, 0xFFFFFFFF);
+        rectPx(cv, edZoomBox.left, edZoomBox.top, edZoomBox.width(), edZoomBox.height(), th().panel);
+        p.setColor(edAccent()); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(2.5f);
+        cv.drawRect(edZoomBox.left, edZoomBox.top, edZoomBox.right, edZoomBox.bottom, p);
+        p.setStyle(Paint.Style.FILL);
+        String zl = edZoom == Math.round(edZoom) ? (Math.round(edZoom) + ".0×") : (Math.round(edZoom * 10) / 10f + "×");
+        textPx(cv, zl, edZoomBox.centerX(), edZoomBox.top + edZoomBox.height() * 0.68f, C * 1.15f, th().panelText, Paint.Align.CENTER);
+        pixelButtonAt(cv, edBtnZoomIn, "+", th().pill, 0xFFFFFFFF);
         drawEditorTopBar(cv);
         // reserved builder deck space below the level
-        rectPx(cv, 0, viewH, W, H - viewH, 0xFF14181F);
+        rectPx(cv, 0, viewH, W, H - viewH, th().deckBg);
         rectPx(cv, 0, viewH, W, Math.max(2f, C * 0.2f), th().accent);   // v0.99 size audit: seam was raw 4px
         drawEditorDeck(cv);
         if (trayOpen) drawTray(cv);
         if (modal != null) drawModal(cv);
     }
 
-    /** v0.5 top band: PREV / level title / NEXT ... UNDO / RESET, all big,
-     *  inside the viewport with a margin from the top edge. */
+    /** v1.8 (§2.3): the top band is kit chrome now — a shallow panel strip
+     *  in th() colours with a zone-accent underline, kit buttons with real
+     *  press states, and REDO beside UNDO (§3.1). Same geometry as v0.5:
+     *  PREV / title / NEXT ... UNDO / REDO / RESET, all one tap. */
     void drawEditorTopBar(Canvas cv) {
-        rectPx(cv, 0, C * 1.5f, W, C * 3.9f, 0xD9101018);
-        rectPx(cv, 0, C * 5.4f, W, 3, 0xFF2EC4B6);
-        pixelButtonAt(cv, edBtnPrev, "<", 0xFF39424C, 0xFFFFFFFF);
+        rectPx(cv, 0, C * 1.5f, W, C * 3.9f, th().panel);
+        rectPx(cv, 0, C * 1.5f, W, C * 0.22f, th().edge2);
+        rectPx(cv, 0, C * 5.4f, W, 3, edAccent());   // the zone owns the underline (§2.3)
+        kitBolt(cv, C * 0.55f, C * 2.05f); kitBolt(cv, W - C * 0.55f, C * 2.05f);
+        pixelButtonAt(cv, edBtnPrev, "<", th().pill, 0xFFFFFFFF);
         String title = (editLevel + 1) + " " + LEVELS[editLevel].name.toUpperCase(Locale.US) + (customSet.contains(editLevel) ? " *" : "");
         tp.setTextSize(C * 1.28f);
-        textPx(cv, title, C * 4.6f, edBtnPrev.top + edBtnPrev.height() * 0.68f, C * 1.28f, 0xFFFFFFFF, Paint.Align.LEFT);
-        pixelButtonAt(cv, edBtnNext, ">", 0xFF39424C, 0xFFFFFFFF);
-        pixelButtonAt(cv, edBtnUndo, "UNDO", 0xFF2EC4B6, 0xFF062A28);
-        pixelButtonAt(cv, edBtnReset, "RESET", 0xFFE63946, 0xFFFFFFFF);
+        textPx(cv, title, C * 4.6f, edBtnPrev.top + edBtnPrev.height() * 0.68f, C * 1.28f, th().panelText, Paint.Align.LEFT);
+        pixelButtonAt(cv, edBtnNext, ">", th().pill, 0xFFFFFFFF);
+        pixelButtonAt(cv, edBtnUndo, "UNDO", th().accent, th().inkOnAccent);
+        pixelButtonAt(cv, edBtnRedo, "REDO", th().accent2, th().inkOnAccent);
+        pixelButtonAt(cv, edBtnReset, "RESET", th().btnWarn, 0xFFFFFFFF);
     }
 
     void pixelButtonAt(Canvas cv, RectF r, String label, int bg, int fg) {
@@ -12297,38 +13104,105 @@ public class GameView extends View {
         pixelButton(cv, r, r.left, r.top, r.width(), r.height(), label, bg, fg);   // v0.99 audit: was a throwaway new RectF per call
     }
 
-    /** v0.5 deck: pan buttons + minimap, the contextual hint line, then
-     *  either the selection actions, or the main big buttons. */
-    void drawEditorDeck(Canvas cv) {
-        pixelButtonAt(cv, edBtnPanL, "< PAN", 0xFF39424C, 0xFFFFFFFF);
-        pixelButtonAt(cv, edBtnPanR, "PAN >", 0xFF39424C, 0xFFFFFFFF);
-        drawMinimap(cv);
-        textPx(cv, edHint(), W / 2f, viewH + C * 4.6f, C * 1.02f, 0xFFFFD23F, Paint.Align.CENTER);
-        if (trayOpen) return;
-        if (edSel >= 0 && edSel < edObjs.size()) {
-            boolean sr = tbRoom.width() > 0;   // v1.3: the ROOM/EXIT button joins for doors / ROOM mode
-            String[] labels = sr ? new String[]{"DELETE", "FLIP", "VAR", "DUP", edRoomMode ? "EXIT" : "ROOM", "W-", "W+", "DONE"}
-                    : new String[]{"DELETE", "FLIP", "VAR", "DUP", "W-", "W+", "DONE"};
-            int[] cols = sr ? new int[]{0xFFE63946, 0xFF2EC4B6, 0xFFFF9F1C, 0xFF46C93C, 0xFF7A5AE0, 0xFF79839A, 0xFF79839A, 0xFF2EC4B6}
-                    : new int[]{0xFFE63946, 0xFF2EC4B6, 0xFFFF9F1C, 0xFF46C93C, 0xFF79839A, 0xFF79839A, 0xFF2EC4B6};
-            RectF[] tb = sr ? new RectF[]{tbDel, tbFlip, tbVar, tbDup, tbRoom, tbWm, tbWp, edBtnDone}
-                    : new RectF[]{tbDel, tbFlip, tbVar, tbDup, tbWm, tbWp, edBtnDone};
-            for (int i = 0; i < labels.length; i++) pixelButtonAt(cv, tb[i], labels[i], cols[i], i == 0 || i == 2 ? 0xFFFFFFFF : 0xFF062A28);
+    /** v1.8 (§2.4): the mascot speech bubble — the designed hero's portrait
+     *  in a round chip + a rounded bubble carrying the hint line. One voice
+     *  for the whole builder: hints, coach tips, and (later) reports. */
+    void drawMascotBubble(Canvas cv) {
+        float bx = C * 0.6f, by = viewH + C * 3.32f, bw = W - C * 1.2f, bh = C * 1.58f;
+        roundRectPx(cv, bx, by, bw, bh, C * 0.7f, th().panel);
+        p.setColor(edAccent()); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(2.5f);
+        cv.drawRoundRect(bx, by, bx + bw, by + bh, C * 0.7f, C * 0.7f, p);
+        p.setStyle(Paint.Style.FILL);
+        // portrait chip: the level's designed hero, clipped to a circle
+        float chipR = C * 0.72f, chipX = bx + C * 0.85f, chipY = by + bh / 2f;
+        Bitmap port = castPortrait[designChar(editLevel)];
+        if (port != null) {
+            cv.save();
+            edClipPath.reset();
+            edClipPath.addCircle(chipX, chipY, chipR, android.graphics.Path.Direction.CW);
+            cv.clipPath(edClipPath);
+            float ph2 = chipR * 2.6f;
+            tmpRf.set(chipX - chipR, chipY - chipR * 1.15f, chipX + chipR, chipY - chipR * 1.15f + ph2);
+            cv.drawBitmap(port, null, tmpRf, null);
+            cv.restore();
         } else {
-            pixelButtonAt(cv, edBtnSave, edDirty ? "SAVE *" : "SAVE", 0xFFFF9F1C, 0xFF331D00);
-            pixelButtonAt(cv, edBtnExit, "EXIT", 0xFF5A6272, 0xFFFFFFFF);
-            if (edRoomMode) pixelButtonAt(cv, tbRoom, "EXIT ROOM", 0xFF7A5AE0, 0xFFFFFFFF);   // v1.3
+            circlePx(cv, chipX, chipY, chipR, edAccent());
         }
-        pixelButtonAt(cv, edBtnLib, "+ LIBRARY", 0xFF2EC4B6, 0xFF062A28);
-        pixelButtonAt(cv, edBtnTest, "TEST", 0xFF46C93C, 0xFF062A28);
-        pixelButtonAt(cv, edBtnWatch, "WATCH", 0xFF7A5AE0, 0xFFFFFFFF);
+        p.setColor(th().accent2); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(2.5f);
+        cv.drawCircle(chipX, chipY, chipR, p);
+        p.setStyle(Paint.Style.FILL);
+        // the line itself, shrunk to fit the bubble if it runs long
+        String hint = edHint();
+        float ts = C * 0.98f;
+        tp.setTextSize(ts);
+        float maxW = bw - C * 2.2f;
+        while (tp.measureText(hint) > maxW && ts > C * 0.6f) { ts -= C * 0.06f; tp.setTextSize(ts); }
+        textPx(cv, hint, bx + C * 1.85f, by + bh / 2f + ts * 0.36f, ts, th().panelText, Paint.Align.LEFT);
+    }
+    /** v1.8 (§2.1): the PLACE | MARQUEE | FILL segmented control. The armed
+     *  segment wears the zone accent; PASTE's DONE parks at the right. */
+    void drawToolRow(Canvas cv) {
+        RectF[] segs = {edToolPlace, edToolMarquee, edToolFill};
+        String[] names = {"PLACE", "MARQUEE", "FILL"};
+        for (int i = 0; i < 3; i++) {
+            boolean on = edTool == i;
+            RectF r = segs[i];
+            boolean pressed = pressActive && r.contains(pressX, pressY);
+            int face = on ? edAccent() : th().pill;
+            if (pressed) face = darken(face, 0.74f);
+            roundRectPx(cv, r.left, r.top, r.width(), r.height(), C * 0.5f, face);
+            if (on) {
+                p.setColor(th().accent2); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(3f);
+                cv.drawRoundRect(r.left, r.top, r.right, r.bottom, C * 0.5f, C * 0.5f, p);
+                p.setStyle(Paint.Style.FILL);
+            }
+            textPx(cv, names[i], r.centerX(), r.top + r.height() * 0.68f, C * 1.05f, 0xFFFFFFFF, Paint.Align.CENTER);
+        }
+        if (pasteArmed) pixelButtonAt(cv, edBtnPasteDone, "DONE", th().btnOk, 0xFFFFFFFF);
+    }
+
+    /** v0.5 deck, v1.8 chrome: pan buttons + minimap, the mascot bubble,
+     *  the tool row, then the contextual state row (browse / selection /
+     *  multi / room). All kit buttons in th() colours — no flat hexes. */
+    void drawEditorDeck(Canvas cv) {
+        pixelButtonAt(cv, edBtnPanL, "< PAN", th().pill, 0xFFFFFFFF);
+        pixelButtonAt(cv, edBtnPanR, "PAN >", th().pill, 0xFFFFFFFF);
+        drawMinimap(cv);
+        drawMascotBubble(cv);
+        drawToolRow(cv);
+        if (trayOpen) return;
+        if (edSelSet.size() >= 2) {
+            // v1.8 (§2.2): MULTI state
+            String[] labels = {"DEL", "DUP", "FLIP", "COPY", "DONE"};
+            int[] cols = {th().btnWarn, th().btnOk, th().accent, th().btnB, th().accent};
+            RectF[] tb = {tbDel, tbDup, tbFlip, tbCopy, edBtnDone};
+            for (int i = 0; i < labels.length; i++) pixelButtonAt(cv, tb[i], labels[i], cols[i], i == 0 ? 0xFFFFFFFF : th().inkOnAccent);
+        } else if (edSel >= 0 && edSel < edObjs.size()) {
+            boolean sr = tbRoom.width() > 0;   // v1.3: the ROOM/EXIT button joins for doors / ROOM mode
+            String[] labels = sr ? new String[]{"DEL", "FLIP", "VAR", "DUP", "COPY", edRoomMode ? "EXIT" : "ROOM", "W-", "W+", "DONE"}
+                    : new String[]{"DEL", "FLIP", "VAR", "DUP", "COPY", "W-", "W+", "DONE"};
+            int[] cols = sr ? new int[]{th().btnWarn, th().accent, th().accent2, th().btnOk, th().btnB, th().btnA, th().pill, th().pill, th().accent}
+                    : new int[]{th().btnWarn, th().accent, th().accent2, th().btnOk, th().btnB, th().pill, th().pill, th().accent};
+            RectF[] tb = sr ? new RectF[]{tbDel, tbFlip, tbVar, tbDup, tbCopy, tbRoom, tbWm, tbWp, edBtnDone}
+                    : new RectF[]{tbDel, tbFlip, tbVar, tbDup, tbCopy, tbWm, tbWp, edBtnDone};
+            for (int i = 0; i < labels.length; i++) pixelButtonAt(cv, tb[i], labels[i], cols[i], i == 0 || i == 2 ? 0xFFFFFFFF : th().inkOnAccent);
+        } else {
+            pixelButtonAt(cv, edBtnSave, edDirty ? "SAVE *" : "SAVE", th().accent2, th().inkOnAccent);
+            pixelButtonAt(cv, edBtnExit, "EXIT", th().pill, 0xFFFFFFFF);
+            if (edRoomMode) pixelButtonAt(cv, tbRoom, "EXIT ROOM", th().btnA, 0xFFFFFFFF);   // v1.3
+        }
+        pixelButtonAt(cv, edBtnLib, "+ LIBRARY", th().accent, th().inkOnAccent);
+        pixelButtonAt(cv, edBtnTest, "TEST", th().btnOk, 0xFFFFFFFF);
+        pixelButtonAt(cv, edBtnWatch, "WATCH", th().btnA, 0xFFFFFFFF);
+        if (!edClip.isEmpty() && edSelSet.size() < 2 && (edSel < 0 || edSel >= edObjs.size()))
+            pixelButtonAt(cv, edBtnPaste, pasteArmed ? "PASTE ●" : "PASTE", th().btnB, 0xFFFFFFFF);
     }
 
     /** Minimap: the whole (possibly 270-cell) level as tiny blocks with a
      *  bright window showing the editor camera. Tap/drag jumps the camera. */
     void drawMinimap(Canvas cv) {
-        rectPx(cv, edMini.left, edMini.top, edMini.width(), edMini.height(), 0xFF0B1420);
-        p.setColor(0xFF2EC4B6); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(2);
+        rectPx(cv, edMini.left, edMini.top, edMini.width(), edMini.height(), th().panel);
+        p.setColor(th().edge); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(2);
         cv.drawRect(edMini.left, edMini.top, edMini.right, edMini.bottom, p);
         p.setStyle(Paint.Style.FILL);
         float sx = edMini.width() / Math.max(1f, edWorldW);
@@ -12349,8 +13223,10 @@ public class GameView extends View {
                 default: break;
             }
         }
-        float vx = edMini.left + edCamX * sx, vw = COLS * sx;
-        p.setColor(0xFFFFD23F); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(3);
+        // v1.8 (§3.6): the window shows the ZOOMED view's width, so the
+        // minimap stays coherent at every zoom.
+        float vx = edMini.left + edCamX * sx, vw = edVisibleCells() * sx;
+        p.setColor(th().accent2); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(3);
         cv.drawRect(vx, edMini.top + 1, vx + vw, edMini.bottom - 1, p);
         p.setStyle(Paint.Style.FILL);
     }
@@ -12358,23 +13234,59 @@ public class GameView extends View {
     /** v0.5 tray: tall tabs (selected = bright fill + dark bold label) with a
      *  big CLOSE button in the header, then the item strip. The tray only
      *  ever lives inside the deck — never over the level. */
+    /** v0.5 tray, v1.8 chrome (§2.3/§2.4/§3.10): themed panel + zone-accent
+     *  strip, kit tab chips (selected wears the accent), a FIND chip that
+     *  becomes the search header + ✕ while a query lives, the RECENT strip
+     *  under the tabs, and kit-bevel tiles whose previews are the real
+     *  renderer. The tray only ever lives inside the deck. */
     void drawTray(Canvas cv) {
         float tt = trayTop();
-        rectPx(cv, 0, tt, W, H - tt, 0xF2101018);
-        rectPx(cv, 0, tt, W, 3, 0xFF2EC4B6);
-        // tabs share the width left of the CLOSE button
-        float tabArea = edBtnLibClose.left - C * 0.4f;
-        float tabW = tabArea / 7f;
-        for (int i = 0; i < 7; i++) {
-            boolean on = i == edCat;
-            rectPx(cv, i * tabW + 2, tt + 3, tabW - 4, tabH() - 6, on ? 0xFF2EC4B6 : 0xFF232A3A);
-            if (on) rectPx(cv, i * tabW + 2, tt + tabH() - 9, tabW - 4, 3, 0xFFFFD23F);
-            textPx(cv, CAT_NAMES[i], i * tabW + tabW / 2f, tt + tabH() * 0.7f, Math.min(C * 1.05f, tabW * 0.17f), on ? 0xFF062A28 : 0xFF9FB6D8, Paint.Align.CENTER);
+        rectPx(cv, 0, tt, W, H - tt, th().panel);
+        rectPx(cv, 0, tt, W, 3, edAccent());
+        boolean searching = !libQuery.isEmpty();
+        if (searching) {
+            // the tab row becomes the search header (§3.10)
+            String q = "SEARCH: " + libQuery.toUpperCase(Locale.US);
+            tp.setTextSize(C * 1.05f);
+            while (tp.measureText(q) > edBtnLibSearchX.left - C * 1.2f && q.length() > 10) q = q.substring(0, q.length() - 1);
+            textPx(cv, q, C * 0.7f, tt + tabH() * 0.7f, C * 1.05f, th().panelText, Paint.Align.LEFT);
+            pixelButtonAt(cv, edBtnLibSearchX, "✕", th().btnWarn, 0xFFFFFFFF);
+        } else {
+            float tabArea = edBtnLibSearch.left - C * 0.4f;
+            float tabW = tabArea / 7f;
+            for (int i = 0; i < 7; i++) {
+                boolean on = i == edCat;
+                float tx = i * tabW + 2;
+                roundRectPx(cv, tx, tt + 3, tabW - 4, tabH() - 6, C * 0.4f, on ? edAccent() : th().pill);
+                if (on) rectPx(cv, tx, tt + tabH() - 9, tabW - 4, 3, th().accent2);
+                textPx(cv, CAT_NAMES[i], tx + (tabW - 4) / 2f, tt + tabH() * 0.7f, Math.min(C * 1.05f, tabW * 0.17f), on ? 0xFFFFFFFF : th().panelDim, Paint.Align.CENTER);
+            }
+            pixelButtonAt(cv, edBtnLibSearch, "FIND", th().accent, th().inkOnAccent);
         }
-        pixelButtonAt(cv, edBtnLibClose, "CLOSE", 0xFFE63946, 0xFFFFFFFF);
-        float stripY = tt + tabH() + C * 0.4f;
+        pixelButtonAt(cv, edBtnLibClose, "CLOSE", th().btnWarn, 0xFFFFFFFF);
+        // v1.8 (§3.10): RECENT — the last things you placed, one tap away
+        if (recentRowVisible()) {
+            float ry = tt + tabH() + C * 0.4f;
+            textPx(cv, "RECENT", C * 0.7f, ry + recentBox() * 0.68f, C * 0.85f, th().panelDim, Paint.Align.LEFT);
+            List<Integer> rec = recentList();
+            float rb = recentBox();
+            for (int i = 0; i < rec.size(); i++) {
+                LibItem it = LIB.get(rec.get(i));
+                float rx = recentX0() + i * (rb + C * 0.5f);
+                if (rx + rb > W) break;
+                roundRectPx(cv, rx, ry, rb, rb, C * 0.35f, th().pill);
+                rectPx(cv, rx, ry, rb, Math.max(2f, C * 0.13f), 0x2EFFFFFF);
+                drawPreview(cv, it, rx, ry, rb);
+                if (armedLib == it) {
+                    p.setColor(edAccent()); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(3);
+                    cv.drawRoundRect(rx, ry, rx + rb, ry + rb, C * 0.35f, C * 0.35f, p);
+                    p.setStyle(Paint.Style.FILL);
+                }
+            }
+        }
+        float stripY = trayStripY();
         float box = itemBox();
-        if (edCat == CAT_APPS) {
+        if (edCat == CAT_APPS && !searching) {
             float cellW = W / 5f, cellH = (H - stripY - C * 0.4f) / 2f;
             cv.save();
             cv.clipRect(0, stripY, W, H);
@@ -12394,7 +13306,7 @@ public class GameView extends View {
             if (apps.isEmpty()) textPx(cv, "NO APPS FOUND", W / 2f, stripY + cellH, C * 1.1f, 0xFF9FB6D8, Paint.Align.CENTER);
             return;
         }
-        List<LibItem> items = libFor(edCat);
+        List<LibItem> items = trayItems();
         float gap = C * 0.8f;
         float ix = C * 0.7f - trayScroll;
         cv.save();
@@ -12403,16 +13315,22 @@ public class GameView extends View {
             LibItem it = items.get(i);
             if (ix + box >= -4 && ix <= W + 4) {
                 boolean armed = armedLib == it;
-                rectPx(cv, ix, stripY, box, box, armed ? 0xFF1E5A4C : 0xFF1A2130);
-                if (armed) { p.setColor(0xFFFFD23F); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(3); cv.drawRect(ix, stripY, ix + box, stripY + box, p); p.setStyle(Paint.Style.FILL); }
+                // v1.8 (§2.4): kit-bevel tile — themed face, light top edge,
+                // the item's real art at full box size, name underneath;
+                // armed wears the zone-accent ring + the trayAnim bounce.
+                roundRectPx(cv, ix, stripY, box, box, C * 0.45f, th().pill);
+                rectPx(cv, ix + C * 0.2f, stripY + C * 0.15f, box - C * 0.4f, Math.max(2f, C * 0.16f), 0x2EFFFFFF);
                 float bob = (float) Math.sin(time * 3 + i * 0.9f) * C * 0.08f;
                 drawPreview(cv, it, ix, stripY + bob, box);
+                if (armed) { p.setColor(edAccent()); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(3.5f); cv.drawRoundRect(ix, stripY, ix + box, stripY + box, C * 0.45f, C * 0.45f, p); p.setStyle(Paint.Style.FILL); }
                 String nm = it.name.length() > 12 ? it.name.substring(0, 12) : it.name;
-                textPx(cv, nm, ix + box / 2f, stripY + box + C * 1.05f, C * 0.78f, 0xFFDFF3FF, Paint.Align.CENTER);
+                textPx(cv, nm, ix + box / 2f, stripY + box + C * 1.05f, C * 0.78f, th().panelText, Paint.Align.CENTER);
             }
             ix += box + gap;
         }
         cv.restore();
+        if (searching && items.isEmpty())
+            textPx(cv, "NOTHING MATCHES — TAP ✕ TO GO BACK", W / 2f, stripY + box * 0.6f, C * 1.05f, th().panelDim, Paint.Align.CENTER);
         // clamp scroll
         float totalW = items.size() * (box + gap) + C * 1.4f;
         float maxS = Math.max(0, totalW - W);
@@ -12441,14 +13359,20 @@ public class GameView extends View {
         rectPx(cv, 0, 0, W, H, 0xA6000000);
         float pw = W * 0.84f, ph = C * 11f, px = (W - pw) / 2f, py = H * 0.34f;
         boolean isExit = "exit".equals(modal);
+        boolean isDraft = "draft".equals(modal);   // v1.8 (§3.13)
         // v1.0 kit frame; the question moves up into the ribbon.
-        drawPanelFrame(cv, px, py, pw, ph, isExit ? "UNSAVED CHANGES" : "RESET LEVEL?");
-        textPx(cv, isExit ? "SAVE BEFORE LEAVING THE BUILDER?" : "RESTORE THE SEEDED DEFAULT LAYOUT?", W / 2f, py + C * 4.4f, C * 1.0f, 0xFF9FB6D8, Paint.Align.CENTER);
+        drawPanelFrame(cv, px, py, pw, ph, isDraft ? "UNSAVED DRAFT" : isExit ? "UNSAVED CHANGES" : "RESET LEVEL?");
+        textPx(cv, isDraft ? "THE MASCOT FOUND UNSAVED WORK FROM LAST TIME"
+                : isExit ? "SAVE BEFORE LEAVING THE BUILDER?" : "RESTORE THE SEEDED DEFAULT LAYOUT?",
+                W / 2f, py + C * 4.4f, C * 1.0f, th().panelDim, Paint.Align.CENTER);
+        if (isDraft) textPx(cv, "RESUME IT, OR THROW IT AWAY?", W / 2f, py + C * 5.9f, C * 1.0f, th().panelDim, Paint.Align.CENTER);
         float bw = pw * 0.28f, bh = C * 3.2f, byy = py + ph - bh - C * 1.1f;
-        pixelButton(cv, mBtn1, px + pw * 0.04f, byy, bw, bh, isExit ? "SAVE+EXIT" : "RESET", 0xFFE63946, 0xFFFFFFFF);
+        pixelButton(cv, mBtn1, px + pw * 0.04f, byy, bw, bh, isDraft ? "RESUME" : isExit ? "SAVE+EXIT" : "RESET", isDraft ? th().btnOk : 0xFFE63946, 0xFFFFFFFF);
         if (isExit) pixelButton(cv, mBtn2, px + pw * 0.36f, byy, bw, bh, "DISCARD", 0xFF5A6272, 0xFFFFFFFF);
+        else if (isDraft) pixelButton(cv, mBtn2, px + pw * 0.36f, byy, bw, bh, "DISCARD", 0xFF5A6272, 0xFFFFFFFF);
         else mBtn2.set(0, 0, 0, 0);
-        pixelButton(cv, mBtn3, px + pw * 0.68f, byy, bw, bh, "CANCEL", 0xFF2EC4B6, 0xFF062A28);
+        if (isDraft) mBtn3.set(0, 0, 0, 0);
+        else pixelButton(cv, mBtn3, px + pw * 0.68f, byy, bw, bh, "CANCEL", 0xFF2EC4B6, 0xFF062A28);
     }
 
     // ================= APPS OVERLAY (v0.6: in-game SELECT MENU) =================

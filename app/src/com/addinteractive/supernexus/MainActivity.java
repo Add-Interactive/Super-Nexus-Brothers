@@ -60,7 +60,7 @@ public class MainActivity extends Activity {
 
     // ---------- v0.95 text-input bridge + package receiver ----------
     private EditText inputBox;
-    private int inputMode = 0;   // 0 hidden, 1 app search (live), 2 weather city (on Done)
+    private int inputMode = 0;   // 0 hidden, 1 app search (live), 2 weather city (on Done), 3 builder library search (live, v1.8)
     private final BroadcastReceiver pkgRx = new BroadcastReceiver() {
         @Override public void onReceive(Context c, Intent i) {
             if (game != null) game.refreshApps(true);
@@ -158,6 +158,7 @@ public class MainActivity extends Activity {
                 @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
                 @Override public void afterTextChanged(Editable s) {
                     if (inputMode == 1 && game != null) game.onSearchText(s == null ? "" : s.toString());
+                    else if (inputMode == 3 && game != null) game.onLibSearchText(s == null ? "" : s.toString());
                 }
             });
             inputBox.setOnEditorActionListener((v, actionId, ev) -> {
@@ -207,8 +208,25 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** GameView: the user tapped FIND in the builder tray — show the
+     *  keyboard over the tray header (v1.8 library search, mode 3). */
+    public void showLibSearchInput(String current) {
+        if (inputBox == null || game == null) { if (game != null) game.searchBridgeOk = false; return; }
+        try {
+            inputMode = 3;
+            inputBox.setHint("SEARCH THE LIBRARY...");
+            String cur = current == null ? "" : current;
+            if (!cur.equals(inputBox.getText().toString())) inputBox.setText(cur);
+            inputBox.setSelection(inputBox.getText().length());
+            parkInput(game.libSearchRect());
+        } catch (Exception e) {
+            inputMode = 0;
+            if (game != null) game.searchBridgeOk = false;
+        }
+    }
+
     /** GameView: the SELECT menu closed — take the search keyboard down. */
-    public void hideSearchInput() { if (inputMode == 1) hideInput(); }
+    public void hideSearchInput() { if (inputMode == 1 || inputMode == 3) hideInput(); }
 
     /** GameView: Settings WEATHER CITY / the signpost wants a city name. */
     public void showCityPrompt(String current) {
