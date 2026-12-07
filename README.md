@@ -1557,3 +1557,103 @@ release — the parent publishes).
   `levelShardBits` table cross-checked against the authored sources —
   16 live, 4 deferred). All five harnesses pass; hero gates re-verified
   with gear on; King Gear and Phase A behaviour unchanged.
+
+## v1.4 — GEAR & GATES, PHASE C: SUB-BOSSES I — Brambleback + Voltclaw (2026-12-07)
+
+Phase C of `GEAR_AND_GATES_DESIGN.md` (§2.0 framework, §2.1
+Brambleback, §2.2 Voltclaw): King Gear stops being a special case. The
+boss code is now CONFIGURED — one `Boss`, one `BOSS_CFG` table
+(maxHp / body / draw size / walk / charge / telegraph / stun per boss) —
+and two sub-bosses move into L4 and L8 on the scaled Gear Pit pattern.
+**Magnet Coil and Aegis Plating are earnable now**, and the shard count
+goes to **18 of 20**. A checkpoint build (no public release — the
+parent publishes).
+
+### The generalisation (§2.0) — King Gear's fight is untouched
+- `BOSS_CFG` row 0 records King Gear's identity (9 HP, 8×7 body, 7.9
+  draw); his LIVE numbers still come from the v1.1 phase helpers
+  (`bossPhase` + walk/charge/tele/stun tables), which now read the
+  config row only for cfg ≠ 0. Every shared formula that used his
+  literals (body width in contact/waves/shell tolerance, crown in
+  `top()`/`cx()`, the HP bar's segment count, banner/roar/toast text)
+  is parameterised so cfg 0 reproduces v1.1 exactly — harness-locked.
+- Sub-boss arenas reuse the Gear Pit at ~70%: gate slam + Nova climb
+  column, a 24-cell lane, a perch pair at crown + 1.5 (tops at −6.8),
+  the sealed flag wall with its corridor return spring, the banner
+  ceremony, and the arena-entrance checkpoint — with §2.0's stingier
+  kindness: **Heart Capsule from the THIRD death, no Power Berry ever**.
+  The Second-Star Anchor stays excluded (boss arenas, per Phase A).
+- Both arenas cross their level's final pit (L4: 218–225, L8: 211–221):
+  an authored floor plate at ground level makes the arena floor
+  continuous (and suppresses the auto-aid pass there). The DES tables
+  are unchanged; the rest of both levels is untouched.
+- Checkpoint/mercy, stars and par are exactly as before: par stays
+  pinned to the course width (`courseW`), which already accounts for
+  the fight — the arena lives inside the level's own 270 cells.
+
+### BRAMBLEBACK (L4 Plains Gatehouse, HP 5) — drops the Magnet Coil
+- The Thornback Tortoise at §2.1's numbers: walk 3.0, charge 20,
+  telegraph 0.8s, stun 3.2s. One pre-staged perch shell; his **Seed Hop**
+  (every 2nd stun cycle) renews the supply — a Walker minion on the far
+  side plus a fresh vine pair.
+- **VINES are the game's one new hazard kind** (Haz kind 4): every 6s
+  two sprouts push up from floor cracks on the hero's half of the arena
+  — 0.8s of harmless shaking warning sprout, then a 3.5-high thorn
+  column until 3.0s, then they wilt. **Stunning him wilts every live
+  vine at once** — the arena resets around the opening.
+- Core language unchanged (GOLD shells only / FLARED shells + stomps /
+  DARK nothing), drawn in code at the WIRING §4 per-pose anchors on his
+  rendered sprite set (7 poses; the hop rides walk2, the hit recoil is
+  the hitT jitter — WIRING's reuse options).
+
+### VOLTCLAW (L8 Crystal Capacitor, HP 6) — drops the Aegis Plating
+- The Capacitor Crab at §2.2's numbers: scuttle 4.4, ram 24, telegraph
+  0.7s, stun 2.8s. **Shard Toss** every ~3s (the Gear Toss arc with a
+  crystal's face, contact-class), and a pre-staged shell on EACH perch.
+- **DARKNESS arena**: the Phase B radial light, reused whole — hero
+  hole at `lightRadius()` (the Glow Lantern earned in L3's vault pays
+  off here), a second hole around the boss (he is his own lamp), small
+  holes on tossed shards, the drop chest and the nook shard. The
+  staged shells get NO holes: in the dark they're found by feel.
+- **The OVERCHARGE rule**: every ~14s he stops and swells for 4.0s (the
+  core glow grows with the wind-up). Shell him mid-charge and it
+  **BACKFIRES** — no damage, but a 3.2s FLARED stun: the stun IS the
+  opening. Let him finish and he **DISCHARGES**: shockwaves both ways
+  and the lights flash full-bright for 1s. His stunned core anchor is
+  the WIRING's moved one (0.53, 0.19 — the shell cracks open on top).
+- Crystal pillars flank the lane as drawn dressing (he "rams" them via
+  the ordinary wall-stun at the lane ends). Deviation, deliberate:
+  §2.2's flavour line about pits in the arena floor is NOT implemented
+  — §2.0's arena pattern (continuous floor, perch pair) governs, and
+  L8's arena floor is the plate over the final pit, as in L4.
+
+### Drops, shards, AI
+- On defeat each sub-boss drops a **gear chest on the arena floor**
+  (Magnet Coil in L4, Aegis Plating in L8), opened through the same
+  earned path as every chest — `grantGear` still has exactly one
+  caller (`openChest`); Jeff's rule holds: secrets are earned.
+- **Nook shards live**: zone 1's and zone 2's 4th shards ride the right
+  perch of each arena → **18/20** (zones 1, 2 and 5 complete; zones
+  3–4 nooks land with Phase D's bosses).
+- Teaser AI per the design sketches: Brambleback's sprouting cracks
+  join the standing-spot blacklist; Voltclaw's overcharge is NOT
+  excluded from shell staging — the AI kicks a staged shell into the
+  swelling crab and earns the backfire on purpose; discharge waves are
+  dodged by the existing wave rule. AI never benefits from gear.
+- **Migration**: unedited v1.3-era builder saves of L4/L8 retire like
+  the Phase B ones did (`genBosses` flag + `isV13SeededEquivalent`);
+  genuinely edited files and anything with rooms survive untouched.
+- **Verification**: `verify_gen.py` locks the BOSS_CFG table (King
+  Gear's row = v1.1), both arenas' bounds (offsets, 24-cell travel,
+  floored pits, crown+1.5 perches), vine timing (6s / 0.8 / 3.0 / 3.5)
+  and the overcharge constants (14s / 4.0s / backfire 3.2s);
+  `verify_ai.py` adds sub-boss survivability (stuns + backfire cover
+  the mid-arena approach, both charges are hoppable, the overcharge
+  fits a shell fetch); `verify_gear.py` moves the shard cross-check to
+  18 live. All five harnesses pass; hero gates unchanged.
+- **Observed, not changed**: King Gear's P2 Gear Toss wind-up is 0.5s
+  but its single-gear release threshold sits at 0.55s, so a P2 toss may
+  never actually fire — a latent v1.1 quirk, left exactly as shipped;
+  Voltclaw's toss uses its own 0.3s release.
+- Jeff's local-git tab grows by the 14 sub-boss PNGs
+  (`bramble_*` ×7, `volt_*` ×7 in `app/res/drawable-nodpi/`).

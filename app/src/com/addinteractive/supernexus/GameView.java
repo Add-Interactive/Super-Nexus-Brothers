@@ -637,7 +637,13 @@ public class GameView extends View {
      *  non-stun wall hit), 10 GEAR TOSS wind-up. 9 HP, 3 phases of 3 hits.
      *  The body is ~8 cells wide, top at groundY-7; arena walls are real
      *  solids. Damage language is his CORE: gold = shells only, flared
-     *  (st 3 / st 6) = shells + stomps, dark (st 7 / st 8) = nothing. */
+     *  (st 3 / st 6) = shells + stomps, dark (st 7 / st 8) = nothing.
+     *  v1.4 (GEAR_AND_GATES §2.0): the class is CONFIGURED, not forked —
+     *  one Boss, three configs (BOSS_CFG). King Gear is the config with
+     *  everything on: his phase table (bossPhase + the four tuning
+     *  helpers) still keys off cfg 0 exactly as v1.1 shipped, and the
+     *  sub-bosses run a single phase at their table row. Sub-only states:
+     *  11 OVERCHARGE (Voltclaw's charge-up, §2.2). */
     class Boss {
         boolean present = false, active = false, dead = false;
         float x = 0f, vy = 0f, dir = 1f, stT = 0f, invulnT = 0f, legPh = 0f, yOff = 0f;
@@ -648,25 +654,55 @@ public class GameView extends View {
         float hitT = 0f;              // king_hit recoil window (WIRING.md)
         int teleN = 0;                // telegraphs thrown: drives the 1,2,1,2 double-charge count
         int chargesLeft = 0;          // charges remaining in the current attack
-        float tossT = 0f;             // Gear Toss timer (walk, P2+)
+        float tossT = 0f;             // Gear Toss timer (walk, P2+); Voltclaw: Shard Toss timer
         int tossN = 0; float tossRelT = 0f;   // gears left to lob in this wind-up + release clock
         int slamPh = 0; float slamTgtX = 0f;  // Core Slam: 0 rise, 1 hang, 2 fall; target left-edge x
         float minionT = 0f;           // P3 Walker-drop timer
         float dieSparkT = 0f;         // DYING spark cadence
-        float top() { return groundY - 7f; }
-        float cx() { return x + 4f; }
+        // v1.4 config state (set by bossApplyCfg from BOSS_CFG)
+        int cfg = 0, maxHp = 9;
+        float bodyW = 8f, bodyH = 7f, drawH = 7.9f;
+        float ocT = 14f;              // Voltclaw: seconds of scuttle between overcharges (§2.2)
+        float vineT = 6f;             // Brambleback: seconds between vine pairs (§2.1)
+        float top() { return groundY - bodyH; }
+        float cx() { return x + bodyW / 2f; }
     }
     final Boss boss = new Boss();
+    // v1.4 (GEAR_AND_GATES §2.0): the boss configs. Columns: maxHp,
+    // bodyW, bodyH, drawH, walk, charge, telegraph, stun. Row 0 is King
+    // Gear — his walk/charge/tele/stun columns hold his PHASE-1 row for
+    // the record; his live numbers come from the phase helpers below
+    // (unchanged v1.1), never from this table. Sub-boss rows are live.
+    static final int BOSS_KG = 0, BOSS_BRAMBLE = 1, BOSS_VOLT = 2;
+    static final float[][] BOSS_CFG = {
+        {9f, 8f,   7f,   7.9f, 3.4f, 24f, 0.7f, 3.0f},   // 0 KING GEAR (phase table governs)
+        {5f, 5.5f, 5.3f, 5.3f, 3.0f, 20f, 0.8f, 3.2f},   // 1 BRAMBLEBACK (§2.1)
+        {6f, 5.5f, 5.3f, 5.3f, 4.4f, 24f, 0.7f, 2.8f},   // 2 VOLTCLAW (§2.2)
+    };
+    static final String[] BOSS_NAME = {"KING GEAR", "BRAMBLEBACK", "VOLTCLAW"};
+    static final String[] BOSS_SUB = {"THE CLOCKWORK TYRANT", "THE THORNBACK TORTOISE", "THE CAPACITOR CRAB"};
+    static final String[] BOSS_ROAR = {"GRAAAH!", "GRRRR!", "BZZT!"};
+    void bossApplyCfg(int cfg) {
+        boss.cfg = cfg;
+        boss.maxHp = (int) BOSS_CFG[cfg][0];
+        boss.bodyW = BOSS_CFG[cfg][1]; boss.bodyH = BOSS_CFG[cfg][2]; boss.drawH = BOSS_CFG[cfg][3];
+    }
     /** v1.1: the phase from HP — 1 RUSTY KING (9-7), 2 OVERDRIVE (6-4),
-     *  3 MELTDOWN (3-1). All phase numbers in BOSS_DESIGN §2/§7 key off it. */
-    int bossPhase() { return boss.hp > 6 ? 1 : boss.hp > 3 ? 2 : 3; }
-    float bossWalkSpd() { int ph = bossPhase(); return ph == 1 ? 3.4f : ph == 2 ? 4.1f : 4.8f; }
-    float bossChargeSpd() { int ph = bossPhase(); return ph == 1 ? 24f : ph == 2 ? 27f : 30f; }
-    float bossTeleT() { int ph = bossPhase(); return ph == 1 ? 0.7f : ph == 2 ? 0.6f : 0.55f; }
-    float bossStunT() { int ph = bossPhase(); return ph == 1 ? 3.0f : ph == 2 ? 2.7f : 2.4f; }
+     *  3 MELTDOWN (3-1). All phase numbers in BOSS_DESIGN §2/§7 key off it.
+     *  v1.4: sub-bosses run a single phase (their table row is the tuning). */
+    int bossPhase() {
+        if (boss.cfg != 0) return 1;
+        return boss.hp > 6 ? 1 : boss.hp > 3 ? 2 : 3;
+    }
+    float bossWalkSpd() { if (boss.cfg != 0) return BOSS_CFG[boss.cfg][4]; int ph = bossPhase(); return ph == 1 ? 3.4f : ph == 2 ? 4.1f : 4.8f; }
+    float bossChargeSpd() { if (boss.cfg != 0) return BOSS_CFG[boss.cfg][5]; int ph = bossPhase(); return ph == 1 ? 24f : ph == 2 ? 27f : 30f; }
+    float bossTeleT() { if (boss.cfg != 0) return BOSS_CFG[boss.cfg][6]; int ph = bossPhase(); return ph == 1 ? 0.7f : ph == 2 ? 0.6f : 0.55f; }
+    float bossStunT() { if (boss.cfg != 0) return BOSS_CFG[boss.cfg][7]; int ph = bossPhase(); return ph == 1 ? 3.0f : ph == 2 ? 2.7f : 2.4f; }
     /** v1.1 (BOSS_DESIGN §8.1): a lobbed gear — gravity arc, shatters on
      *  floor/wall, contact-class damage (guard blocks, dash passes). */
-    static class BossShot { float x, y, vx, vy, spin; }
+    /** v1.1: a lobbed gear (fireGear) — a slow arc at where the hero WAS;
+     *  v1.4: kind 1 is Voltclaw's shard (fireShard), same arc, same class. */
+    static class BossShot { float x, y, vx, vy, spin; int kind = 0; }
     /** v1.1 (BOSS_DESIGN §8.2): the Core Slam shockwave — floor-hugging,
      *  hazard-class (Gearbeard's guard does NOT block it), dies at walls. */
     static class Wave { float x; int dir; }
@@ -676,6 +712,7 @@ public class GameView extends View {
     boolean bossCheckpoint = false;   // §5: set when the gate slams; death respawns at the gate
     int bossDeaths = 0;               // §5: per-visit death counter driving the learning aids
     float bossHitStopT = 0f;          // §6.2: 0.09s hit-stop (steps gate, draws don't — v0.95 rule)
+    float bossDarkFlashT = 0f;        // v1.4: Voltclaw's discharge flash — the dark lifts while > 0
     float bossShakeT = 0f;            // §6.2: stun-slam screen shake
     float bossBannerT = 0f, bossBannerDur = 1f;   // §6.1: one banner timer, three texts
     String bossBannerText = null, bossBannerSub = null;
@@ -795,6 +832,7 @@ public class GameView extends View {
     final List<Solid> roomLock = new ArrayList<>();   // arena lock wall solids
     int[] shardMask = new int[5];   // STAR SHARDS per zone, 4-bit (§4.1)
     boolean genSecrets = true;         // false only while reproducing the v1.2 seeded layout (migration)
+    boolean genBosses = true;          // v1.4: false only while reproducing the v1.2/v1.3 seeded layouts (migration)
     float courseW = 0f;                // the course's own width — par is pinned to it (§3.2)
     final List<LObj> structs = new ArrayList<>();   // stairs/slopes kept for drawing
     static class Particle { float x, y, vx, vy, life, max, size; int color; }
@@ -935,8 +973,10 @@ public class GameView extends View {
         switch (idx) {
             case 1: return 0b0101;    // L2: vault A + door room
             case 2: return 0b0010;    // L3: vault B
+            case 3: return 0b1000;    // L4: BRAMBLEBACK arena nook (v1.4)
             case 4: return 0b0001;    // L5: vault A
             case 6: return 0b0110;    // L7: vault B + door room
+            case 7: return 0b1000;    // L8: VOLTCLAW arena nook (v1.4)
             case 8: return 0b0001;    // L9: vault A
             case 9: return 0b0100;    // L10: door room
             case 10: return 0b0010;   // L11: vault B
@@ -1088,6 +1128,16 @@ public class GameView extends View {
     Bitmap[][] heroBmp = new Bitmap[5][4];
     Bitmap[] castPortrait = new Bitmap[5];
     Bitmap[] kingBmp = new Bitmap[9];   // v1.1: rendered KING GEAR (idle, walk1, walk2, telegraph, charge, stunned, hit, defeat, roar)
+    // v1.4: rendered sub-bosses (assets-src/rendered-subboss/WIRING.md) —
+    // 7 poses each: idle, walk1, walk2, telegraph, attack, stunned, defeat.
+    Bitmap[] brambleBmp = new Bitmap[7], voltBmp = new Bitmap[7];
+    static final int[] BRAMBLE_RES = {R.drawable.bramble_idle, R.drawable.bramble_walk1, R.drawable.bramble_walk2, R.drawable.bramble_telegraph, R.drawable.bramble_attack, R.drawable.bramble_stunned, R.drawable.bramble_defeat};
+    static final int[] VOLT_RES = {R.drawable.volt_idle, R.drawable.volt_walk1, R.drawable.volt_walk2, R.drawable.volt_telegraph, R.drawable.volt_attack, R.drawable.volt_stunned, R.drawable.volt_defeat};
+    // v1.4: per-pose core-glow anchors (fraction of sprite w/h, origin
+    // top-left) from rendered-subboss/WIRING.md §4. Voltclaw's STUNNED
+    // anchor moves — his shell cracks open on top (0.53, 0.19).
+    static final float[][] BRAMBLE_CORE = {{0.60f, 0.16f}, {0.60f, 0.13f}, {0.61f, 0.19f}, {0.60f, 0.16f}, {0.58f, 0.20f}, {0.62f, 0.17f}, {0.57f, 0.12f}};
+    static final float[][] VOLT_CORE = {{0.27f, 0.46f}, {0.24f, 0.47f}, {0.26f, 0.42f}, {0.28f, 0.47f}, {0.26f, 0.46f}, {0.53f, 0.19f}, {0.27f, 0.46f}};
     // v1.0: the RENDERED clouds (assets-src/rendered-clouds/WIRING.md) —
     // wide is the icon cloud, puff/round/long are the decorative layers,
     // bank is the NEAR bottom framing. Null at draw time = the v0.98
@@ -1268,6 +1318,7 @@ public class GameView extends View {
         for (int i = 0; i < 5; i++) cl[i] = decode(CLOUD_RES[i]);
         setClouds(cl);
         for (int i = 0; i < 9; i++) kingBmp[i] = decode(KING_RES[i]);   // v1.1 rendered boss
+        for (int i = 0; i < 7; i++) { brambleBmp[i] = decode(BRAMBLE_RES[i]); voltBmp[i] = decode(VOLT_RES[i]); }   // v1.4 sub-bosses
     }
 
     /** v0.99: background half of the cold start. Decodes every bitmap and
@@ -1291,8 +1342,10 @@ public class GameView extends View {
                 for (int i = 0; i < 5; i++) clouds[i] = decode(CLOUD_RES[i]);
                 final Bitmap[] kings = new Bitmap[9];   // v1.1 rendered boss rides the same thread
                 for (int i = 0; i < 9; i++) kings[i] = decode(KING_RES[i]);
+                final Bitmap[] brambles = new Bitmap[7], volts = new Bitmap[7];   // v1.4 sub-bosses ride the same thread
+                for (int i = 0; i < 7; i++) { brambles[i] = decode(BRAMBLE_RES[i]); volts[i] = decode(VOLT_RES[i]); }
                 final List<AppEntry> freshApps = queryApps();
-                post(() -> applyDeferredInit(bg, map, heroes, ports, turtle, shell, clouds, kings, freshApps));
+                post(() -> applyDeferredInit(bg, map, heroes, ports, turtle, shell, clouds, kings, brambles, volts, freshApps));
             }, "snb-init").start();
         } catch (Throwable t) {
             deferredInitDone = true;
@@ -1306,7 +1359,8 @@ public class GameView extends View {
      *  the constructor's loadDock found an empty app list, so unresolved
      *  slots get their system defaults now), sections rebuilt. */
     void applyDeferredInit(Bitmap[] bg, Bitmap map, Bitmap[][] heroes, Bitmap[] ports,
-                           Bitmap turtle, Bitmap shell, Bitmap[] clouds, Bitmap[] kings, List<AppEntry> freshApps) {
+                           Bitmap turtle, Bitmap shell, Bitmap[] clouds, Bitmap[] kings,
+                           Bitmap[] brambles, Bitmap[] volts, List<AppEntry> freshApps) {
         if (deferredInitDone) return;
         deferredInitDone = true;
         try {
@@ -1318,6 +1372,7 @@ public class GameView extends View {
             bgMapBmp = map; turtleBmp = turtle; shellBmp = shell;
             setClouds(clouds);   // v1.0
             for (int i = 0; i < 9; i++) kingBmp[i] = kings[i];   // v1.1
+            for (int i = 0; i < 7; i++) { brambleBmp[i] = brambles[i]; voltBmp[i] = volts[i]; }   // v1.4
         } catch (Throwable ignored) {}
         try {
             if (freshApps != null) { apps.clear(); apps.addAll(freshApps); }
@@ -2526,14 +2581,28 @@ public class GameView extends View {
      *  secrets switched off) as editable objects — used only by the
      *  Phase B migration in loadCustomOrSeeded. */
     List<LObj> v12SeededObjs(int idx) {
-        genSecrets = false;
+        genSecrets = false; genBosses = false;
         List<LObj> out = wideSeededObjs(idx);
-        genSecrets = true;
+        genSecrets = true; genBosses = true;
         return out;
     }
     boolean isV12SeededEquivalent(int idx, List<LObj> objs) {
         if (objs == null) return false;
         return objsMatch(v12SeededObjs(idx), objs);
+    }
+
+    /** v1.4: the v1.3 wide seeded layout (Phase B secrets on, the Phase C
+     *  sub-boss arenas off) as editable objects — used only by the Phase C
+     *  migration in loadCustomOrSeeded. */
+    List<LObj> v13SeededObjs(int idx) {
+        genBosses = false;
+        List<LObj> out = wideSeededObjs(idx);
+        genBosses = true;
+        return out;
+    }
+    boolean isV13SeededEquivalent(int idx, List<LObj> objs) {
+        if (objs == null) return false;
+        return objsMatch(v13SeededObjs(idx), objs);
     }
 
     /** Stored JSON version of a custom file (0 = no file / unreadable). */
@@ -2579,6 +2648,18 @@ public class GameView extends View {
         if (customVersion(idx) >= 2 && !customHasRooms(idx) && isV12SeededEquivalent(idx, raw)) {
             Log.i("SNB", "migration: level " + (idx + 1)
                     + " custom file matches the v1.2 seeded layout - deleting stale file, Phase B layout will be used");
+            deleteCustom(idx);
+            return null;
+        }
+        // v1.4 Phase C migration: a v1.3-era file that is just the v1.3
+        // seeded layout (an unedited builder save from before the
+        // sub-boss arenas existed) is retired the same way, so
+        // BRAMBLEBACK and VOLTCLAW move into L4/L8. Only levels whose
+        // layout actually changed can match; files with rooms are never
+        // seeded copies.
+        if (customVersion(idx) >= 2 && !customHasRooms(idx) && isV13SeededEquivalent(idx, raw)) {
+            Log.i("SNB", "migration: level " + (idx + 1)
+                    + " custom file matches the v1.3 seeded layout - deleting stale file, Phase C layout will be used");
             deleteCustom(idx);
             return null;
         }
@@ -2901,7 +2982,17 @@ public class GameView extends View {
     List<Gate> pendingGates = new ArrayList<>();
     boolean pendingGatesFresh = false;   // set by genWide; consumed by the next buildRuntime
     boolean pendingBoss = false;
+    int pbCfg = 0;   // v1.4: which BOSS_CFG row the pending arena builds
     float pbGateX = 0f, pbWallX = 0f, pbHomeX = 0f, pbArenaX0 = 0f, pbArenaX1 = 0f;
+
+    /** v1.4 (§2.0): mark a level as boss-bearing with its config. The
+     *  sub-boss cases call this with their arena numbers; King Gear's case
+     *  19 still writes the pb* fields directly (his geometry is the full
+     *  Gear Pit, not the scaled pattern). */
+    void dBossArena(int cfg, float gate, float ax0, float ax1, float home, float wall) {
+        pendingBoss = true; pbCfg = cfg;
+        pbGateX = gate; pbArenaX0 = ax0; pbArenaX1 = ax1; pbHomeX = home; pbWallX = wall;
+    }
     // generation scratch (single-threaded UI generation only)
     List<LObj> dOut; List<float[]> dSegs, dPits; List<LObj> dPlats; Random dR; int dZone;
     float segX0(int i) { return dSegs.get(i)[0]; }
@@ -2999,7 +3090,7 @@ public class GameView extends View {
         dSegs = new ArrayList<>(); dPits = new ArrayList<>();
         pendingGates = new ArrayList<>();
         pendingGatesFresh = true;
-        pendingBoss = false;
+        pendingBoss = false; pbCfg = 0;
         float WW = COLS * 5f;
         // ---- ground plan ----
         int[] runs = DES_RUNS[idx], pits = DES_PITS[idx];
@@ -3122,6 +3213,13 @@ public class GameView extends View {
         }
         if (idx == 19) {   // Zone 5's nook shard: on King Gear's sky bridge (§4.1)
             LObj sh = new LObj(O_SHARD, 239, groundY - 13f); sh.rng = 3; dAdd(sh);
+        }
+        if (genBosses && (idx == 3 || idx == 7)) {   // v1.4 (§4.1): the sub-boss
+            // arena nooks — zone bit 3, riding each arena's right perch
+            // (a0+70..a0+77 at -6.8, authored in cases 3/7). Gated on
+            // genBosses so the v1.3 layout reproduction stays exact.
+            float a0 = segX0(3);
+            LObj sh = new LObj(O_SHARD, a0 + 73, groundY - 6.8f); sh.rng = 3; dAdd(sh);
         }
     }
     /** One cloud vault (§4.1): a spring-fed climb — spring -> dy 11.5 ->
@@ -3256,7 +3354,7 @@ public class GameView extends View {
                 dEnemySeg(2, 0.45f, EK_SPEEDER);
                 dEnemySeg(3, 0.5f, EK_WALKER);
                 break;
-            case 3:   // L4 Plains Gatehouse
+            case 3:   // L4 Plains Gatehouse — v1.4: BRAMBLEBACK's arena takes the final stretch (§2.1)
                 dSkyRoute(0, 5);
                 dChain(2);
                 dTier(1, 0.4f, 5.1f, 9);
@@ -3266,7 +3364,26 @@ public class GameView extends View {
                 dEnemySeg(1, 0.5f, EK_WALKER);
                 dEnemySeg(2, 0.3f, EK_HOPPER);
                 dEnemySeg(3, 0.55f, EK_CHARGER);
-                dEnemySeg(4, 0.45f, EK_WALKER);
+                if (genBosses) {
+                    // the scaled Gear Pit (§2.0): gate a0+46, a 24-cell
+                    // lane, perch pair at crown + 1.5 (tops at -6.8),
+                    // sealed flag wall, corridor spring behind it.
+                    float a0 = segX0(3);
+                    dBossArena(BOSS_BRAMBLE, a0 + 46, a0 + 52, a0 + 76, a0 + 70, a0 + 90);
+                    // the arena crosses the final pit (218..225): a floor
+                    // plate at ground level makes the floor continuous —
+                    // and suppresses the auto-aid pass there (aidNear).
+                    dPlatAbs(a0 + 51, groundY, 10, dStyle());
+                    dSolid(a0 + 48, groundY - 3); dSolid(a0 + 50, groundY - 3); dSolid(a0 + 50, groundY - 6);
+                    dPlatAbs(a0 + 53, groundY - 6.8f, 7, dStyle());
+                    dSolid(a0 + 86, groundY - 3); dSolid(a0 + 83, groundY - 3); dSolid(a0 + 83, groundY - 6);
+                    dPlatAbs(a0 + 70, groundY - 6.8f, 7, dStyle());
+                    dStack(pbWallX, 3);
+                    dCoinsAbs(a0 + 56.5f, groundY - 8.8f, 3);
+                    dCoinsAbs(a0 + 73.5f, groundY - 8.8f, 3);
+                } else {
+                    dEnemySeg(4, 0.45f, EK_WALKER);   // the v1.3 layout (migration reproduction)
+                }
                 break;
             case 4:   // L5 Glowcap Grotto
                 dHaz(O_VENT, segX0(1) + 14, groundY, 2);
@@ -3309,18 +3426,35 @@ public class GameView extends View {
                 dEnemySeg(3, 0.45f, EK_SPEEDER);
                 dEnemySeg(4, 0.45f, EK_WALKER);
                 break;
-            case 7:   // L8 Crystal Capacitor
+            case 7:   // L8 Crystal Capacitor — v1.4: VOLTCLAW's darkness arena (§2.2)
                 dSkyRoute(2, 5);
                 dHaz(O_SAW, segX0(1) + 16, groundY, 2);
                 dHaz(O_SAW, segX0(3) + 20, groundY, 2);
                 dTier(0, 0.4f, 5.1f, 9);
                 dTier(1, 0.55f, 10.2f, 8);
-                dTier(4, 0.4f, 5.1f, 10);
                 dEnemySeg(0, 0.55f, EK_WALKER);
                 dEnemySeg(1, 0.35f, EK_HOPPER);
                 dEnemySeg(2, 0.5f, EK_WALKER);
                 dEnemySeg(3, 0.55f, EK_SPIKY);
-                dEnemySeg(4, 0.5f, EK_BOT);
+                if (genBosses) {
+                    // the scaled Gear Pit (§2.0), crystal-flavoured: the
+                    // pillars are draw-time dressing in drawBoss; the dark
+                    // itself lives in drawBossDarkness.
+                    float a0 = segX0(3);
+                    dBossArena(BOSS_VOLT, a0 + 46, a0 + 52, a0 + 76, a0 + 70, a0 + 90);
+                    // floor plate over the final pit (211..221), as L4.
+                    dPlatAbs(a0 + 49, groundY, 12, dStyle());
+                    dSolid(a0 + 48, groundY - 3); dSolid(a0 + 50, groundY - 3); dSolid(a0 + 50, groundY - 6);
+                    dPlatAbs(a0 + 53, groundY - 6.8f, 7, dStyle());
+                    dSolid(a0 + 86, groundY - 3); dSolid(a0 + 83, groundY - 3); dSolid(a0 + 83, groundY - 6);
+                    dPlatAbs(a0 + 70, groundY - 6.8f, 7, dStyle());
+                    dStack(pbWallX, 3);
+                    dCoinsAbs(a0 + 56.5f, groundY - 8.8f, 3);
+                    dCoinsAbs(a0 + 73.5f, groundY - 8.8f, 3);
+                } else {
+                    dTier(4, 0.4f, 5.1f, 10);        // the v1.3 layout (migration reproduction)
+                    dEnemySeg(4, 0.5f, EK_BOT);
+                }
                 break;
             case 8:   // L9 Cloudstep Climb — NOVA climb gate (wall on seg 1, roof over pit 1)
                 dClimb(segX0(0) + 30, 8);                       // practice wall (coins on top)
@@ -3615,19 +3749,24 @@ public class GameView extends View {
         // v1.1: the finale's runtime state resets with every build — the
         // checkpoint is an in-attempt mercy (§5), never a saved game.
         bossShots.clear(); bossWaves.clear();
-        bossCheckpoint = false; bossBannerT = 0f; bossHitStopT = 0f; bossShakeT = 0f;
+        bossCheckpoint = false; bossBannerT = 0f; bossHitStopT = 0f; bossShakeT = 0f; bossDarkFlashT = 0f;
         // v0.9: gates + the boss arrive via genWide's pending state, consumed
         // exactly once — a custom build that follows never inherits them.
         if (pendingGatesFresh) {
             gates.addAll(pendingGates);
             boss.present = pendingBoss;
             if (pendingBoss) {
-                boss.active = false; boss.dead = false; boss.hp = 9; boss.st = 0; boss.stT = 0f;
+                boss.active = false; boss.dead = false; boss.st = 0; boss.stT = 0f;
+                bossApplyCfg(pbCfg);   // v1.4: body/HP/draw size come from the config table
+                boss.hp = boss.maxHp;
                 boss.x = pbHomeX; boss.gateX = pbGateX; boss.wallX = pbWallX;
                 boss.arenaX0 = pbArenaX0; boss.arenaX1 = pbArenaX1;
                 boss.dir = -1; boss.yOff = 0f; boss.vy = 0f; boss.invulnT = 0f; boss.hitT = 0f;
                 boss.cycles = 0; boss.teleN = 0; boss.chargesLeft = 0;
                 boss.tossT = 1.5f; boss.tossN = 0; boss.minionT = 0f; boss.bubble = null; boss.bubbleT = 0f;
+                boss.ocT = 14f; boss.vineT = 6f;   // v1.4: sub-boss signature clocks (§2.1/§2.2)
+                if (boss.cfg == BOSS_VOLT) boss.tossT = 2f;   // first Shard Toss lands early
+                if (boss.cfg == 0) {
                 float a0 = boss.gateX - 54f;   // segX0(3): the arena authoring origin
                 // §1.1 shell supply: one still shell staged on the right perch,
                 // one sheltered in the reserve nook under the cracked deck.
@@ -3642,6 +3781,18 @@ public class GameView extends View {
                 Haz sawB = new Haz(); sawB.kind = 2; sawB.x = a0 + 82; sawB.y = groundY - 4f; sawB.w = 8; sawB.phase = 0.5f; sawB.bossHz = 2; hazards.add(sawB);
                 Haz ventA = new Haz(); ventA.kind = 1; ventA.x = a0 + 70; ventA.y = groundY; ventA.w = 2; ventA.phase = 0f; ventA.bossHz = 3; hazards.add(ventA);
                 Haz ventB = new Haz(); ventB.kind = 1; ventB.x = a0 + 88; ventB.y = groundY; ventB.w = 2; ventB.phase = 1.3f; ventB.bossHz = 3; hazards.add(ventB);
+                } else {
+                    // v1.4 (§2.0): the sub-boss shell economy — pre-staged
+                    // still shells on the perches (Voltclaw: both, his
+                    // backfire rule eats them; Brambleback: the right one,
+                    // his Seed Hop renews the supply mid-fight).
+                    Enemy perchR = makeEnemy(bossShellObj(boss.arenaX1 - 2.5f, groundY - 6.8f), idx);
+                    perchR.state = 1; perchR.stateT = 12f; enemies.add(perchR);
+                    if (boss.cfg == BOSS_VOLT) {
+                        Enemy perchL = makeEnemy(bossShellObj(boss.arenaX0 + 4.5f, groundY - 6.8f), idx);
+                        perchL.state = 1; perchL.stateT = 12f; enemies.add(perchL);
+                    }
+                }
             }
             pendingGatesFresh = false; pendingBoss = false;
         } else boss.present = false;
@@ -4971,6 +5122,7 @@ public class GameView extends View {
         if (aiMode != 0) aiThink(dt);          // v0.5: the AI drives the same pad inputs
         if (bossShakeT > 0f) bossShakeT -= dt;
         if (bossBannerT > 0f) bossBannerT -= dt;
+        if (bossDarkFlashT > 0f) bossDarkFlashT -= dt;   // v1.4: the discharge flash decays
         // v0.7: the run timer + Level 1 hint progress (player runs only;
         // updateLevel is skipped while menus/card/panel are up, so the
         // timer pauses in menus exactly as specced)
@@ -5485,10 +5637,14 @@ public class GameView extends View {
         invT = 1.5f; spawnFxT = 0.9f;
         camX = Math.max(0, Math.min(Math.max(0, worldW - COLS), hx - COLS * 0.40f));
         clearPad();
-        if (bossDeaths >= 2) {
+        // v1.4 (§2.0): sub-boss kindness is one step stingier than the
+        // finale's — the Heart Capsule lands on the THIRD death and no
+        // Power Berry ever spawns. King Gear keeps his v1.1 ladder.
+        int capAt = boss.cfg == 0 ? 2 : 3;
+        if (bossDeaths >= capAt) {
             Power pw = new Power(); pw.kind = PW_HEART; pw.x = boss.gateX - 6f; pw.y = groundY - 1.2f; powers.add(pw);
         }
-        if (bossDeaths >= 3) {
+        if (boss.cfg == 0 && bossDeaths >= 3) {
             Power pw = new Power(); pw.kind = PW_BERRY; pw.x = boss.gateX - 9f; pw.y = groundY - 1.2f; powers.add(pw);
         }
         showToast("BACK TO THE GATE!");
@@ -5708,6 +5864,12 @@ public class GameView extends View {
             boolean onVent = false;
             if (bossPhase() >= 3) for (Haz hz : hazards)
                 if (hz.kind == 1 && hz.bossHz == 3 && ventWarning(hz) && hx > hz.x - 2.5f && hx < hz.x + 3.5f) { onVent = true; break; }
+            // v1.4 §2.1: never idle on Brambleback's cracks either — a
+            // sprouting vine joins the standing-spot blacklist while it
+            // warns or stands (his AI sketch in the design doc).
+            boolean onVine = false;
+            if (boss.cfg == BOSS_BRAMBLE) for (Haz hz : hazards)
+                if (hz.kind == 4 && time - hz.phase < 3.0f && hx > hz.x - 2.5f && hx < hz.x + 3.5f) { onVine = true; break; }
             // the Meltdown minion: stomp it if it stands between the AI and the king
             Enemy minion = null;
             for (Enemy e : enemies)
@@ -5715,12 +5877,16 @@ public class GameView extends View {
                         && Math.signum(e.x - hx) == Math.signum(bcx - hx) && Math.abs(e.x - hx) < Math.abs(bcx - hx)) { minion = e; break; }
             Enemy shell = null;
             for (Enemy e : enemies) if (e.state == 1 && Math.abs(e.surfY - groundY) < 2f) { shell = e; break; }
-            if (onVent) { goR = hx < (boss.arenaX0 + boss.arenaX1) / 2f; goL = !goR; }
+            if (onVent || onVine) { goR = hx < (boss.arenaX0 + boss.arenaX1) / 2f; goL = !goR; }
             else if (minion != null) {
                 float d = (minion.x + 2.2f) - hx;
                 if (Math.abs(d) > 2.2f) { goR = d > 0; goL = d < 0; }
                 if (Math.abs(d) < 5.5f) jump = true;
             } else if (shell != null && boss.st != 1 && boss.st != 10) {   // stage the shell (not mid-telegraph/toss)
+                // v1.4: Voltclaw's OVERCHARGE (st 11) is deliberately NOT
+                // excluded here — the AI kicks the staged shell into the
+                // swelling crab and earns the BACKFIRE stun, the design's
+                // money moment; the discharge waves are dodged above.
                 float scx = shell.x + 2.2f;
                 float standX = bcx < scx ? scx - 5.4f : scx + 5.4f;   // stand on the far side: the walk-in kick flies AT him
                 float d = standX - hx;
@@ -5925,6 +6091,11 @@ public class GameView extends View {
                 float sx = sawCenterX(hz), sy = hz.y - 1.45f;
                 float dx = hx - sx, dy = (hy - 2.2f) - sy;
                 if (dx * dx + dy * dy < 2.7f * 2.7f) { heroHurtHaz(sx); return; }
+            } else if (hz.kind == 4) {    // v1.4 vine column (§2.1): live only in
+                                          // its hold window — the warning sprout is harmless
+                float age = time - hz.phase;
+                if (age >= 0.8f && age <= 3.0f && hR > hz.x + 0.2f && hL < hz.x + hz.w - 0.2f
+                        && hy > hz.y - 3.5f && hy <= hz.y + 0.4f) { heroHurtHaz(hz.x + hz.w / 2f); return; }
             }
         }
     }
@@ -6081,10 +6252,11 @@ public class GameView extends View {
                 && boss.st != 7 && boss.st != 8) {
             for (Enemy s : enemies) {
                 if (s.state != 2) continue;
-                if (Math.abs((s.x + 2.2f) - boss.cx()) > 6.4f) continue;
+                if (Math.abs((s.x + 2.2f) - boss.cx()) > boss.bodyW / 2f + 2.4f) continue;
                 if (s.surfY < groundY - 10f || s.surfY > groundY + 3.5f) continue;
                 s.state = 1; s.stateT = 12f;   // the shell stops dead against him
-                bossHit(true);
+                if (boss.cfg == BOSS_VOLT && boss.st == 11) voltBackfire();   // v1.4 §2.2: shelling the overcharge backfires — a stun, not a hit
+                else bossHit(true);
                 break;
             }
         }
@@ -6116,13 +6288,13 @@ public class GameView extends View {
             boss.st = 7;   // ROAR
             if (bossDeaths == 0) {
                 boss.stT = 1.0f;
-                boss.bubble = "GRAAAH!"; boss.bubbleT = 1.0f;
-                bossBanner("KING GEAR", "THE CLOCKWORK TYRANT", 2.4f);
+                boss.bubble = BOSS_ROAR[boss.cfg]; boss.bubbleT = 1.0f;
+                bossBanner(BOSS_NAME[boss.cfg], BOSS_SUB[boss.cfg], 2.4f);
                 sfx(Snd.FANFARE);
             } else {   // §5: the short re-intro — no fanfare, straight back in
                 boss.stT = 0.7f;
                 boss.bubble = "YOU AGAIN?"; boss.bubbleT = 0.9f;
-                bossBanner("KING GEAR", null, 1.2f);
+                bossBanner(BOSS_NAME[boss.cfg], null, 1.2f);
                 sfx(Snd.BUMP);
             }
             buzz(120);
@@ -6134,6 +6306,7 @@ public class GameView extends View {
         bossShakeT = 0.15f;   // §6.2: the stun slam shakes — the scrape never does
         sfx(Snd.BUMP); buzz(80);
         for (int i = 0; i < 8; i++) spawnSpark(boss.cx(), boss.top(), 0xFFFFD23F);
+        if (boss.cfg == BOSS_BRAMBLE) wiltVines();   // v1.4 §2.1: the stun wilts every live vine — the arena resets
     }
     /** A charge reaches a wall: with charges left it's the SCRAPE (sparks,
      *  a bark, a 0.4s pause — NO stun, NO shake); on the last charge it's
@@ -6154,6 +6327,17 @@ public class GameView extends View {
         if (boss.hitT > 0) boss.hitT -= dt;
         if (boss.bubbleT > 0) boss.bubbleT -= dt;
         int ph = bossPhase();
+        // v1.4 §2.1: Brambleback's vines grow on a 6s clock while he
+        // fights — never during the stun (the stun WILTS them), the roar
+        // or the death beat. Spent vines age out in the same pass.
+        if (boss.cfg == BOSS_BRAMBLE && boss.st != 3 && boss.st != 7 && boss.st != 8) {
+            boss.vineT -= dt;
+            if (boss.vineT <= 0) { boss.vineT = 6f; spawnVines(); }
+        }
+        for (int i = hazards.size() - 1; i >= 0; i--) {
+            Haz hz = hazards.get(i);
+            if (hz.kind == 4 && time - hz.phase > 3.0f) hazards.remove(i);
+        }
         // §3 Meltdown minion: a Walker drops in at phase start (see bossHit)
         // and every 22s after — never while he's stunned or exposed.
         if (ph == 3 && boss.st != 3 && boss.st != 6 && boss.st != 7 && boss.st != 8) {
@@ -6187,6 +6371,20 @@ public class GameView extends View {
                         break;
                     }
                 }
+                if (boss.cfg == BOSS_VOLT) {   // v1.4 §2.2: the crab's two clocks
+                    boss.tossT -= dt;
+                    if (boss.tossT <= 0) {   // Shard Toss: the raised claw flings a crystal
+                        boss.st = 10; boss.tossN = 1; boss.tossRelT = 0f; boss.stT = 0.5f;
+                        break;
+                    }
+                    boss.ocT -= dt;
+                    if (boss.ocT <= 0) {   // OVERCHARGE: he stops and swells for 4.0s
+                        boss.st = 11; boss.stT = 4.0f;
+                        boss.bubble = "CHARGING!"; boss.bubbleT = 1.2f;
+                        sfx(Snd.POWER); buzz(60);
+                        break;
+                    }
+                }
                 if (boss.stT <= 0 && Math.abs(hx - boss.cx()) < 17) {
                     boss.teleN++;
                     boss.st = 1; boss.stT = bossTeleT();
@@ -6196,9 +6394,29 @@ public class GameView extends View {
                 }
                 break;
             case 10:  // GEAR TOSS wind-up: gears leave at 0.3s, the P3 second at +0.25s
+                if (boss.cfg == BOSS_VOLT) {   // v1.4: the Shard Toss rides the same
+                                               // wind-up state — one crystal, out at 0.3s
+                    boss.tossRelT += dt;
+                    if (boss.tossN > 0 && boss.tossRelT >= 0.3f) { fireShard(); boss.tossN--; }
+                    if (boss.stT <= 0) { boss.st = 0; boss.stT = 1.0f; boss.tossT = 3.0f; }
+                    break;
+                }
                 boss.tossRelT += dt;
                 if (boss.tossN > 0 && boss.tossRelT >= (boss.tossN == 2 ? 0.3f : 0.55f)) { fireGear(); boss.tossN--; }
                 if (boss.stT <= 0) { boss.st = 0; boss.stT = 1.0f; boss.tossT = ph == 2 ? 2.6f : 2.1f; }
+                break;
+            case 11:  // v1.4 VOLTCLAW OVERCHARGE (§2.2): 4.0s of swelling —
+                      // a shell now BACKFIRES him into a stun (shellVsEnemies);
+                      // completing the charge DISCHARGES: shockwaves both
+                      // ways and the dark lifts for a second.
+                if (boss.stT <= 0) {
+                    spawnWaves();
+                    bossDarkFlashT = 1.0f;
+                    bossShakeT = 0.2f;
+                    boss.bubble = "DISCHARGE!"; boss.bubbleT = 1.0f;
+                    sfx(Snd.BUMP); buzz(90);
+                    boss.st = 0; boss.stT = 1.2f; boss.ocT = 14f;
+                }
                 break;
             case 1:   // telegraph (he shakes — jump on a perch or bait the wall)
                 if (boss.stT <= 0) {
@@ -6209,7 +6427,7 @@ public class GameView extends View {
             case 2:   // CHARGE — a wall ends it: scrape (charges left) or stun
                 boss.x += boss.dir * bossChargeSpd() * dt;
                 boss.legPh += dt * 20;
-                if ((int) (time * 10) % 2 == 0) spawnDust(boss.x + 4, groundY);
+                if ((int) (time * 10) % 2 == 0) spawnDust(boss.cx(), groundY);
                 if (boss.dir < 0 && boss.x <= boss.arenaX0) { boss.x = boss.arenaX0; bossWallHit(); }
                 else if (boss.dir > 0 && boss.x >= boss.arenaX1) { boss.x = boss.arenaX1; bossWallHit(); }
                 break;
@@ -6219,7 +6437,12 @@ public class GameView extends View {
             case 3:   // stunned: the core is FLARED — stomp him or shell him
                 if (boss.stT <= 0) {
                     boss.cycles++;   // a cycle ends when a stun ends (§3)
-                    if (ph == 3 && boss.cycles % 3 == 0) {   // every 3rd Meltdown cycle: CORE SLAM
+                    if (boss.cfg == BOSS_BRAMBLE) {   // v1.4 §2.1: every 2nd cycle is the Seed Hop
+                        if (boss.cycles % 2 == 0) { boss.st = 4; boss.vy = -26f; }
+                        else { boss.st = 0; boss.stT = 1.4f; }
+                    } else if (boss.cfg == BOSS_VOLT) {   // v1.4 §2.2: no hop — back to the scuttle
+                        boss.st = 0; boss.stT = 1.2f;
+                    } else if (ph == 3 && boss.cycles % 3 == 0) {   // every 3rd Meltdown cycle: CORE SLAM
                         boss.st = 5; boss.slamPh = 0; boss.vy = -34f;
                         boss.slamTgtX = (boss.arenaX0 + boss.arenaX1) * 0.5f - 4f;
                     } else if (ph == 1 && boss.cycles % 2 != 0) { boss.st = 0; boss.stT = 1.4f; }
@@ -6250,10 +6473,15 @@ public class GameView extends View {
             case 6:   // EXPOSED: the slam's reward — stomp or shell the flared core
                 if (boss.stT <= 0) { boss.st = 0; boss.stT = 1.2f; }
                 break;
-            case 4:   // hop — Gear Drop: on landing he drops two fresh shells (ammo)
+            case 4:   // hop — Gear Drop: on landing he drops two fresh shells (ammo);
+                      // v1.4: Brambleback's hop is the SEED HOP (minion + vines, §2.1)
                 boss.vy = Math.min(40f, boss.vy + 62f * dt);
                 boss.yOff += boss.vy * dt;
-                if (boss.yOff >= 0) { boss.yOff = 0; bossDropShells(); boss.st = 0; boss.stT = 1.4f; }
+                if (boss.yOff >= 0) {
+                    boss.yOff = 0;
+                    if (boss.cfg == BOSS_BRAMBLE) seedHopLand(); else bossDropShells();
+                    boss.st = 0; boss.stT = 1.4f;
+                }
                 break;
         }
     }
@@ -6267,6 +6495,79 @@ public class GameView extends View {
         s.vy = (ty - s.y) / T - 0.5f * 62f * T;
         bossShots.add(s);
         sfx(Snd.BUMP);
+    }
+    /** v1.4 §2.2 Shard Toss: Voltclaw's crystal — the Gear Toss arc with a
+     *  shard's face: same fixed 0.85s flight at where the hero WAS, same
+     *  contact class. One every ~3s while he scuttles. */
+    void fireShard() {
+        BossShot s = new BossShot();
+        s.kind = 1;
+        s.x = boss.cx() + boss.dir * 2.5f; s.y = boss.top() + 1.0f;
+        float tx = hx, ty = hy - 2.2f, T = 0.85f;
+        s.vx = (tx - s.x) / T;
+        s.vy = (ty - s.y) / T - 0.5f * 62f * T;
+        bossShots.add(s);
+        sfx(Snd.BUMP);
+    }
+    /** v1.4 §2.1: two vine sprouts push up from floor cracks on the hero's
+     *  half of the arena — the two cracks nearest him. A vine is a Haz
+     *  kind 4 whose phase stores its spawn time: 0.8s of harmless warning
+     *  sprout, then a 3.5-high thorn column until 3.0s, then it wilts. */
+    void spawnVines() {
+        float[] cracks = {boss.arenaX0 + 3f, boss.arenaX0 + 9f, boss.arenaX0 + 15f, boss.arenaX0 + 21f};
+        float hcx = hx + 1f;
+        int first = -1, second = -1;
+        for (int i = 0; i < cracks.length; i++) {
+            if (vineLiveAt(cracks[i])) continue;
+            if (first < 0 || Math.abs(cracks[i] + 1f - hcx) < Math.abs(cracks[first] + 1f - hcx)) { second = first; first = i; }
+            else if (second < 0 || Math.abs(cracks[i] + 1f - hcx) < Math.abs(cracks[second] + 1f - hcx)) second = i;
+        }
+        if (first >= 0) addVine(cracks[first]);
+        if (second >= 0) addVine(cracks[second]);
+    }
+    boolean vineLiveAt(float x) {
+        for (Haz hz : hazards) if (hz.kind == 4 && Math.abs(hz.x - x) < 0.5f) return true;
+        return false;
+    }
+    void addVine(float x) {
+        Haz hz = new Haz(); hz.kind = 4; hz.x = x; hz.y = groundY; hz.w = 2; hz.phase = time;
+        hazards.add(hz);
+        sfx(Snd.SPRING);
+    }
+    /** v1.4 §2.1: the stun (and the death) wilts every live vine at once —
+     *  the arena resets around the opening. */
+    void wiltVines() {
+        for (int i = hazards.size() - 1; i >= 0; i--)
+            if (hazards.get(i).kind == 4) hazards.remove(i);
+    }
+    /** v1.4 §2.1 Seed Hop landing: one Walker minion on the far side of
+     *  him (the renewable shell supply — stomp it, shell him) plus a
+     *  fresh vine pair sprouting with it. Max one live arena minion. */
+    void seedHopLand() {
+        boolean minionLive = false;
+        for (Enemy e : enemies)
+            if (e.kind == EK_WALKER && e.state != 5 && e.x > boss.gateX && e.x < boss.wallX) minionLive = true;
+        if (!minionLive) {
+            float mx = hx < boss.cx() ? boss.x + boss.bodyW + 3f : boss.x - 8f;
+            mx = Math.max(boss.arenaX0 + 1f, Math.min(boss.arenaX1 + boss.bodyW - 5f, mx));
+            Enemy e = makeEnemy(bossShellObj(mx, groundY), curLevel);
+            e.state = 0;
+            enemies.add(e);
+        }
+        spawnVines();
+        boss.vineT = 6f;
+        sfx(Snd.BUMP);
+    }
+    /** v1.4 §2.2: a shell into the overcharge BACKFIRES — no damage, but
+     *  the core blows open: a 3.2s FLARED stun (the cycle's opening), and
+     *  the charge clock restarts. */
+    void voltBackfire() {
+        boss.st = 3; boss.stT = 3.2f;
+        boss.bubble = "BACKFIRE!"; boss.bubbleT = 1.2f;
+        boss.ocT = 14f;
+        bossShakeT = 0.15f;
+        sfx(Snd.BUMP); buzz(90);
+        for (int i = 0; i < 10; i++) spawnSpark(boss.cx(), boss.top() + 1f, 0xFF7FF3FF);
     }
     void updateBossShots(float dt) {
         for (int i = bossShots.size() - 1; i >= 0; i--) {
@@ -6287,7 +6588,7 @@ public class GameView extends View {
      *  NOT block it; only height does (a plat, a perch, a jump). */
     void spawnWaves() {
         Wave l = new Wave(); l.x = boss.x + 0.5f; l.dir = -1; bossWaves.add(l);
-        Wave r = new Wave(); r.x = boss.x + 7.5f; r.dir = 1; bossWaves.add(r);
+        Wave r = new Wave(); r.x = boss.x + boss.bodyW - 0.5f; r.dir = 1; bossWaves.add(r);
     }
     void updateWaves(float dt) {
         for (int i = bossWaves.size() - 1; i >= 0; i--) {
@@ -6338,8 +6639,9 @@ public class GameView extends View {
     }
     /** A hit on the boss. Callers enforce the core language (§3): a sliding
      *  shell any time the core isn't dark, a stomp only while it's FLARED.
-     *  9 HP; hits at 6 and 3 break into the ROAR phase change; the last hit
-     *  starts the DYING beat. Every hit: hit-stop + the king_hit recoil. */
+     *  King Gear: 9 HP, hits at 6 and 3 break into the ROAR phase change;
+     *  v1.4: the sub-bosses take their config HP with no phase breaks. The
+     *  last hit starts the DYING beat. Every hit: hit-stop + recoil. */
     void bossHit(boolean byShell) {
         if (boss.invulnT > 0 || boss.dead || boss.st == 7 || boss.st == 8) return;
         boss.hp--;
@@ -6350,7 +6652,7 @@ public class GameView extends View {
         sfx(Snd.STOMP); buzz(60);
         for (int i = 0; i < 10; i++) spawnSpark(boss.cx(), boss.top() + 2.2f, 0xFFFF9F1C);
         if (boss.hp <= 0) { startDying(); return; }
-        if (boss.hp == 6 || boss.hp == 3) {   // phase break (§2)
+        if (boss.cfg == 0 && (boss.hp == 6 || boss.hp == 3)) {   // phase break (§2) — King Gear only (v1.4: the sub-bosses have no phases to break into)
             boss.st = 7; boss.stT = 1.0f; boss.yOff = 0f; boss.vy = 0f;
             boolean meltdown = boss.hp == 3;
             boss.bubble = meltdown ? "MELTDOWN!" : "OVERDRIVE!"; boss.bubbleT = 1.0f;
@@ -6360,13 +6662,13 @@ public class GameView extends View {
             return;
         }
         boss.st = 0; boss.stT = 1.2f; boss.yOff = 0f;
-        boss.bubble = "GRAAAH!"; boss.bubbleT = 0.9f;
+        boss.bubble = BOSS_ROAR[boss.cfg]; boss.bubbleT = 0.9f;
     }
     /** §6.3: the defeat beat — 1.6s of king_defeat with the core sparking
      *  (contact off, hero invulnerable), THEN the wall crumbles. */
     void startDying() {
         boss.st = 8; boss.stT = 1.6f; boss.dieSparkT = 0f; boss.yOff = 0f;
-        bossBanner("KING GEAR DOWN!", null, 2.0f);
+        bossBanner(BOSS_NAME[boss.cfg] + " DOWN!", null, 2.0f);
         sfx(Snd.FANFARE);
         buzzWave(new long[]{0, 60, 70, 60, 70, 120}, new int[]{0, 200, 0, 200, 0, 240});
     }
@@ -6378,21 +6680,33 @@ public class GameView extends View {
         for (int i = solids.size() - 1; i >= 0; i--)
             if (Math.abs(solids.get(i).x - boss.wallX) < 0.6f) solids.remove(i);   // the flag wall crumbles
         // §6.3: eight REAL coins arc out of the wreck — they land as pickups
-        for (int i = 0; i < 8; i++) {
+        // (v1.4: the sub-bosses pay five; the king keeps his eight)
+        for (int i = 0, nCoins = boss.cfg == 0 ? 8 : 5; i < nCoins; i++) {
             CoinP cp = new CoinP();
             cp.x = boss.cx() - 1f; cp.y = boss.top() + 3f;
             cp.vx = (i - 3.5f) * 3.2f; cp.vy = -14f - (i % 3) * 3f;
             cp.burstT = 0.35f;   // v1.2 (§1.1 G0): the celebration arc reads before the Magnet Coil may vacuum
             coinPs.add(cp);
         }
-        showToast("KING GEAR IS DOWN! THE GATE IS OPEN!");
+        wiltVines();   // v1.4: no thorn outlives its tortoise
+        if (boss.cfg != 0) {   // v1.4 (§2.0): the DROP — a gear chest on the
+            // arena floor where he fell, opened through the same earned
+            // path as every chest (openChest); it rests open if owned.
+            ChestR c = new ChestR();
+            c.x = Math.max(boss.arenaX0, Math.min(boss.arenaX1 + boss.bodyW - 3.4f, boss.cx() - 1.7f));
+            c.y = groundY; c.reward = 0;
+            c.param = boss.cfg == BOSS_BRAMBLE ? G_MAGNET : G_AEGIS;
+            c.opened = gearOwned[c.param];
+            chests.add(c);
+        }
+        showToast(BOSS_NAME[boss.cfg] + " IS DOWN! THE GATE IS OPEN!");
     }
     void checkBossContact() {
         if (!boss.active || boss.dead || levelDone) return;
         if (boss.st == 7 || boss.st == 8) return;   // §2/§6.3: roaring or dying — contact is OFF both ways
         if (boss.st == 5 && boss.slamPh != 1) return;   // mid-leap (rise/fall): only the HANG is interactive
         float bTop = boss.top() + boss.yOff, bFeet = groundY + boss.yOff;
-        if (hx + 1.2f < boss.x + 0.3f || hx - 1.2f > boss.x + 8f - 0.3f) return;
+        if (hx + 1.2f < boss.x + 0.3f || hx - 1.2f > boss.x + boss.bodyW - 0.3f) return;
         if (hy < bTop - 0.9f || hy - 4.4f > bFeet + 0.3f) return;
         boolean stomp = fallVy > 0.5f && fallPrevFeet <= bTop + 1.7f;
         if (dashT > 0) return;                        // §4: Vex's dash is passage only — never damage, never stagger
@@ -6409,7 +6723,7 @@ public class GameView extends View {
         if (guardOn()) {
             // §4: Gearbeard's guard negates the DAMAGE — but the king's body
             // is a moving wall: it shoves him out to the nearer edge.
-            if (hx + 1f < boss.cx()) hx = boss.x - 2.05f; else hx = boss.x + 8.05f;
+            if (hx + 1f < boss.cx()) hx = boss.x - 2.05f; else hx = boss.x + boss.bodyW + 0.05f;
             contactHurt(boss.cx(), null);             // CLANG, no damage (contactHurt's guard branch)
             return;
         }
@@ -6423,32 +6737,59 @@ public class GameView extends View {
      *  spec, resolved that way). The core glow is drawn in CODE over the
      *  sprite — it's state, not art (BOSS_DESIGN §3). Crown pips are gone:
      *  HP lives in the screen-space gear bar (drawBossBar). */
+    /** v1.4: the sprite pivot — King Gear's art centres at x+4.4 (his
+     *  7.9-tall frame's own centre); the sub-bosses centre on the body. */
+    float bossPivotX() { return boss.cfg == 0 ? boss.x + 4.4f : boss.cx(); }
+    /** The pose index into the CURRENT boss's sprite set. King Gear's map
+     *  is the v1.1 one verbatim (his set has 9 frames incl. hit + roar);
+     *  the sub-bosses share the 7-frame map of rendered-subboss/WIRING.md
+     *  §3 — no hit pose (the hitT jitter over the state pose IS the
+     *  recoil), no roar pose (idle is the entry portrait), the hop rides
+     *  walk2, Voltclaw's ram rides the walk cycle and his Shard Toss the
+     *  attack frame. */
+    int bossPose() {
+        if (boss.cfg == 0) {
+            if (!boss.active) return 0;
+            if (boss.st == 8) return 7;
+            if (boss.hitT > 0) return 6;
+            switch (boss.st) {
+                case 1: return 3;
+                case 2: return 4;
+                case 3: case 6: return 5;
+                case 4: return 2;
+                case 5: return boss.slamPh == 1 ? 3 : 4;
+                case 7: return 8;
+                case 9: return 6;
+                case 10: return 8;
+                default: return ((int) boss.legPh % 2 == 0) ? 1 : 2;
+            }
+        }
+        if (!boss.active) return 0;                       // idle portrait
+        if (boss.st == 8) return 6;                       // defeat
+        switch (boss.st) {
+            case 1: return 3;                             // telegraph
+            case 2: return boss.cfg == BOSS_BRAMBLE ? 4 : (((int) boss.legPh % 2 == 0) ? 1 : 2);   // charge lunge / the ram IS the walk cycle
+            case 3: case 6: return 5;                     // stunned
+            case 4: return 2;                             // hop: walk2 (WIRING substitution)
+            case 7: return 0;                             // intro: the idle portrait
+            case 10: return boss.cfg == BOSS_VOLT ? 4 : 3;   // Shard Toss release frame
+            case 11: return 3;                            // overcharge wind-up = telegraph (the core glow swells it)
+            default: return ((int) boss.legPh % 2 == 0) ? 1 : 2;   // walk cycle
+        }
+    }
     void drawBoss(Canvas cv) {
         float feet = groundY + boss.yOff;
         p.setColor(0x30000000); p.setStyle(Paint.Style.FILL);
-        tmpRf.set(boss.x * C, (feet - 0.3f) * C, (boss.x + 8.8f) * C, (feet + 0.25f) * C); cv.drawOval(tmpRf, p);   // v0.99 audit: scratch rect
-        int pose;
-        if (!boss.active) pose = 0;                                   // king_idle (dormant)
-        else if (boss.st == 8) pose = 7;                              // king_defeat — held for the whole DYING beat
-        else if (boss.hitT > 0) pose = 6;                             // king_hit recoil (WIRING.md hitT)
-        else switch (boss.st) {
-            case 1: pose = 3; break;                                  // king_telegraph
-            case 2: pose = 4; break;                                  // king_charge
-            case 3: case 6: pose = 5; break;                          // king_stunned (stun + exposed)
-            case 4: pose = 2; break;                                  // hop: king_walk2 (spec open flag)
-            case 5: pose = boss.slamPh == 1 ? 3 : 4; break;           // slam: hang = telegraph, rise/fall = charge
-            case 7: pose = 8; break;                                  // king_roar
-            case 9: pose = 6; break;                                  // scrape skid: king_hit
-            case 10: pose = 8; break;                                 // toss wind-up: claw up = roar frame
-            default: pose = ((int) boss.legPh % 2 == 0) ? 1 : 2; break;   // walk cycle ~2.8Hz
-        }
-        Bitmap kb = kingBmp[pose];
+        tmpRf.set(boss.x * C, (feet - 0.3f) * C, (boss.x + boss.bodyW + 0.8f) * C, (feet + 0.25f) * C); cv.drawOval(tmpRf, p);   // v0.99 audit: scratch rect
+        if (boss.cfg == BOSS_VOLT) drawVoltPillars(cv);   // v1.4: his crystal pillars flank the lane (dressing, never solid)
+        int pose = bossPose();
+        Bitmap kb = boss.cfg == 0 ? kingBmp[pose] : boss.cfg == BOSS_BRAMBLE ? brambleBmp[pose] : voltBmp[pose];
         cv.save();
         if (boss.st == 1) cv.translate((float) Math.sin(time * 40) * C * 0.09f, 0);   // telegraph shake
         if (boss.invulnT > 0 && boss.st != 7 && boss.st != 8 && (int) (time * 14) % 2 == 0) cv.translate(C * 0.12f, 0);   // post-hit jitter (never during roar/dying)
         if (kb != null) {
-            drawBmp(cv, kb, boss.x + 4.4f, feet, 7.9f, boss.dir > 0);
-        } else {
+            drawBmp(cv, kb, bossPivotX(), feet, boss.drawH, boss.dir > 0);
+        } else if (boss.cfg == 0) {
             // decode-failure fallback: the v0.9 code Gear-Bot at 2x + code crown
             cv.translate((boss.x + 4.4f) * C, feet * C);
             cv.scale(2f, 2f);
@@ -6462,35 +6803,99 @@ public class GameView extends View {
             rectPx(cv, cxp - C * 1.5f, topY + C * 0.5f, C * 3f, C * 0.55f, 0xFFFFD23F);
             for (int i = 0; i < 3; i++) rectPx(cv, cxp - C * 1.5f + i * C * 1.05f, topY, C * 0.6f, C * 0.55f, 0xFFFFD23F);
             rectPx(cv, cxp - C * 0.3f, topY + C * 0.58f, C * 0.6f, C * 0.4f, 0xFFE63946);
+        } else {
+            // v1.4 decode-failure fallback for a sub-boss: the code bot,
+            // scaled to the sub-boss frame, no crown.
+            cv.translate(bossPivotX() * C, feet * C);
+            float sc = boss.drawH / 3.95f;
+            cv.scale(sc, sc);
+            Enemy view = new Enemy();
+            view.kind = EK_BOT; view.x = -2.2f; view.dir = boss.dir; view.legPh = boss.legPh;
+            view.state = boss.st == 3 ? 4 : 0;
+            drawBot(cv, view, 0);
         }
         cv.restore();
-        // the toss wind-up tell: a gear spins up over his claw (§3)
-        if (boss.st == 10) drawBossGear(cv, boss.cx() + boss.dir * 2.5f, boss.top() + 0.6f, 1.1f, boss.tossRelT * 9f);
-        for (BossShot s : bossShots) drawBossGear(cv, s.x, s.y, 1.1f, s.spin);
+        // the toss wind-up tell: a gear spins up over his claw (§3) —
+        // v1.4: Voltclaw's tell is the crystal itself
+        if (boss.st == 10) {
+            if (boss.cfg == BOSS_VOLT) drawShardShot(cv, boss.cx() + boss.dir * 2.5f, boss.top() + 0.6f, boss.tossRelT * 9f);
+            else drawBossGear(cv, boss.cx() + boss.dir * 2.5f, boss.top() + 0.6f, 1.1f, boss.tossRelT * 9f);
+        }
+        for (BossShot s : bossShots) {
+            if (s.kind == 1) drawShardShot(cv, s.x, s.y, s.spin);
+            else drawBossGear(cv, s.x, s.y, 1.1f, s.spin);
+        }
         for (Wave w : bossWaves) drawWave(cv, w);
         drawBossCore(cv, feet);
         if (!boss.active)   // dormant until the hero trips the gate
-            text(cv, "Z", boss.x + 9.6f, feet - 9.4f + (float) Math.sin(time * 2) * 0.2f, 1.2f, 0xFF9FD8FF, Paint.Align.CENTER);
+            text(cv, "Z", boss.x + boss.bodyW + 1.6f, feet - boss.drawH - 1.5f + (float) Math.sin(time * 2) * 0.2f, 1.2f, 0xFF9FD8FF, Paint.Align.CENTER);
         if (boss.bubble != null && boss.bubbleT > 0) {
             tp.setTextSize(C * 1.15f);
             float tw = tp.measureText(boss.bubble);
-            float bx = (boss.x + 4.4f) * C, by = (feet - 10.6f) * C;
+            float bx = bossPivotX() * C, by = (feet - boss.drawH - 2.7f) * C;
             rectPx(cv, bx - tw / 2 - C * 0.5f, by - C * 1.5f, tw + C, C * 1.9f, 0xFFFFFFFF);
             textPx(cv, boss.bubble, bx, by + C * 0.05f, C * 1.15f, 0xFF20242E, Paint.Align.CENTER);
         }
     }
+    /** v1.4: Voltclaw's crystal pillars — non-solid arena dressing at the
+     *  lane's ends (he rams them to stun, §2.2 flavour): amethyst spires
+     *  with cyan tips, drawn behind the boss. */
+    void drawVoltPillars(Canvas cv) {
+        float[] bases = {boss.arenaX0 - 2.6f, boss.arenaX1 + boss.bodyW + 0.1f};
+        for (float bx : bases) {
+            rect(cv, bx + 0.7f, groundY - 7.2f, 1.1f, 7.2f, 0xFF7A4FD0);
+            rect(cv, bx + 0.7f, groundY - 7.2f, 1.1f, 1.1f, 0xFF7FF3FF);
+            rect(cv, bx, groundY - 4.4f, 0.8f, 4.4f, 0xFF9B6FE8);
+            rect(cv, bx, groundY - 4.4f, 0.8f, 0.8f, 0xFF7FF3FF);
+            rect(cv, bx + 1.7f, groundY - 3.1f, 0.7f, 3.1f, 0xFF5E3AA8);
+            rect(cv, bx + 1.7f, groundY - 3.1f, 0.7f, 0.7f, 0xFF7FF3FF);
+        }
+    }
+    /** v1.4: Voltclaw's shard projectile — a spinning cyan crystal
+     *  diamond with a bright heart. Positions in cell space. */
+    void drawShardShot(Canvas cv, float cxC, float cyC, float ang) {
+        float cx = cxC * C, cy = cyC * C, r = 1.05f * C;
+        cv.save();
+        cv.translate(cx, cy);
+        cv.rotate((float) Math.toDegrees(ang));
+        p.setStyle(Paint.Style.FILL); p.setColor(0xFF2EC4B6);
+        tmpRf.set(-r * 0.62f, -r * 0.62f, r * 0.62f, r * 0.62f);
+        cv.save(); cv.rotate(45); cv.drawRect(tmpRf, p); cv.restore();
+        p.setColor(0xFF7FF3FF);
+        tmpRf.set(-r * 0.3f, -r * 0.3f, r * 0.3f, r * 0.3f);
+        cv.save(); cv.rotate(45); cv.drawRect(tmpRf, p); cv.restore();
+        cv.restore();
+    }
     /** The data-driven core (BOSS_DESIGN §3), drawn over the sprite's chest
      *  plate at (cx, feet-4.8): GOLD pulsing = shells only; FLARED bright +
-     *  white ring + spin ticks = shells AND stomps; DARK grey = nothing. */
+     *  white ring + spin ticks = shells AND stomps; DARK grey = nothing.
+     *  v1.4: for the sub-bosses the glow rides the sprite's baked organ —
+     *  the per-pose anchor fractions of rendered-subboss/WIRING.md §4,
+     *  mirrored when he faces right — and Voltclaw's OVERCHARGE swells
+     *  the glow as the 4.0s wind-up runs down. */
     void drawBossCore(Canvas cv, float feet) {
-        float cxp = boss.cx() * C, cyp = (feet - 4.8f) * C;
+        float cxp, cyp, rScale = 1f;
+        if (boss.cfg == 0) {
+            cxp = boss.cx() * C; cyp = (feet - 4.8f) * C;
+        } else {
+            int pose = bossPose();
+            Bitmap b = boss.cfg == BOSS_BRAMBLE ? brambleBmp[pose] : voltBmp[pose];
+            float[] anch = (boss.cfg == BOSS_BRAMBLE ? BRAMBLE_CORE : VOLT_CORE)[pose];
+            float fx = boss.dir > 0 ? 1f - anch[0] : anch[0];   // sprites face left; the flip mirrors the anchor
+            float sprW = boss.drawH * (b != null ? b.getWidth() / (float) b.getHeight() : 1.4f);
+            cxp = (bossPivotX() + (fx - 0.5f) * sprW) * C;
+            cyp = (feet - boss.drawH + anch[1] * boss.drawH) * C;
+            rScale = boss.drawH / 7.9f;
+            if (boss.cfg == BOSS_VOLT && boss.st == 11)
+                rScale *= 1f + 0.7f * (1f - Math.max(0f, boss.stT) / 4f);   // the overcharge swell
+        }
         int mode;   // 0 gold, 1 flared, 2 dark
         if (!boss.active || boss.st == 7 || boss.st == 8) mode = 2;
         else if (boss.st == 3 || boss.st == 6 || (boss.st == 5 && boss.slamPh == 1)) mode = 1;
         else mode = 0;
         p.setStyle(Paint.Style.FILL);
         if (mode == 1) {
-            float r = C * 1.3f * (1f + 0.08f * (float) Math.sin(time * 10));
+            float r = C * 1.3f * rScale * (1f + 0.08f * (float) Math.sin(time * 10));
             p.setColor(0xA0FFECB3); cv.drawCircle(cxp, cyp, r, p);
             p.setColor(0xFFFFF3D6); cv.drawCircle(cxp, cyp, r * 0.55f, p);
             p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(C * 0.14f); p.setColor(0xFFFFFFFF);
@@ -6501,12 +6906,12 @@ public class GameView extends View {
                 cv.drawCircle(cxp + (float) Math.cos(a) * r * 1.12f, cyp + (float) Math.sin(a) * r * 1.12f, C * 0.16f, p);
             }
         } else if (mode == 0) {
-            float r = C * 0.9f * (1f + 0.1f * (float) Math.sin(time * 6));
+            float r = C * 0.9f * rScale * (1f + 0.1f * (float) Math.sin(time * 6));
             p.setColor(0x78FFC93F); cv.drawCircle(cxp, cyp, r, p);
             p.setColor(0xFFFFD23F); cv.drawCircle(cxp, cyp, r * 0.5f, p);
         } else {
-            p.setColor(0x96505050); cv.drawCircle(cxp, cyp, C * 0.7f, p);
-            p.setColor(0xFF333333); cv.drawCircle(cxp, cyp, C * 0.32f, p);
+            p.setColor(0x96505050); cv.drawCircle(cxp, cyp, C * 0.7f * rScale, p);
+            p.setColor(0xFF333333); cv.drawCircle(cxp, cyp, C * 0.32f * rScale, p);
         }
     }
     /** A small brass gear in code (the tossed projectiles + the wind-up
@@ -9869,16 +10274,18 @@ public class GameView extends View {
     // unopened rewards glow small. The gradient is a unit shader whose
     // local matrix is re-aimed per hole (no per-frame allocation).
     Paint darkFill, darkCut; android.graphics.Matrix darkMtx;
+    void ensureDarkPaints() {
+        if (darkCut != null) return;
+        darkFill = new Paint();
+        darkCut = new Paint();
+        darkCut.setXfermode(new android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.DST_OUT));
+        darkCut.setShader(new android.graphics.RadialGradient(0, 0, 1f,
+                new int[]{0xFFFFFFFF, 0xFF9A9A9A, 0x00000000}, new float[]{0f, 0.7f, 1f},
+                android.graphics.Shader.TileMode.CLAMP));
+        darkMtx = new android.graphics.Matrix();
+    }
     void drawDarkness(Canvas cv) {
-        if (darkCut == null) {
-            darkFill = new Paint();
-            darkCut = new Paint();
-            darkCut.setXfermode(new android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.DST_OUT));
-            darkCut.setShader(new android.graphics.RadialGradient(0, 0, 1f,
-                    new int[]{0xFFFFFFFF, 0xFF9A9A9A, 0x00000000}, new float[]{0f, 0.7f, 1f},
-                    android.graphics.Shader.TileMode.CLAMP));
-            darkMtx = new android.graphics.Matrix();
-        }
+        ensureDarkPaints();
         int save = cv.saveLayer(0, 0, W, viewH, null);
         darkFill.setColor(0xE8030408);
         cv.drawRect(0, 0, W, viewH, darkFill);
@@ -9899,6 +10306,33 @@ public class GameView extends View {
         darkCut.getShader().setLocalMatrix(darkMtx);
         cv.drawCircle(cx, cy, r, darkCut);
     }
+    /** v1.4 (§2.2/§8): Voltclaw's arena is a darkness volume — live from
+     *  the approach (the gate is 10 cells out) until he falls, except
+     *  while the discharge flash lifts it. */
+    boolean bossDarkLive() {
+        return boss.present && boss.cfg == BOSS_VOLT && !boss.dead && bossDarkFlashT <= 0f
+                && (boss.active || hx > boss.gateX - 10f);
+    }
+    /** The same DST_OUT helper as the Dark Gauntlet, with a second hole
+     *  around the boss himself: he is his own lamp. The Lantern (L3's
+     *  vault) widens the hero's hole via lightRadius() — the cross-level
+     *  payoff. The staged perch shells get NO holes: in the dark they are
+     *  found by feel and by the glints, which is the fight's texture. */
+    void drawBossDarkness(Canvas cv) {
+        ensureDarkPaints();
+        int save = cv.saveLayer(0, 0, W, viewH, null);
+        darkFill.setColor(0xE8030408);
+        cv.drawRect(0, 0, W, viewH, darkFill);
+        punchLight(cv, (hx + 1.3f - camX) * C, (hy - 2.2f) * C, lightRadius() * C);
+        punchLight(cv, (boss.cx() - camX) * C, (boss.top() + boss.bodyH * 0.45f) * C, 6.0f * C);
+        for (BossShot s : bossShots)   // a tossed shard glows on its arc
+            punchLight(cv, (s.x - camX) * C, s.y * C, C * 2.2f);
+        for (ChestR c : chests) if (!c.opened && c.x >= boss.gateX && c.x < boss.wallX + 8f)
+            punchLight(cv, (c.x + 1.7f - camX) * C, (c.y - 1.2f) * C, C * 2.2f);
+        for (ShardR s : shardRs) if (!s.got && s.x >= boss.gateX && s.x < boss.wallX + 8f)
+            punchLight(cv, (s.x + 1f - camX) * C, (s.y - 2f) * C, C * 2.2f);
+        cv.restoreToCount(save);
+    }
 
     void drawLevel(Canvas cv) {
         // ---- game viewport (top ~76%): world rendering is clipped to this rect ----
@@ -9908,6 +10342,7 @@ public class GameView extends View {
         drawPlayHero(cv);
         drawHints(cv);          // v0.7: Level 1 teaching plaques (world space, under the clip)
         if (inRoom && roomDark) drawDarkness(cv);   // v1.3: the Dark Gauntlet's light (§3.4/§8)
+        if (bossDarkLive()) drawBossDarkness(cv);   // v1.4: Voltclaw's dark (§2.2)
         drawPrompts(cv);        // v1.3: "▲ ENTER" / "▲ OPEN" over hot doors + chests (§3.1/§3.3)
         drawEdgeArrow(cv);
         cv.restore();
@@ -9945,15 +10380,19 @@ public class GameView extends View {
         if (!boss.present || !boss.active || boss.dead) return;
         float y = bossBannerT > 0 ? 8.55f : aiMode != 0 ? 7.35f : 5.95f;   // aiMode: step under the TEASER/AUTO caption
         int ph = bossPhase();
-        int segCol = ph == 1 ? 0xFFFFD23F : ph == 2 ? 0xFFFF9F1C : 0xFFFF5A4C;
-        float segW = 1.55f, gap = 0.28f, total = 9 * segW + 8 * gap;
+        // v1.4: the bar scales to the boss's HP (§2.0); the king keeps his
+        // phase colours, the subs wear their own (thicket green / capacitor teal)
+        int segCol = boss.cfg == BOSS_BRAMBLE ? 0xFF46C93C : boss.cfg == BOSS_VOLT ? 0xFF2EC4B6
+                : ph == 1 ? 0xFFFFD23F : ph == 2 ? 0xFFFF9F1C : 0xFFFF5A4C;
+        int segN = boss.maxHp;
+        float segW = 1.55f, gap = 0.28f, total = segN * segW + (segN - 1) * gap;
         float x0 = COLS / 2f - total / 2f;
         float cxp = x0 - 2.15f;   // the crown at the bar's left end
         rect(cv, cxp, y + 0.45f, 1.7f, 0.45f, 0xFFFFD23F);
         rect(cv, cxp, y + 0.1f, 0.45f, 0.4f, 0xFFFFD23F);
         rect(cv, cxp + 0.62f, y - 0.15f, 0.45f, 0.65f, 0xFFFFD23F);
         rect(cv, cxp + 1.25f, y + 0.1f, 0.45f, 0.4f, 0xFFFFD23F);
-        for (int i = 0; i < 9; i++) {
+        for (int i = 0; i < segN; i++) {
             float sx = x0 + i * (segW + gap);
             int col = i < boss.hp ? segCol : 0xFF3A3F4A;
             rect(cv, sx, y + 0.3f, segW, 0.85f, col);
@@ -10357,6 +10796,27 @@ public class GameView extends View {
             }
             p.setColor(0xFF39424C);
             cv.drawCircle(sx * C, sy * C, 0.42f * C, p);
+        } else if (hz.kind == 4) {    // v1.4 vine (§2.1): warning sprout -> thorn column
+            float age = time - hz.phase;
+            float cxv = hz.x + hz.w / 2f;
+            if (age < 0.8f) {   // the warning: a small shaking sprout over a glowing crack — harmless, readable
+                float sh = (float) Math.sin(time * 30 + hz.x) * 0.12f;
+                rect(cv, hz.x - 0.3f, hz.y - 0.16f, hz.w + 0.6f, 0.16f, 0xFFFF5A4C);
+                rect(cv, cxv - 0.14f + sh, hz.y - 0.9f, 0.28f, 0.9f, 0xFF46C93C);
+                rect(cv, cxv - 0.75f + sh, hz.y - 1.25f, 0.62f, 0.4f, 0xFF37AC2E);
+                rect(cv, cxv + 0.13f + sh, hz.y - 1.25f, 0.62f, 0.4f, 0xFF37AC2E);
+            } else {   // the column: segmented thorny stalk, red blossoms, moss-dark bark
+                float grow = Math.min(1f, (age - 0.8f) / 0.25f);
+                float hgt = 3.5f * grow;
+                rect(cv, cxv - 0.32f, hz.y - hgt, 0.64f, hgt, 0xFF4A3520);
+                for (float sy = 0.6f; sy < hgt; sy += 0.85f) {
+                    float sway = (float) Math.sin(time * 3 + hz.x + sy) * 0.1f;
+                    rect(cv, cxv - 0.95f + sway, hz.y - sy - 0.3f, 0.7f, 0.26f, 0xFF46C93C);
+                    rect(cv, cxv + 0.25f - sway, hz.y - sy - 0.55f, 0.7f, 0.26f, 0xFF37AC2E);
+                    rect(cv, cxv - 0.16f + sway, hz.y - sy - 0.12f, 0.32f, 0.32f, 0xFFFF5A4C);
+                }
+                rect(cv, cxv - 0.3f, hz.y - hgt - 0.35f, 0.6f, 0.4f, 0xFFFF5A4C);
+            }
         }
     }
     // ---------- v0.5 power-up art (original pixel glyphs) ----------
