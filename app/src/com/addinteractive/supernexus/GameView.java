@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
@@ -18,6 +19,7 @@ import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.os.BatteryManager;
+import android.os.Build;
 import android.util.Log;
 import android.view.MotionEvent;
 import android.view.View;
@@ -40,7 +42,18 @@ import java.util.Random;
 import java.util.Set;
 
 /**
- * Super Nexus Brothers v0.5 — one Canvas view, four screens (LOAD / MAP / LEVEL / EDIT).
+ * Super Nexus Brothers v0.6 — one Canvas view, four screens (LOAD / MAP / LEVEL / EDIT).
+ * v0.6: GAME START SCREEN (the old auto-advancing load screen now waits for a
+ * START tap; 10s idle on it fades in an in-engine INTRO CINEMATIC behind the
+ * start UI — the v0.5 AI auto-playing seeded Level 1, no persistence — and a
+ * prominent APPS button sits next to START). ALL APPS is now an in-game
+ * SELECT MENU: the live scene renders dimmed behind a translucent pixel
+ * panel, apps are grouped into type sections (GAMES / SOCIAL / MUSIC & VIDEO
+ * / PHOTOS / SHOPPING / TOOLS / OTHER, from ApplicationInfo.category with a
+ * package-name heuristic fallback) in big spacious cells; opening it from a
+ * level PAUSES the level. Plus graphics polish pass 2 (mid-ground parallax
+ * silhouettes, lava embers, two-tone platform faces, pulsing icon glow,
+ * animated start title, framed HUD with a Pax-head progress marker).
  * v0.5: BUILDER UI OVERHAUL (top menu inside the viewport safe area with big targets,
  * deck-based contextual buttons, a + LIBRARY button that can never be stranded, hint
  * bar, taller tabs) + WIDE BUILDER (the builder now edits the full 270-cell side-scroll
@@ -66,8 +79,7 @@ public class GameView extends View {
     // ---------- screens ----------
     static final int S_LOAD = 0, S_MAP = 1, S_LEVEL = 2, S_EDIT = 3;
     int screen = S_LOAD;
-    float loadT = 0f;
-    static final float LOAD_LEN = 2.2f;
+    float loadT = 0f;   // v0.6: start-screen clock (was the load timer; the start screen no longer auto-advances)
     static final String[] TIPS = {
         "TIP: USE THE PAD - HOLD A DIRECTION TO RUN!",
         "TIP: HOLD JUMP FOR A HIGHER JUMP.",
@@ -214,8 +226,14 @@ public class GameView extends View {
     String toast = null; float toastT = 0f;
 
     // ---------- apps ----------
-    static class AppEntry { String pkg, cls, label; Bitmap icon; }
+    static class AppEntry { String pkg, cls, label; Bitmap icon; int cat = 6; }   // cat = APP_SECTIONS index
     final List<AppEntry> apps = new ArrayList<>();
+    // v0.6: All Apps is organized by type into these sections (fixed order,
+    // empty sections omitted). Primary signal: ApplicationInfo.category
+    // (API 26+); fallback: the package-name heuristic in appCategoryFor().
+    static final String[] APP_SECTIONS = {"GAMES", "SOCIAL", "MUSIC & VIDEO", "PHOTOS", "SHOPPING", "TOOLS", "OTHER"};
+    static class AppSection { String name; final List<AppEntry> items = new ArrayList<>(); }
+    final List<AppSection> appSections = new ArrayList<>();
     boolean appsLoaded = false;
     AppEntry appByPkg(String pkg) {
         for (AppEntry a : apps) if (a.pkg.equals(pkg)) return a;
@@ -226,7 +244,8 @@ public class GameView extends View {
     final RectF btnHome = new RectF(), btnAppsMap = new RectF(), btnBuild = new RectF(), btnDemo = new RectF();
 
     // ---------- v0.5 AUTO-PLAY (AI driver over the same pad inputs) ----------
-    int aiMode = 0;                // 0 off, 1 builder WATCH, 2 map DEMO, 3 ATTRACT
+    int aiMode = 0;                // 0 off, 1 builder WATCH, 2 map DEMO, 3 ATTRACT, 4 START-SCREEN INTRO
+    static final int AI_INTRO = 4;
     boolean demoMode = false;      // demo/attract: no unlocks, coins restored on exit
     int aiFails = 0;               // failed attempts this level (pit falls + wipeouts)
     int aiCoinsSave = 0;           // coin snapshot taken when a demo session starts
@@ -235,6 +254,19 @@ public class GameView extends View {
     final List<Float> aiDeathPits = new ArrayList<>();   // pit-start x where the AI fell in
     final List<Float> aiHurtSpots = new ArrayList<>();   // x where the AI took a hit
     long lastTouchMs = System.currentTimeMillis();       // attract idle timer
+
+    // ---------- v0.6 START SCREEN + INTRO CINEMATIC ----------
+    // S_LOAD is now a game start screen: it never auto-advances. loadT is the
+    // start-screen clock (drives the brief LOADING shimmer, tip rotation and
+    // the 10-second idle rule). After 10s without a START tap the INTRO
+    // cinematic (aiMode = AI_INTRO: the v0.5 AI running seeded Level 1 under
+    // demo rules — no unlocks, coins snapshotted/restored) fades in BEHIND
+    // the start UI and loops until START is tapped.
+    float startIdleT = 0f;         // seconds on the start screen (not counting apps-menu time)
+    boolean startReady = false;
+    boolean introActive = false;   // cinematic built + running behind the start UI
+    float introFade = 0f;          // 0..1 cinematic fade-in behind the start panel
+    final RectF btnStart = new RectF(), btnStartApps = new RectF(), btnIntro = new RectF();
     final float[] nodeX = new float[20], nodeY = new float[20];
     final Set<Integer> customSet = new HashSet<>();   // levels with a saved custom layout
 
@@ -421,6 +453,12 @@ public class GameView extends View {
     // ---------- apps overlay ----------
     boolean appsOpen = false;
     float appScroll = 0f, appScrollVel = 0f;
+    // v0.6 SELECT-menu geometry (px), computed by layoutAppsMenu() on every
+    // draw/tap so the hit cells can never drift from the drawn cells.
+    float apX, apY, apW, apH, apInnerTop, apInnerBot, apContentH;
+    final RectF btnAppsClose = new RectF();
+    final List<RectF> appCellRects = new ArrayList<>();     // content-space hit cells
+    final List<AppEntry> appCellApps = new ArrayList<>();   // app per hit cell
 
     // ---------- touch (legacy single-pointer bookkeeping for taps) ----------
     float downX, downY; long downT; boolean dragged;
@@ -516,6 +554,12 @@ public class GameView extends View {
                 e.pkg = ri.activityInfo.packageName;
                 e.cls = ri.activityInfo.name;
                 e.label = String.valueOf(ri.loadLabel(pm));
+                int apiCat = ApplicationInfo.CATEGORY_UNDEFINED;
+                try {
+                    if (Build.VERSION.SDK_INT >= 26)
+                        apiCat = pm.getApplicationInfo(e.pkg, 0).category;
+                } catch (Exception ignored) {}
+                e.cat = appCategoryFor(e.pkg, apiCat);
                 try {
                     Drawable d = ri.loadIcon(pm);
                     Bitmap b = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888);
@@ -527,7 +571,53 @@ public class GameView extends View {
                 apps.add(e);
             }
         } catch (Exception ignored) {}
+        buildAppSections();
         appsLoaded = true;
+    }
+
+    /** v0.6 app typing: ApplicationInfo.category first (API 26+), then a
+     *  package-substring heuristic for the apps everyone actually has, then
+     *  OTHER. Returns an APP_SECTIONS index. */
+    int appCategoryFor(String pkg, int apiCat) {
+        if (apiCat != ApplicationInfo.CATEGORY_UNDEFINED) {
+            switch (apiCat) {
+                case ApplicationInfo.CATEGORY_GAME: return 0;                    // GAMES
+                case ApplicationInfo.CATEGORY_SOCIAL: return 1;                  // SOCIAL
+                case ApplicationInfo.CATEGORY_AUDIO:
+                case ApplicationInfo.CATEGORY_VIDEO: return 2;                   // MUSIC & VIDEO
+                case ApplicationInfo.CATEGORY_IMAGE: return 3;                   // PHOTOS
+                case ApplicationInfo.CATEGORY_MAPS:
+                case ApplicationInfo.CATEGORY_PRODUCTIVITY: return 5;            // TOOLS
+                default: return 6;                                               // NEWS / ACCESSIBILITY / undefined-ish -> OTHER
+            }
+        }
+        String s = pkg.toLowerCase(Locale.US);
+        if (containsAny(s, "whatsapp", "facebook", "instagram", "messenger", "telegram", "signal.",
+                "discord", "snapchat", "twitter", "threads", "tiktok", "reddit", "pinterest", "linkedin", "mastodon", "orca")) return 1;
+        if (containsAny(s, "youtube", "spotify", "netflix", "hulu", "disneyplus", "hbomax", "hbo.max", "primevideo",
+                "twitch", "pandora", "tidal", "deezer", "soundcloud", "applemusic", "music", "vlc", "mxplayer",
+                "plex", "tubi", "peacock", "paramount", "video")) return 2;
+        if (containsAny(s, "photos", "gallery", "camera", "picsart", "lightroom", "snapseed", "vsco", "photo")) return 3;
+        if (containsAny(s, "amazon", "ebay", "walmart", "target", "etsy", "shop", "aliexpress", "temu",
+                "shein", "bestbuy", "offerup", "mercari", "poshmark", "store")) return 4;
+        if (containsAny(s, "game", "clash", "candy", "puzzle", "quest", "craft")) return 0;
+        if (containsAny(s, "chrome", "firefox", "browser", "gmail", "outlook", "mail", "maps", "weather",
+                "calculator", "clock", "calendar", "notes", "drive", "docs", "files", "filemanager", "settings")) return 5;
+        return 6;
+    }
+    boolean containsAny(String s, String... needles) {
+        for (String n : needles) if (s.contains(n)) return true;
+        return false;
+    }
+    /** Group the (already alphabetical) app list into APP_SECTIONS order. */
+    void buildAppSections() {
+        appSections.clear();
+        for (int c = 0; c < APP_SECTIONS.length; c++) {
+            AppSection sec = new AppSection();
+            sec.name = APP_SECTIONS[c];
+            for (AppEntry a : apps) if (a.cat == c) sec.items.add(a);
+            if (!sec.items.isEmpty()) appSections.add(sec);
+        }
     }
 
     @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
@@ -1259,9 +1349,8 @@ public class GameView extends View {
         if (toastT > 0) toastT -= dt;
 
         if (screen == S_LOAD) {
-            loadT += dt;
-            drawLoad(cv);
-            if (loadT >= LOAD_LEN) screen = S_MAP;
+            updateStart(dt);
+            drawStart(cv);
         } else if (screen == S_MAP) {
             drawMap(cv);
             // v0.5 ATTRACT: ~25s idle on the map and the game starts playing
@@ -1270,14 +1359,23 @@ public class GameView extends View {
                 startDemo(Math.min(Math.max(unlocked - 1, 0), 19), 3);
             }
         } else if (screen == S_LEVEL) {
-            updateLevel(dt);
+            // v0.6: opening All Apps from a level PAUSES the level behind the
+            // menu (it still renders, dimmed under the SELECT panel).
+            if (!appsOpen) updateLevel(dt);
             drawLevel(cv);
         } else if (screen == S_EDIT) {
             updateAmbient(dt, startX, startY);
             drawEditor(cv);
         }
-        if (appsOpen) drawApps(cv);
-        if (toast != null && toastT > 0) drawToast(cv);
+        if (appsOpen) {
+            // menu scroll momentum lives here now (updateLevel no longer runs
+            // it while the menu is up); drawApps clamps to the real max.
+            appScroll += appScrollVel;
+            appScrollVel *= 0.90f;
+            if (appScroll < 0) appScroll = 0;
+            drawApps(cv);
+        }
+        if (toast != null && toastT > 0 && screen != S_LOAD) drawToast(cv);   // v0.6: no toasts over the start screen / intro
         invalidate();
     }
 
@@ -1579,7 +1677,9 @@ public class GameView extends View {
         // ----- v0.5 power-up timers -----
         if (starT > 0) {
             starT -= dt;
-            if ((int) (time * 9) % 3 == 0) spawnSpark(hx + (float) (Math.random() - 0.5) * 3f, hy - (float) Math.random() * 4.5f, 0xFFFFD23F);
+            // v0.6 polish: the spark trail cycles a rainbow instead of plain gold
+            final int[] rainbow = {0xFFFF5252, 0xFFFF9F1C, 0xFFFFD23F, 0xFF46C93C, 0xFF2EC4B6, 0xFF7A5AE0};
+            if ((int) (time * 9) % 3 == 0) spawnSpark(hx + (float) (Math.random() - 0.5) * 3f, hy - (float) Math.random() * 4.5f, rainbow[(int) (time * 9) % rainbow.length]);
             if (starT <= 0 && carrying == null) showToast("STAR SPARK GONE");
         }
         if (bigT > 0) bigT -= dt;
@@ -1724,13 +1824,15 @@ public class GameView extends View {
             doneT += dt;
             if (doneT > 1.8f) {
                 levelDone = false;
-                if (aiMode >= 2) advanceDemo();                          // demo/attract: rotate on
+                if (aiMode == AI_INTRO) buildIntroRun();                 // v0.6 intro: loop the run
+                else if (aiMode == 2 || aiMode == 3) advanceDemo();      // demo/attract: rotate on
                 else if (aiMode == 1) { aiMode = 0; testMode = false; enterEditor(editLevel); }  // watch: back to builder
                 else if (testMode) { testMode = false; enterEditor(editLevel); }
                 else screen = S_MAP;
             }
         }
-        if (appsOpen) { appScroll += appScrollVel; appScrollVel *= 0.90f; if (appScroll < 0) appScroll = 0; }
+        // (v0.6: apps-menu scroll momentum moved to onDraw — it is the single
+        // owner now that opening the menu pauses the level.)
     }
 
     float hLegPh = 0f;
@@ -1763,7 +1865,8 @@ public class GameView extends View {
         if (hearts <= 0) {
             showToast("DOWN THE PIT! TRY AGAIN");
             hearts = 3;
-            if (testMode && aiMode < 2) buildCustomRuntime(edObjs, curLevel, edWorldW);   // editor TEST/WATCH
+            if (aiMode == AI_INTRO) buildIntroRun();                                     // v0.6 intro stays on seeded L1
+            else if (testMode && aiMode < 2) buildCustomRuntime(edObjs, curLevel, edWorldW);   // editor TEST/WATCH
             else buildForPlay(curLevel);
             return;
         }
@@ -1798,7 +1901,8 @@ public class GameView extends View {
             if (aiMode != 0) aiFails++;
             showToast("OUCH! TRY AGAIN");
             hearts = 3;
-            if (testMode && aiMode < 2) buildCustomRuntime(edObjs, curLevel, edWorldW);
+            if (aiMode == AI_INTRO) buildIntroRun();
+            else if (testMode && aiMode < 2) buildCustomRuntime(edObjs, curLevel, edWorldW);
             else buildForPlay(curLevel);
         } else {
             showToast("OUCH! " + hearts + (hearts == 1 ? " HEART" : " HEARTS") + " LEFT");
@@ -1822,6 +1926,8 @@ public class GameView extends View {
                 aiMode = 0; testMode = false;
                 showToast("AUTO STUCK - WATCH ENDED");
                 enterEditor(editLevel);
+            } else if (aiMode == AI_INTRO) {
+                buildIntroRun();          // v0.6: the intro loop just restarts its run
             } else {
                 showToast("DEMO - MOVING ON");
                 advanceDemo();
@@ -2007,6 +2113,7 @@ public class GameView extends View {
 
     /** Any touch (or Back) ends an auto-play session immediately. */
     void exitAi() {
+        if (aiMode == AI_INTRO) return;   // v0.6: the start-screen intro ends via stopIntro() (START tap)
         if (aiMode == 1) {
             aiMode = 0; testMode = false;
             enterEditor(editLevel);
@@ -2225,7 +2332,7 @@ public class GameView extends View {
                 return true;
             case MotionEvent.ACTION_MOVE:
                 if (Math.abs(x - downX) > C * 0.8f || Math.abs(y - downY) > C * 0.8f) dragged = true;
-                if (appsOpen) { appScroll += (downY - y); downY = y; }
+                if (appsOpen) { float dy = downY - y; appScroll += dy; appScrollVel = Math.max(-C * 2.2f, Math.min(C * 2.2f, dy)); downY = y; }
                 return true;
             case MotionEvent.ACTION_UP:
                 handleUpSimple(x, y);
@@ -2235,8 +2342,8 @@ public class GameView extends View {
     }
 
     void handleUpSimple(float x, float y) {
-        if (screen == S_LOAD) { screen = S_MAP; return; }
         if (appsOpen) { if (!dragged) tapAppsOverlay(x, y); return; }
+        if (screen == S_LOAD) { tapStart(x, y); return; }   // v0.6: START gates entry — no more tap-anywhere skip
         if (screen == S_MAP) tapMap(x, y);
     }
 
@@ -2381,14 +2488,42 @@ public class GameView extends View {
         }
     }
 
+    /** v0.6 SELECT-menu layout: panel geometry + content-space hit cells.
+     *  Called by BOTH drawApps and tapAppsOverlay so taps always match art.
+     *  Content space: y=0 at the first section header; screen y of a content
+     *  point is apInnerTop + contentY - appScroll. 3 spacious columns. */
+    void layoutAppsMenu() {
+        apW = W * 0.92f; apX = (W - apW) / 2f;
+        apY = C * 1.1f; apH = H - C * 2.2f;
+        apInnerTop = apY + C * 5.6f;                 // below the SELECT APP banner
+        apInnerBot = apY + apH - C * 0.7f;
+        btnAppsClose.set(apX + apW - C * 4.3f, apY + C * 0.75f, apX + apW - C * 0.9f, apY + C * 4.15f);
+        appCellRects.clear(); appCellApps.clear();
+        float colW = apW / 3f, cellH = C * 7.6f, headH = C * 2.7f;
+        float cy = 0f;
+        for (AppSection sec : appSections) {
+            cy += headH;
+            for (int i = 0; i < sec.items.size(); i++) {
+                float cx = apX + (i % 3) * colW, cyy = cy + (i / 3) * cellH;
+                appCellRects.add(new RectF(cx, cyy, cx + colW, cyy + cellH));
+                appCellApps.add(sec.items.get(i));
+            }
+            cy += ((sec.items.size() + 2) / 3) * cellH + C * 0.8f;
+        }
+        apContentH = cy;
+        float maxScroll = Math.max(0, apContentH - (apInnerBot - apInnerTop));
+        if (appScroll > maxScroll) appScroll = maxScroll;
+        if (appScroll < 0) appScroll = 0;
+    }
+
     void tapAppsOverlay(float x, float y) {
-        if (x > W - C * 5 && y < C * 5) { appsOpen = false; return; }
-        float cellW = W / 4f, cellH = C * 6.6f;
-        float gy = C * 7f - appScroll;
-        for (int i = 0; i < apps.size(); i++) {
-            float ax = (i % 4) * cellW, ay = gy + (i / 4) * cellH;
-            if (x >= ax && x < ax + cellW && y >= ay && y < ay + cellH) {
-                AppEntry a = apps.get(i);
+        layoutAppsMenu();
+        if (btnAppsClose.contains(x, y)) { appsOpen = false; return; }
+        if (x < apX || x > apX + apW || y < apInnerTop || y > apInnerBot) return;
+        float contentY = y - apInnerTop + appScroll;
+        for (int i = 0; i < appCellRects.size(); i++) {
+            if (appCellRects.get(i).contains(x, contentY)) {
+                AppEntry a = appCellApps.get(i);
                 appsOpen = false;
                 host.launchApp(a.pkg, a.cls);
                 return;
@@ -2896,46 +3031,161 @@ public class GameView extends View {
         textPx(cv, toast, W / 2f, y + h * 0.62f, C * 1.25f, 0xFFFFFFFF, Paint.Align.CENTER);
     }
 
-    // ================= LOAD SCREEN =================
-    void drawLoad(Canvas cv) {
-        int rows = rowsFull;   // load screen stays full-screen (v0.4)
-        rect(cv, 0, 0, COLS, rows, 0xFF0B1030);
-        Random r = new Random(42);
-        for (int i = 0; i < 70; i++) {
-            float sx = r.nextFloat() * COLS, sy = r.nextFloat() * rows * 0.7f;
-            rect(cv, sx, sy, 0.5f, 0.5f, (i % 3 == 0) ? 0xFFFFD23F : 0xFFBFD8FF);
+    // ================= START SCREEN + INTRO (v0.6) =================
+    /** Start-screen update: shimmer timing, the 10-second idle rule, and the
+     *  cinematic itself (a real level instance under demo rules, updated with
+     *  the normal level update — AI, physics, camera and all). The cinematic
+     *  keeps playing behind the All Apps menu if it is opened from here. */
+    void updateStart(float dt) {
+        loadT += dt;
+        if (!startReady && loadT >= 0.9f) startReady = true;
+        if (!appsOpen) {
+            startIdleT += dt;
+            if (!introActive && startIdleT >= 10f) startIntro();
         }
-        rect(cv, 0, rows - 6, COLS, 6, 0xFF7E4F30);
-        rect(cv, 0, rows - 6, COLS, 1, 0xFF46C93C);
-        bigTitle(cv, "SUPER", COLS / 2f, rows * 0.20f, 4.6f, 0xFFFFD23F, 0xFF8A4B00);
-        bigTitle(cv, "NEXUS", COLS / 2f, rows * 0.20f + 5.4f, 4.6f, 0xFF2EC4B6, 0xFF0B4F47);
-        bigTitle(cv, "BROTHERS", COLS / 2f, rows * 0.20f + 10.8f, 4.6f, 0xFFFF9F1C, 0xFF7A3400);
-        text(cv, "A PIXEL WORLD THAT IS YOUR PHONE", COLS / 2f, rows * 0.20f + 15.6f, 1.35f, 0xFFDFF3FF, Paint.Align.CENTER);
-        if (heroIdle != null && castBolt != null && castNova != null && castGearbeard != null && castVex != null) {
-            float gy = rows - 6;
-            float[] castX = {COLS * 0.13f, COLS * 0.315f, COLS * 0.50f, COLS * 0.685f, COLS * 0.87f};
-            Bitmap[] castB = {heroIdle, castBolt, castNova, castGearbeard, castVex};
-            float[] castH = {10.5f, 8.5f, 10f, 8.2f, 10.5f};
-            for (int i = 0; i < 5; i++) {
-                float bob = (float) Math.sin(time * 2 + i * 1.3f) * 0.15f;
-                drawBmp(cv, castB[i], castX[i], gy - bob, castH[i], false);
-                text(cv, CAST_NAMES[i], castX[i], gy + 2.3f, 1.0f, 0xFFFFD23F, Paint.Align.CENTER);
-            }
+        if (introActive) {
+            introFade = Math.min(1f, introFade + dt * 0.45f);   // ~2.2s fade-in behind the UI
+            updateLevel(dt);
+        }
+    }
+
+    /** Build (or rebuild) the intro run: seeded Level 1's wide layout, built
+     *  directly from genWide so a saved custom Level 1 never leaks into the
+     *  showcase. Learning lists survive a rebuild (the AI keeps its notes). */
+    void buildIntroRun() {
+        List<LObj> wide = genWide(0);
+        verifyRoute(wideSegs, wide);
+        buildRuntime(wide, 0, wideSegs, COLS * 5f, wideLava);
+        hearts = 3;
+        aiLastX = hx;
+    }
+
+    /** Start the intro cinematic under demo rules: no unlocks (testMode),
+     *  coins snapshotted and restored by stopIntro(). */
+    void startIntro() {
+        aiCoinsSave = coins;
+        aiMode = AI_INTRO; demoMode = true; testMode = true;
+        aiFails = 0; aiStuckT = 0f;
+        aiDeathPits.clear(); aiHurtSpots.clear();
+        buildIntroRun();
+        introActive = true;
+    }
+
+    /** End the intro (START tapped): restore the coin snapshot, AI off. */
+    void stopIntro() {
+        aiMode = 0; demoMode = false; testMode = false;
+        introActive = false; introFade = 0f;
+        coins = aiCoinsSave;
+        prefs.edit().putInt("coins", coins).apply();
+        clearPad();
+    }
+
+    void tapStart(float x, float y) {
+        if (!startReady) return;   // still in the brief LOADING shimmer
+        if (btnStart.contains(x, y)) {
+            if (introActive) stopIntro();
+            lastTouchMs = System.currentTimeMillis();   // map attract timer starts fresh
+            screen = S_MAP;
+            return;
+        }
+        if (btnStartApps.contains(x, y)) { appsOpen = true; appScroll = 0; appScrollVel = 0; return; }
+        if (btnIntro.contains(x, y)) { if (!introActive) startIntro(); }
+    }
+
+    void drawStart(Canvas cv) {
+        int rows = rowsFull;   // start screen stays full-screen (v0.4)
+        if (introActive) {
+            // ---- the intro cinematic, rendered by the normal level renderer
+            // into the game viewport; a dark stage strip fills the deck area.
+            cv.save();
+            cv.clipRect(0, 0, W, viewH);
+            drawScene(cv, false);
+            drawPlayHero(cv);
+            cv.restore();
+            rectPx(cv, 0, viewH, W, H - viewH, 0xFF14141A);
+            rectPx(cv, 0, viewH, W, 4, 0xFFFFD23F);
+            // veil: heavy at first frame, thinning as the fade completes, so
+            // the movie "comes up" behind the start UI instead of popping in.
+            int veil = (int) (0x9E - 0x62 * introFade);
+            rectPx(cv, 0, 0, W, H, Color.argb(veil, 4, 6, 16));
         } else {
-            drawHero(cv, COLS * 0.30f, rows - 6, true, 0);
-            drawTurtle(cv, COLS * 0.62f, rows - 6, -1, 0, time);
+            rect(cv, 0, 0, COLS, rows, 0xFF0B1030);
+            // v0.6 polish: twinkling stars (deterministic spots, breathing size)
+            Random r = new Random(42);
+            for (int i = 0; i < 70; i++) {
+                float sx = r.nextFloat() * COLS, sy = r.nextFloat() * rows * 0.7f;
+                float tw = 0.32f + 0.30f * (0.5f + 0.5f * (float) Math.sin(time * 2.6f + i * 1.7f));
+                rect(cv, sx, sy, tw, tw, (i % 3 == 0) ? 0xFFFFD23F : 0xFFBFD8FF);
+            }
+            // v0.6 polish: slow drifting cloud puffs behind the title
+            for (int i = 0; i < 4; i++) {
+                float cxp = ((i * 17.3f + time * 0.55f) % (COLS + 16f)) - 8f, cyp = 2.2f + (i % 3) * 2.4f;
+                rect(cv, cxp, cyp, 8, 1.5f, 0x1FFFFFFF);
+                rect(cv, cxp + 2f, cyp - 0.9f, 4.5f, 0.9f, 0x1FFFFFFF);
+            }
+            rect(cv, 0, rows - 6, COLS, 6, 0xFF7E4F30);
+            rect(cv, 0, rows - 6, COLS, 1, 0xFF46C93C);
         }
-        float bw = COLS * 0.72f, bx = (COLS - bw) / 2f, by = rows * 0.66f;
-        rect(cv, bx - 0.5f, by - 0.5f, bw + 1, 3.4f, 0xFFFFFFFF);
-        rect(cv, bx, by, bw, 2.4f, 0xFF101018);
-        float prog = Math.min(1f, loadT / LOAD_LEN);
-        rect(cv, bx, by, bw * prog, 2.4f, 0xFF46C93C);
-        text(cv, "LOADING WORLD...", COLS / 2f, by + 6.4f, 1.5f, 0xFFFFFFFF, Paint.Align.CENTER);
-        String tip = TIPS[(int) (loadT / 0.75f) % TIPS.length];
-        text(cv, tip, COLS / 2f, by + 9.6f, 1.05f, 0xFFFFD23F, Paint.Align.CENTER);
-        String castLine = CAST_LINES[(int) (loadT / 0.75f) % CAST_LINES.length];
-        text(cv, castLine, COLS / 2f, by + 12.6f, 0.92f, 0xFF9FD8FF, Paint.Align.CENTER);
-        if ((time * 2) % 2 < 1) text(cv, "TAP TO SKIP", COLS / 2f, rows - 1.2f, 1.1f, 0xFF9FB6D8, Paint.Align.CENTER);
+        // ---- title: gentle bob + a shine sweep across the lettering ----
+        float bobT = (float) Math.sin(time * 1.7f) * 0.28f;
+        float ty = rows * 0.20f + bobT;
+        bigTitle(cv, "SUPER", COLS / 2f, ty, 4.6f, 0xFFFFD23F, 0xFF8A4B00);
+        bigTitle(cv, "NEXUS", COLS / 2f, ty + 5.4f, 4.6f, 0xFF2EC4B6, 0xFF0B4F47);
+        bigTitle(cv, "BROTHERS", COLS / 2f, ty + 10.8f, 4.6f, 0xFFFF9F1C, 0xFF7A3400);
+        float sweep = ((time * 15f) % (COLS + 40f)) - 20f;
+        if (sweep > -8f && sweep < COLS + 8f) {
+            cv.save();
+            cv.clipRect(0, (rows * 0.20f - 2f) * C, W, (rows * 0.20f + 16.8f) * C);
+            rect(cv, sweep - 1.6f, rows * 0.20f - 2f, 1.2f, 19f, 0x14FFFFFF);
+            rect(cv, sweep - 0.4f, rows * 0.20f - 2f, 1.6f, 19f, 0x2EFFFFFF);
+            rect(cv, sweep + 1.2f, rows * 0.20f - 2f, 1.2f, 19f, 0x14FFFFFF);
+            cv.restore();
+        }
+        text(cv, "A PIXEL WORLD THAT IS YOUR PHONE", COLS / 2f, rows * 0.20f + 15.6f + bobT, 1.35f, 0xFFDFF3FF, Paint.Align.CENTER);
+        // ---- cast row (static art mode only; the cinematic owns the stage otherwise) ----
+        if (!introActive) {
+            if (heroIdle != null && castBolt != null && castNova != null && castGearbeard != null && castVex != null) {
+                float gy = rows - 6;
+                float[] castX = {COLS * 0.13f, COLS * 0.315f, COLS * 0.50f, COLS * 0.685f, COLS * 0.87f};
+                Bitmap[] castB = {heroIdle, castBolt, castNova, castGearbeard, castVex};
+                float[] castH = {10.5f, 8.5f, 10f, 8.2f, 10.5f};
+                for (int i = 0; i < 5; i++) {
+                    float bob = (float) Math.sin(time * 2 + i * 1.3f) * 0.15f;
+                    drawBmp(cv, castB[i], castX[i], gy - bob, castH[i], false);
+                    text(cv, CAST_NAMES[i], castX[i], gy + 2.3f, 1.0f, 0xFFFFD23F, Paint.Align.CENTER);
+                }
+            } else {
+                drawHero(cv, COLS * 0.30f, rows - 6, true, 0);
+                drawTurtle(cv, COLS * 0.62f, rows - 6, -1, 0, time);
+            }
+        }
+        // ---- button stack: translucent panel (thinner over the cinematic) ----
+        float stackY = H * 0.575f, stackH = C * 11.6f;
+        int panelCol = introActive ? Color.argb((int) (0xD8 - 0x54 * introFade), 10, 12, 22) : 0xC2101420;
+        roundRectPx(cv, W * 0.10f, stackY - C * 0.9f, W * 0.80f, stackH, C * 1.1f, panelCol);
+        if (!startReady) {
+            // brief LOADING shimmer (assets/apps load synchronously at boot;
+            // this is a ~0.9s beat so the screen lands like a game boot)
+            float bw = COLS * 0.62f, bx = (COLS - bw) / 2f, by = (stackY + C * 1.2f) / C;
+            rect(cv, bx - 0.5f, by - 0.5f, bw + 1, 3.2f, 0xFFFFFFFF);
+            rect(cv, bx, by, bw, 2.2f, 0xFF101018);
+            rect(cv, bx, by, bw * Math.min(1f, loadT / 0.9f), 2.2f, 0xFF46C93C);
+            int shimmer = 200 + (int) (55 * Math.sin(time * 7f));
+            textPx(cv, "LOADING...", W / 2f, stackY + C * 6.4f, C * 1.5f,
+                    Color.argb(255, shimmer, shimmer, shimmer), Paint.Align.CENTER);
+            btnStart.set(0, 0, 0, 0); btnStartApps.set(0, 0, 0, 0); btnIntro.set(0, 0, 0, 0);
+        } else {
+            float pulse = 1f + 0.018f * (float) Math.sin(time * 3.2f);
+            float sw = W * 0.56f * pulse, sh = C * 4.4f;
+            pixelButton(cv, btnStart, (W - sw) / 2f, stackY, sw, sh, "START", 0xFFFFD23F, 0xFF5A3400);
+            float row2Y = stackY + C * 5.7f;
+            pixelButton(cv, btnStartApps, W * 0.21f, row2Y, W * 0.27f, C * 3.7f, "APPS", 0xFFFF9F1C, 0xFF331D00);
+            pixelButton(cv, btnIntro, W * 0.52f, row2Y, W * 0.27f, C * 3.7f, introActive ? "INTRO ON" : "INTRO", 0xFF7A5AE0, 0xFFFFFFFF);
+        }
+        String tip = TIPS[(int) (loadT / 2.2f) % TIPS.length];
+        textPx(cv, tip, W / 2f, stackY + stackH + C * 1.3f, C * 1.02f, 0xFFFFD23F, Paint.Align.CENTER);
+        if (introActive)
+            textPx(cv, "INTRO PLAYING - TAP START TO PLAY", W / 2f, H - C * 1.15f, C * 1.0f, 0xFF9FD8FF, Paint.Align.CENTER);
     }
 
     // ================= WORLD MAP =================
@@ -3111,13 +3361,19 @@ public class GameView extends View {
             float bounce = state == 2 ? Math.abs((float) Math.sin(time * 18)) * 0.2f : 0f;
             if (state == 2) {
                 float hPx = 3.1f * C, wPx = hPx * shellBmp.getWidth() / (float) shellBmp.getHeight();
+                float rot = (time * 320f * dir) % 360f;
                 cv.save();
                 cv.translate(cx * C, (surfY - 1.55f - bounce) * C);
-                cv.rotate((time * 320f * dir) % 360f);
+                cv.rotate(rot);
                 bmpSrc.set(0, 0, shellBmp.getWidth(), shellBmp.getHeight());
                 bmpDst.set(-wPx / 2f, -hPx / 2f, wPx / 2f, hPx / 2f);
                 cv.drawBitmap(shellBmp, bmpSrc, bmpDst, bmpPaint);
                 cv.restore();
+                // v0.6 polish: a glint rides the rim of the spinning shell
+                double ra = Math.toRadians(rot);
+                float gx = cx + (float) Math.cos(ra) * 1.35f, gy = surfY - 1.55f - bounce + (float) Math.sin(ra) * 1.35f;
+                rect(cv, gx - 0.09f, gy - 0.42f, 0.18f, 0.84f, 0xFFFFFFFF);
+                rect(cv, gx - 0.42f, gy - 0.09f, 0.84f, 0.18f, 0xFFFFFFFF);
             } else {
                 drawBmp(cv, shellBmp, cx, surfY, 3.1f, false);
             }
@@ -3129,7 +3385,9 @@ public class GameView extends View {
     void drawTurtleCode(Canvas cv, float xCells, float surfY, float dir, int state, float legPh) {
         float u = C * 0.37f;
         float hCells = 8 * u / C;
-        float xPx = xCells * C, yPx = (surfY - hCells) * C;
+        // v0.6 polish: walkers bob with their stride (bitmap path already does)
+        float bobPx = state == 0 ? (float) Math.sin(legPh * 2f) * 0.06f * C : 0f;
+        float xPx = xCells * C, yPx = (surfY - hCells) * C - bobPx;
         p.setColor(0x30000000); p.setStyle(Paint.Style.FILL);
         cv.drawOval(new RectF(xPx, (surfY - 0.3f) * C, xPx + 12 * u, (surfY + 0.25f) * C), p);
         boolean flip = dir < 0;
@@ -3176,6 +3434,7 @@ public class GameView extends View {
             bmpDst.set(-m - shift + bw, 0, -m - shift + 2 * bw, viewH);
             cv.drawBitmap(bg, bmpSrc, bmpDst, bmpPaint);
             rect(cv, 0, 0, COLS, rows, 0x14000000);
+            drawMidSilhouettes(cv, d, zone, cam);   // v0.6 polish: mid-ground layer at 0.55x
         } else {
             int bands = 14;
             for (int i = 0; i < bands; i++) {
@@ -3215,6 +3474,15 @@ public class GameView extends View {
             if (!onCam(cam, cl[0], cl[2])) continue;
             rect(cv, cl[0], cl[1], cl[2], 1.5f, 0x59FFFFFF);
             rect(cv, cl[0] + cl[2] * 0.25f, cl[1] - 0.9f, cl[2] * 0.5f, 0.9f, 0x59FFFFFF);
+            // v0.6 polish: PIXEL PLAINS sky sparkle — a glint rides some clouds
+            if (zone == 0) {
+                float tw = (time * 1.1f + cl[0] * 0.53f) % 3.1f;
+                if (tw < 0.5f) {
+                    float gx = cl[0] + cl[2] * 0.7f, gy = cl[1] - 1.6f;
+                    rect(cv, gx, gy, 0.2f, 0.8f, 0xFFFFFFFF);
+                    rect(cv, gx - 0.3f, gy + 0.3f, 0.8f, 0.2f, 0xFFFFFFFF);
+                }
+            }
         }
         // stairs / slopes (behind platforms)
         for (LObj s : structs) {
@@ -3299,6 +3567,54 @@ public class GameView extends View {
         cv.restore();
     }
 
+    /** v0.6 polish: mid-ground silhouette layer at 0.55x parallax, between
+     *  the background art and the world — per-zone shapes (plains hills,
+     *  cavern crystals, sky islands, gearworks towers, castle ramparts) in a
+     *  darkened zone colour. Seeded per level, culled like everything else. */
+    void drawMidSilhouettes(Canvas cv, LevelDef d, int zone, float cam) {
+        int sil = Color.rgb(Color.red(d.hill) / 3, Color.green(d.hill) / 3, Color.blue(d.hill) / 3 + 10);
+        cv.save();
+        cv.translate(-cam * 0.55f * C, 0);
+        Random sr = new Random(d.seed * 7 + 77);
+        for (int i = 0; i < 22; i++) {
+            float sx = sr.nextFloat() * (worldW + 30) - 15;
+            float sw = 7 + sr.nextFloat() * 9, sh = 4 + sr.nextFloat() * 6;
+            if (!onCam(cam * 0.55f, sx, sw)) continue;
+            float base = groundY;
+            switch (zone) {
+                case 1:   // CIRCUIT CAVERNS: crystal spikes
+                    rect(cv, sx, base - sh * 0.45f, sw, sh * 0.45f, sil);
+                    rect(cv, sx + sw * 0.18f, base - sh * 0.75f, sw * 0.64f, sh * 0.32f, sil);
+                    rect(cv, sx + sw * 0.36f, base - sh, sw * 0.28f, sh * 0.27f, sil);
+                    break;
+                case 2:   // SKY CIRCUIT: floating islands above the ground line
+                    float iy = base - sh - 6.5f;
+                    rect(cv, sx, iy, sw, 1.1f, sil);
+                    rect(cv, sx + sw * 0.14f, iy + 1.1f, sw * 0.72f, 0.9f, sil);
+                    rect(cv, sx + sw * 0.38f, iy + 2f, sw * 0.24f, 0.8f, sil);
+                    break;
+                case 3:   // GEARWORKS DEPTHS: factory towers + a slow gear
+                    rect(cv, sx, base - sh, sw * 0.55f, sh, sil);
+                    rect(cv, sx + sw * 0.6f, base - sh * 0.62f, sw * 0.4f, sh * 0.62f, sil);
+                    rect(cv, sx + sw * 0.1f, base - sh - 0.9f, sw * 0.35f, 0.9f, sil);
+                    p.setColor(sil); p.setStyle(Paint.Style.FILL);
+                    cv.drawCircle((sx + sw * 0.82f) * C, (base - sh * 0.8f) * C, C * 1.05f, p);
+                    break;
+                case 4:   // STAR NEXUS CASTLE: ramparts with battlements
+                    rect(cv, sx, base - sh, sw, sh, sil);
+                    for (float bx = sx + 0.4f; bx < sx + sw - 0.6f; bx += 1.9f)
+                        rect(cv, bx, base - sh - 0.8f, 1f, 0.8f, sil);
+                    break;
+                default:  // PIXEL PLAINS: rolling hill humps
+                    rect(cv, sx, base - sh * 0.4f, sw, sh * 0.4f, sil);
+                    rect(cv, sx + sw * 0.16f, base - sh * 0.66f, sw * 0.68f, sh * 0.28f, sil);
+                    rect(cv, sx + sw * 0.34f, base - sh * 0.86f, sw * 0.32f, sh * 0.22f, sil);
+                    break;
+            }
+        }
+        cv.restore();
+    }
+
     /** A pit: dark shaft from the ground line to below the viewport, rocky walls. */
     void drawPitShaft(Canvas cv, float x0, float x1, LevelDef d) {
         rect(cv, x0, groundY, x1 - x0, rows - groundY + 2, 0xFF04060B);
@@ -3317,18 +3633,24 @@ public class GameView extends View {
         float w1 = (float) Math.sin(time * 2.4f + x0) * 0.08f;
         rect(cv, x0, y, w, 0.6f + w1, 0xFFFF5A1C);
         rect(cv, x0, y, w, 0.26f, 0xFFFF9F1C);
+        // v0.6 polish: a bright shimmer band drifts across the surface
+        float shim = x0 + ((time * 2.2f + x0 * 0.7f) % Math.max(2.5f, w + 3f)) - 1.5f;
+        if (shim > x0 && shim < x1 - 0.5f) rect(cv, shim, y + 0.02f, 0.55f, 0.22f, 0xFFFFE97A);
         for (float bx = x0 + 0.6f; bx < x1 - 0.4f; bx += 1.9f) {
             float bub = (float) Math.abs(Math.sin(time * 1.8f + bx * 2.3f));
             rect(cv, bx, y - 0.3f * bub, 0.5f, 0.3f * bub + 0.1f, 0xFFFFD23F);
+            // v0.6 polish: embers rise out of the pool and fade (deterministic, no state)
+            float rise = (time * 1.5f + bx * 1.31f) % 3.4f;
+            float ea = 1f - rise / 3.4f;
+            int ec = Color.argb((int) (200 * ea), 255, (int) (120 + 100 * ea), 40);
+            rect(cv, bx + 0.55f, y - 0.4f - rise, 0.24f, 0.24f, ec);
         }
     }
 
-    void drawLevel(Canvas cv) {
-        // ---- game viewport (top ~76%): world rendering is clipped to this rect ----
-        cv.save();
-        cv.clipRect(0, 0, W, viewH);
-        drawScene(cv, false);
-        // HERO LAST — always on top of platforms, props and enemies (v0.3)
+    /** Hero in world space (camera applied): sprite + carried shell + star
+     *  aura. Shared by drawLevel and the v0.6 start-screen intro cinematic.
+     *  HERO LAST — always on top of platforms, props and enemies (v0.3). */
+    void drawPlayHero(Canvas cv) {
         int frame = !hOnGround ? 2 : (Math.abs(hvx) > 0.6f ? ((int) hLegPh % 2 == 0 ? 1 : 3) : 0);
         cv.save();
         cv.translate(-camX * C, 0);
@@ -3348,6 +3670,14 @@ public class GameView extends View {
             p.setStyle(Paint.Style.FILL);
         }
         cv.restore();
+    }
+
+    void drawLevel(Canvas cv) {
+        // ---- game viewport (top ~76%): world rendering is clipped to this rect ----
+        cv.save();
+        cv.clipRect(0, 0, W, viewH);
+        drawScene(cv, false);
+        drawPlayHero(cv);
         drawEdgeArrow(cv);
         cv.restore();
         // ---- screen space: HUD + the dedicated controller deck below ----
@@ -3529,6 +3859,9 @@ public class GameView extends View {
         // corner rivets. Rects only, drawn inside the culled platform pass. ----
         if (pl.style != 3) {   // clouds stay soft
             rect(cv, x, y, w, 0.16f, 0x3DFFFFFF);
+            // v0.6 polish: two-tone front face — a lit band over a shaded band
+            rect(cv, x, y + 1.45f, w, 0.5f, 0x14FFFFFF);
+            rect(cv, x, y + 2.55f, w, 0.45f, 0x18000000);
             rect(cv, x, y + 3.05f, w, 0.3f, 0x2A000000);
             int riv = pl.style == 2 || pl.style == 5 ? 0xFF2E3644 : 0x66000000;
             rect(cv, x + 0.28f, y + 0.32f, 0.3f, 0.3f, riv);
@@ -3724,6 +4057,12 @@ public class GameView extends View {
     void drawFlagAt(Canvas cv, float fx, float fy) {
         rect(cv, fx, fy - 11, 0.45f, 11, 0xFFD8DEE8);
         rect(cv, fx - 0.8f, fy - 11.6f, 2f, 1.2f, 0xFFFFD23F);
+        // v0.6 polish: the finial cap throws a little sparkle in turn
+        float ftw = (time * 1.2f + fx * 0.41f) % 2.9f;
+        if (ftw < 0.5f) {
+            rect(cv, fx + 0.12f, fy - 12.6f, 0.2f, 0.85f, 0xFFFFFFFF);
+            rect(cv, fx - 0.2f, fy - 12.32f, 0.85f, 0.2f, 0xFFFFFFFF);
+        }
         // v0.5 detail: the banner waves in three segments and carries a star emblem
         float wv = (float) Math.sin(time * 5) * 0.3f;
         float wv2 = (float) Math.sin(time * 5 + 1.1f) * 0.3f;
@@ -3767,6 +4106,14 @@ public class GameView extends View {
         float ix = s.x - size / 2f, iy = s.y + bob - size - 0.55f;
         p.setColor(0x55FFD23F); p.setStyle(Paint.Style.FILL);
         cv.drawOval(new RectF((s.x - 2.5f) * C, (s.y - 0.5f) * C, (s.x + 2.5f) * C, (s.y + 0.3f) * C), p);
+        // v0.6 polish: a soft pulsing glow ring around the pedestal, so the
+        // app icons read as collectibles waiting to be picked up
+        float pr = 2.85f + (float) Math.sin(time * 3f + s.x * 1.3f) * 0.22f;
+        int pa = 90 + (int) (60 * (0.5f + 0.5f * (float) Math.sin(time * 3f + s.x * 1.3f)));
+        p.setColor(Color.argb(pa, 255, 210, 63)); p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(Math.max(1.5f, C * 0.09f));
+        cv.drawOval(new RectF((s.x - pr) * C, (s.y - 0.62f) * C, (s.x + pr) * C, (s.y + 0.42f) * C), p);
+        p.setStyle(Paint.Style.FILL);
         if (s.app.icon != null) {
             cv.drawBitmap(s.app.icon, null, new RectF(ix * C, iy * C, (ix + size) * C, (iy + size) * C), null);
         } else {
@@ -3934,7 +4281,8 @@ public class GameView extends View {
     /** Gear-Bot: code-drawn in the house pixel style. Walks, pauses with spikes out,
      *  powers down when stomped while moving. */
     void drawBot(Canvas cv, Enemy e, float feet) {
-        float x = e.x, top = feet - 3.6f;
+        // v0.6 polish: a subtle walk bob (matches the turtle family's leg bob)
+        float x = e.x, top = feet - 3.6f + (e.state == 0 ? (float) Math.sin(e.legPh * 2f) * 0.05f : 0f);
         boolean down = e.state == 4, spikes = e.state == 3;
         p.setColor(0x30000000); p.setStyle(Paint.Style.FILL);
         cv.drawOval(new RectF(x * C, (feet - 0.3f) * C, (x + 4.4f) * C, (feet + 0.25f) * C), p);
@@ -3974,6 +4322,14 @@ public class GameView extends View {
     void drawHUD(Canvas cv) {
         rect(cv, 0, 0, COLS, 4.7f, 0xD9101018);
         rect(cv, 0, 4.7f, COLS, 0.3f, 0xFFFFD23F);
+        // v0.6 polish: thin pixel frame around the HUD bar — teal top line,
+        // stepped gold corners, a hairline inner shadow under the gold seam
+        rectPx(cv, 0, 0, W, 3, 0xFF2EC4B6);
+        rectPx(cv, 0, 0, C * 1.1f, C * 0.42f, 0xFFFFD23F);
+        rectPx(cv, 0, 0, C * 0.42f, C * 1.1f, 0xFFFFD23F);
+        rectPx(cv, W - C * 1.1f, 0, C * 1.1f, C * 0.42f, 0xFFFFD23F);
+        rectPx(cv, W - C * 0.42f, 0, C * 0.42f, C * 1.1f, 0xFFFFD23F);
+        rectPx(cv, 0, 5f * C, W, 2, 0x33000000);
         int zone = curLevel / 4 + 1, lvl = curLevel % 4 + 1;
         text(cv, "WORLD " + zone + "-" + lvl, 1.2f, 2f, 1.5f, 0xFFFFFFFF, Paint.Align.LEFT);
         text(cv, LEVELS[curLevel].name.toUpperCase(Locale.US), 1.2f, 4.05f, 1.05f, 0xFF9FD8FF, Paint.Align.LEFT);
@@ -3994,7 +4350,10 @@ public class GameView extends View {
         rectPx(cv, pbX, pbY, pbW * frac, pbH, 0xFF2EC4B6);
         for (int sIdx = 1; sIdx < 5; sIdx++) rectPx(cv, pbX + pbW * sIdx / 5f - 1, pbY, 2, pbH, 0xFF9FB6D8);
         float dotX = pbX + pbW * frac;
-        rectPx(cv, dotX - 3, pbY - 3, 6, pbH + 6, 0xFFFFFFFF);
+        // v0.6 polish: the progress marker is a mini Pax head (teal cap + face)
+        rectPx(cv, dotX - C * 0.34f, pbY + pbH * 0.18f, C * 0.68f, C * 0.52f, 0xFFF2C49B);
+        rectPx(cv, dotX - C * 0.42f, pbY - C * 0.30f, C * 0.84f, C * 0.34f, 0xFF1FA08C);
+        rectPx(cv, dotX - C * 0.52f, pbY + C * 0.02f, C * 1.04f, C * 0.16f, 0xFF1FA08C);
         rectPx(cv, pbX + pbW - C * 0.55f, pbY - C * 0.85f, C * 0.28f, C * 0.85f, 0xFFD8DEE8);
         rectPx(cv, pbX + pbW - C * 0.27f, pbY - C * 0.85f, C * 0.85f, C * 0.5f, 0xFFFFD23F);
     }
@@ -4292,29 +4651,68 @@ public class GameView extends View {
         pixelButton(cv, mBtn3, px + pw * 0.68f, byy, bw, bh, "CANCEL", 0xFF2EC4B6, 0xFF062A28);
     }
 
-    // ================= APPS OVERLAY =================
+    // ================= APPS OVERLAY (v0.6: in-game SELECT MENU) =================
+    /** The scene behind (level / map / start cinematic) keeps rendering; this
+     *  menu dims it slightly and floats a translucent pixel panel over it:
+     *  chunky gold border, SELECT APP banner, apps grouped under section
+     *  banners in big spacious cells. Looks like a menu opened INSIDE the
+     *  game, because it is one. */
     void drawApps(Canvas cv) {
-        rectPx(cv, 0, 0, W, H, 0xF20B1030);
-        bigTitle(cv, "ALL APPS", COLS / 2f, 3.6f, 2.6f, 0xFF2EC4B6, 0xFF0B4F47);
-        text(cv, "TAP AN ICON TO OPEN IT", COLS / 2f, 5.6f, 1.05f, 0xFF9FB6D8, Paint.Align.CENTER);
-        rectPx(cv, W - C * 4.4f, C * 0.8f, C * 3.4f, C * 3.4f, 0xFFE63946);
-        textPx(cv, "X", W - C * 2.7f, C * 0.8f + C * 2.45f, C * 2f, 0xFFFFFFFF, Paint.Align.CENTER);
-        float cellW = W / 4f, cellH = C * 6.6f, top = C * 7f;
-        float contentH = ((apps.size() + 3) / 4) * cellH;
-        float maxScroll = Math.max(0, contentH - (H - top - C * 2));
-        if (appScroll > maxScroll) appScroll = maxScroll;
-        if (appScroll < 0) appScroll = 0;
+        layoutAppsMenu();
+        rectPx(cv, 0, 0, W, H, 0x59040912);                       // slight dim — the game shows through
+        // chunky pixel border: gold outer, dark teal step, translucent panel
+        rectPx(cv, apX - C * 0.32f, apY - C * 0.32f, apW + C * 0.64f, apH + C * 0.64f, 0xFFFFD23F);
+        rectPx(cv, apX - C * 0.16f, apY - C * 0.16f, apW + C * 0.32f, apH + C * 0.32f, 0xFF0B4F47);
+        rectPx(cv, apX, apY, apW, apH, 0xDE101826);
+        rectPx(cv, apX, apY, apW, C * 0.28f, 0x3DFFFFFF);
+        // banner header: ribbon + title + close X
+        float ribY = apY + C * 0.85f;
+        rectPx(cv, apX + C * 1.1f, ribY, apW - C * 5.9f, C * 3.3f, 0xFF8A4B00);
+        rectPx(cv, apX + C * 1.1f, ribY + C * 0.28f, apW - C * 5.9f, C * 2.75f, 0xFFFFD23F);
+        textPx(cv, "SELECT APP", apX + C * 2.1f, ribY + C * 2.42f, C * 1.85f, 0xFF5A3400, Paint.Align.LEFT);
+        textPx(cv, "TAP AN ICON TO OPEN IT", apX + apW / 2f, apY + C * 5.15f, C * 0.92f, 0xFF9FB6D8, Paint.Align.CENTER);
+        rectPx(cv, btnAppsClose.left, btnAppsClose.top, btnAppsClose.width(), btnAppsClose.height(), 0xFFE63946);
+        rectPx(cv, btnAppsClose.left, btnAppsClose.top, btnAppsClose.width(), 4, 0xFFFF8A95);
+        textPx(cv, "X", btnAppsClose.centerX(), btnAppsClose.top + C * 2.5f, C * 2f, 0xFFFFFFFF, Paint.Align.CENTER);
+        // ---- scrollable sectioned content ----
         cv.save();
-        cv.clipRect(0, top, W, H);
-        for (int i = 0; i < apps.size(); i++) {
-            AppEntry a = apps.get(i);
-            float ax = (i % 4) * cellW, ay = top + (i / 4) * cellH - appScroll;
-            if (ay + cellH < top || ay > H) continue;
-            float isz = cellW * 0.52f;
-            if (a.icon != null) cv.drawBitmap(a.icon, null, new RectF(ax + (cellW - isz) / 2, ay + 4, ax + (cellW + isz) / 2, ay + 4 + isz), null);
-            String lbl = a.label.length() > 12 ? a.label.substring(0, 12) : a.label;
-            textPx(cv, lbl, ax + cellW / 2, ay + 8 + isz + C * 1.1f, C * 0.95f, 0xFFFFFFFF, Paint.Align.CENTER);
+        cv.clipRect(apX + 2, apInnerTop, apX + apW - 2, apInnerBot);
+        float colW = apW / 3f, cellH = C * 7.6f, headH = C * 2.7f;
+        float cy = apInnerTop - appScroll;
+        for (AppSection sec : appSections) {
+            float hy = cy;
+            cy += headH;
+            if (hy + headH > apInnerTop && hy < apInnerBot) {
+                // section banner: dark teal strip, gold notch, name + count
+                rectPx(cv, apX + C * 0.7f, hy + C * 0.35f, apW - C * 1.4f, C * 2.1f, 0xFF14456B);
+                rectPx(cv, apX + C * 0.7f, hy + C * 0.35f, C * 0.5f, C * 2.1f, 0xFFFFD23F);
+                textPx(cv, sec.name, apX + C * 1.7f, hy + C * 1.85f, C * 1.3f, 0xFFFFFFFF, Paint.Align.LEFT);
+                String cnt = String.valueOf(sec.items.size());
+                textPx(cv, cnt, apX + apW - C * 1.5f, hy + C * 1.85f, C * 1.15f, 0xFF9FD8FF, Paint.Align.RIGHT);
+            }
+            for (int i = 0; i < sec.items.size(); i++) {
+                AppEntry a = sec.items.get(i);
+                float ax = apX + (i % 3) * colW, ay = cy + (i / 3) * cellH;
+                if (ay + cellH < apInnerTop || ay > apInnerBot) continue;
+                // spacious cell: faint backing, big icon, label underneath
+                rectPx(cv, ax + C * 0.35f, ay + C * 0.25f, colW - C * 0.7f, cellH - C * 0.5f, 0x14FFFFFF);
+                rectPx(cv, ax + C * 0.35f, ay + C * 0.25f, colW - C * 0.7f, 3, 0x22FFFFFF);
+                float isz = C * 4.6f;
+                if (a.icon != null) cv.drawBitmap(a.icon, null,
+                        new RectF(ax + (colW - isz) / 2, ay + C * 0.55f, ax + (colW + isz) / 2, ay + C * 0.55f + isz), null);
+                else rectPx(cv, ax + (colW - isz) / 2, ay + C * 0.55f, isz, isz, 0xFF2EC4B6);
+                String lbl = a.label.length() > 13 ? a.label.substring(0, 13) : a.label;
+                textPx(cv, lbl, ax + colW / 2, ay + C * 0.55f + isz + C * 1.25f, C * 1.0f, 0xFFFFFFFF, Paint.Align.CENTER);
+            }
+            cy += ((sec.items.size() + 2) / 3) * cellH + C * 0.8f;
         }
         cv.restore();
+        // scrollbar nub when the list overflows
+        float innerH = apInnerBot - apInnerTop;
+        if (apContentH > innerH) {
+            float nubH = Math.max(C * 1.6f, innerH * innerH / apContentH);
+            float nubY = apInnerTop + (innerH - nubH) * (appScroll / Math.max(1f, apContentH - innerH));
+            rectPx(cv, apX + apW - C * 0.42f, nubY, C * 0.26f, nubH, 0xFFFFD23F);
+        }
     }
 }

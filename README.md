@@ -281,6 +281,54 @@ walking left, jump feeling broken.
   beyond the drawn art, and D-pad sliding now works between all arms —
   sliding onto the ▲ arm jumps.
 
+## v0.6 — start screen + intro movie, in-game SELECT app menu, polish pass 2 (2026-12-07)
+
+- **The load screen is now a GAME START SCREEN.** It no longer
+  auto-advances and there is no tap-to-skip: after a brief (~0.9s)
+  LOADING shimmer, the pixel title, cast row and a big pulsing **START**
+  button wait for your tap. START goes to the world map. Since this app
+  is the HOME screen, pressing Home lands here — START is one tap in.
+- **Animated intro movie, in-engine.** If START isn't tapped within
+  **10 seconds**, an intro cinematic fades in *behind* the start screen:
+  it is literally the game playing itself — the v0.5 auto-play AI running
+  seeded Level 1's wide layout with the real camera, enemies, shells and
+  power-ups, rendered by the normal level renderer (no video files, no
+  new assets). The title and START stay on top over a translucent panel
+  while it plays; it loops (clear or 3 failed attempts restarts the run)
+  and START enters the map instantly at any point. A small **INTRO**
+  button starts the movie immediately. The intro runs under demo rules:
+  no unlocks, and any coins it collects are snapshotted and restored when
+  it ends — your save is never touched. The map's 25-second attract mode
+  is unchanged.
+- **APPS button on the start screen**, right next to START, opens the app
+  menu directly — no detour through the map. (The map's ALL APPS button
+  and the in-level SELECT pill still work too.)
+- **All Apps is now an in-game SELECT MENU.** The scene behind it — the
+  level, the map, or the intro cinematic — keeps rendering, dimmed,
+  behind a translucent panel with a chunky pixel border and a SELECT APP
+  banner. Opened from a level, the level **pauses** behind the menu; from
+  the start screen the intro keeps playing behind it. Apps are
+  **organized by type** under banner sub-headers — GAMES, SOCIAL,
+  MUSIC & VIDEO, PHOTOS, SHOPPING, TOOLS, OTHER (empty sections hidden).
+  Typing comes from Android's own app category
+  (`ApplicationInfo.category`, API 26+) with a package-name heuristic
+  fallback for common apps; apps are alphabetical inside a section.
+  Layout is spacious now: 3 columns of big icons (~4.6 cells) with labels
+  and generous gaps, smooth scrolling with momentum and a scrollbar nub,
+  a big red X (and phone Back) to close.
+- **Graphics polish pass 2** (all code-drawn, no new assets): animated
+  start title (gentle bob, shine sweep, twinkling stars, drifting
+  clouds); a mid-ground parallax silhouette layer in every zone at 0.55x
+  (plains hills, cavern crystals, sky islands, gearworks towers, castle
+  ramparts) between the background art and the world; lava pits shimmer
+  and throw rising embers; PIXEL PLAINS clouds carry sky sparkles;
+  platform faces are two-tone (lit band over shade band); app-icon
+  pedestals pulse a soft gold glow ring; the flag finial sparkles;
+  walkers and Gear-Bots bob with their stride; a glint rides the rim of a
+  spinning shell; the Star Spark trail cycles a rainbow; the HUD bar got
+  a thin pixel frame and the progress bar's marker is now a mini Pax head
+  (teal cap + face) instead of a plain dot.
+
 ## v0.5.1 — enemy gravity + edge awareness (2026-12-07)
 
 - **Enemies have gravity now.** Every ground enemy (and every shell)
