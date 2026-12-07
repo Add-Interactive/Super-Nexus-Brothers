@@ -2166,6 +2166,46 @@ read-only: its only state is view state, and it touches no gameplay
 code path. All nine harnesses pass (gen / ai / migration / enemy
 physics / gear / boot / editor / beatability / help).
 
+## v2.2-beta3 — WHEEL ICONS 2×, AND THE APP ORDER TELLS THE TRUTH (2026-12-07)
+
+Two phone reports from Jeff, one build. Version-name
+**2.2-beta3**, version-code **32**.
+
+**The wheel icons are twice as big.** The big centre wheel (v1.5)
+had the ring right and the icons wrong — they now draw at 3.8 cells
+against the old 1.9. On a crowded wheel a fit rule steps them down
+only as far as the ring's spacing forces (the tile is 1.24× the icon;
+adjacent centres sit a chord apart), and never below the old 1.9 —
+past roughly 44 apps the floor wins and tiles may touch, but no
+level in the game holds that many. Tap targets grew with the tiles,
+capped at half the centre spacing so neighbours never overlap, and
+name labels stay wherever the fit leaves room for them (they drop
+only on truly crowded wheels). Ring, disc, centre text, and the
+open/close rules are untouched.
+
+**The levels really do run most-used → least-used now — and say so
+when they can't.** The v0.98 ordering code was correct but it failed
+*silently and stickily*, in two ways. First, nothing ever asked for
+Usage Access: the onboarding never mentions it, and the only sign
+was a value string on the Settings APP ORDER row — no grant, no
+stats, plain A–Z forever, no reason given. The row now reads
+**NEEDS USAGE ACCESS** in warning red when the grant is missing,
+and its tap goes straight to the system's Usage Access screen;
+grant it, come back, and the order fixes itself on the next level
+(the stats refresh on resume, the distribution is computed live).
+Second, a real bug: seeded-level retirement judged a builder-saved
+copy by *every* object including its app clouds — a snapshot of the
+distribution at save time. Once the order moved (a grant, an
+install, anything), that copy could never match again, and its
+frozen alphabetical clouds ruled the level for good. App clouds are
+not layout: equivalence now compares authored objects only, so a
+stale copy retires and the live distribution takes over. (A genuine
+custom differs in authored objects and is still never touched.)
+The ordering itself is also a strict total order now — package name
+breaks the last tie — so equal-usage apps can't reshuffle between
+sessions. The APP ORDER tap toast no longer claims "LEVELS REBUILT";
+it says what happened: APPS ORDERED BY USAGE.
+
 ## v2.2-beta2 — TIME-OF-DAY TINT FIX (2026-12-07)
 
 Jeff's 17:43 phone report: *"a weird yellowish tint throughout

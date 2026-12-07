@@ -120,7 +120,7 @@ import java.util.Set;
 public class GameView extends View {
     // ---------- screens ----------
     static final int S_LOAD = 0, S_MAP = 1, S_LEVEL = 2, S_EDIT = 3;
-    static final String BUILD_VERSION = "2.2-beta2";   // v2.2: shown in Settings + HELP > ABOUT (build.sh stamps the same string)
+    static final String BUILD_VERSION = "2.2-beta3";   // v2.2: shown in Settings + HELP > ABOUT (build.sh stamps the same string)
     int screen = S_LOAD;
     float loadT = 0f;   // v0.6: start-screen clock (was the load timer; the start screen no longer auto-advances)
     static final String[] TIPS = {
@@ -3507,7 +3507,9 @@ public class GameView extends View {
                 if (ta != tb) return ta > tb ? -1 : 1;
                 long la = ua == null ? 0 : ua[1], lb = ub == null ? 0 : ub[1];
                 if (la != lb) return la > lb ? -1 : 1;
-                return String.valueOf(a.label).compareToIgnoreCase(String.valueOf(b.label));
+                int lc = String.valueOf(a.label).compareToIgnoreCase(String.valueOf(b.label));
+                if (lc != 0) return lc;
+                return a.pkg.compareTo(b.pkg);   // v2.2-beta3: final tiebreak — the order is a total order, identical every session
             }
         });
         return out;
@@ -4061,9 +4063,9 @@ public class GameView extends View {
      *  seeded layout with groundY temporarily set to the layout's own
      *  START/FLAG anchor y. That reproduces the layout the builder originally
      *  loaded even for files saved under v0.3's full-screen geometry (taller
-     *  rows -> larger groundY). App objects compare by pkg/cls, fed by the
-     *  same installed-app list genSeeded uses. Tolerance 0.6 cells (the JSON
-     *  store rounds to 0.1). */
+     *  rows -> larger groundY). App objects are excluded from the comparison
+     *  (v2.2-beta3: they are the live usage distribution, not layout — see
+     *  stripAppObjs). Tolerance 0.6 cells (the JSON store rounds to 0.1). */
     boolean isSeededEquivalent(int idx, List<LObj> objs) {
         if (objs == null) return false;
         float anchor = Float.NaN;
@@ -4077,9 +4079,28 @@ public class GameView extends View {
         return objsMatch(seeded, objs);
     }
 
-    /** The multiset matcher shared by both equivalence checks: equal sizes,
-     *  type/variant/w/flip exact, x/y/rng within 0.6, pkg exact, cls when both set. */
-    boolean objsMatch(List<LObj> seeded, List<LObj> objs) {
+    /** v2.2-beta3: app clouds are NOT layout. Which apps sit in a
+     *  level's sky is the live usage distribution (appsForLevel)
+     *  snapshotted at generation/save time — it moves with the
+     *  usage-access grant, with installs and uninstalls, with use.
+     *  Equivalence (below) is therefore judged on the authored objects
+     *  only; see objsMatch. */
+    static List<LObj> stripAppObjs(List<LObj> in) {
+        List<LObj> out = new ArrayList<>();
+        if (in != null) for (LObj o : in) if (o.type != O_APP) out.add(o);
+        return out;
+    }
+
+    /** The multiset matcher shared by all the equivalence checks: equal
+     *  sizes, type/variant/w/flip exact, x/y/rng within 0.6, pkg exact,
+     *  cls when both set — over the AUTHORED objects only. O_APP entries
+     *  are stripped from both sides first (v2.2-beta3): if their
+     *  pkg/position counted as layout identity, a builder-saved seeded
+     *  copy could never retire once the usage distribution moved, and
+     *  its frozen alphabetical clouds would rule the level forever.
+     *  A genuine custom differs in authored objects and never matches. */
+    boolean objsMatch(List<LObj> seededIn, List<LObj> objsIn) {
+        List<LObj> seeded = stripAppObjs(seededIn), objs = stripAppObjs(objsIn);
         if (seeded == null || objs == null || seeded.size() != objs.size()) return false;
         boolean[] used = new boolean[seeded.size()];
         for (LObj o : objs) {
@@ -9800,15 +9821,21 @@ public class GameView extends View {
                 on ? th().btnOk : (setTheme == 2 ? 0xFFB08A5F : 0xFF5A6272), 0xFFFFFFFF);
     }
 
-    /** v0.98: APP ORDER row — the value text is long ("A-Z (GRANT USAGE
-     *  ACCESS)"), so it gets a wider button and a smaller font than the
-     *  standard action rows. Granted state is probed live every draw. */
+    /** v0.98: APP ORDER row — the value text is long, so it gets a wider
+     *  button and a smaller font than the standard action rows. Granted
+     *  state is probed live every draw.
+     *  v2.2-beta3: NO SILENT ALPHABETICAL FALLBACK. Without the grant the
+     *  levels are A-Z and the row says exactly why — "NEEDS USAGE
+     *  ACCESS" on a warning-red face — and its tap goes straight to the
+     *  system's Usage Access screen. On return, onHostResume refreshes
+     *  the stats and the distribution re-orders itself; nothing else
+     *  needs touching. */
     void drawAppOrderRow(Canvas cv, float px, float pw, float ry) {
         drawRowChip(cv, px + C * 1.1f, ry - C * 0.35f, 3);   // v1.0 kit row chip (star = special)
         drawRowStitch(cv, px + C * 1.1f, px + pw - C * 1.1f, ry + C * 2.95f);
         textPx(cv, "APP ORDER", px + C * 4.3f, ry + C * 0.9f, C * 1.45f, th().panelDim, Paint.Align.LEFT);
         boolean granted = usageAccessGranted();
-        String value = granted ? "BY USAGE" : "A-Z (GRANT USAGE ACCESS)";
+        String value = granted ? "BY USAGE" : "NEEDS USAGE ACCESS";
         float bx = px + pw * 0.34f, bw = pw * 0.62f, by = ry - C * 0.9f, bh = C * 3.2f;
         btnSetAppOrder.set(bx, by, bx + bw, by + bh);
         // v1.0: drawn with the kit button's bevel (border + inset face +
@@ -9816,13 +9843,14 @@ public class GameView extends View {
         boolean pressed = pressActive && btnSetAppOrder.contains(pressX, pressY);
         float aoSh = Math.max(2f, C * 0.15f);   // v0.99 size audit: shadow/strip were raw 3px/4px
         float dy = pressed ? aoSh : 0f;
-        int face = pressed ? darken(th().accent, 0.74f) : th().accent;
+        int faceBase = granted ? th().accent : 0xFFC0453E;   // v2.2-beta3: warning red while the grant is missing
+        int face = pressed ? darken(faceBase, 0.74f) : faceBase;
         if (!pressed) rectPx(cv, bx + aoSh, by + aoSh, bw, bh, 0xFF101018);
         rectPx(cv, bx, by + dy, bw, bh, th().edge);
         float bw2 = Math.max(2f, C * 0.13f);
         rectPx(cv, bx + bw2, by + dy + bw2, bw - bw2 * 2, bh - bw2 * 2, face);
         rectPx(cv, bx + bw2, by + dy + bw2, bw - bw2 * 2, Math.max(2f, C * 0.2f), 0x55FFFFFF);
-        textPx(cv, value, bx + bw / 2f, by + dy + bh / 2f + bh * 0.16f, C * 1.02f, th().inkOnAccent, Paint.Align.CENTER);
+        textPx(cv, value, bx + bw / 2f, by + dy + bh / 2f + bh * 0.16f, C * 1.02f, granted ? th().inkOnAccent : 0xFFFFFFFF, Paint.Align.CENTER);
     }
 
     /** v0.8: label + wide value button (theme name, ON/OFF, PICK/REMOVE...). */
@@ -9874,7 +9902,7 @@ public class GameView extends View {
             if (btnSetToggles.contains(x, y)) { settingsOpen = false; togglesOpen = true; sfx(Snd.TAP); buzzMenu(); return true; }
             if (btnSetAppOrder.contains(x, y)) {   // v0.98
                 sfx(Snd.TAP); buzzMenu();
-                if (usageAccessGranted()) { refreshUsageStats(); showToast("APPS ORDERED BY USAGE - LEVELS REBUILT"); }
+                if (usageAccessGranted()) { refreshUsageStats(); showToast("APPS ORDERED BY USAGE"); }
                 else host.launchIntent(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS));
                 return true;
             }
@@ -10430,13 +10458,31 @@ public class GameView extends View {
      *  around the level's node — it opens CENTRED ON THE SCREEN, sized off
      *  the smaller screen dimension, with large tappable icons. The node
      *  only names it now. Tap an icon to launch; tap anywhere outside the
-     *  ring and touchWheel just closes it. */
+     *  ring and touchWheel just closes it.
+     *  v2.2-beta3 BIG ICONS (Jeff, 2026-12-07): the ring was the right
+     *  size but the icons on it were still small — they now draw at 2x
+     *  (3.8 cells against the 1.9 baseline), tap targets matching. */
     void drawWheel(Canvas cv) {
         if (!wheelOpen || wheelLevel < 0) return;
         float cx = W / 2f, cy = H / 2f;
         int n = wheelApps.size();
         float rad = Math.min(W, H) * 0.34f;
-        float iconC = n > 10 ? Math.max(1.25f, 19f / n) : 1.9f;   // big icons; only a crowded ring shrinks them
+        // v2.2-beta3 fit rule: the drawn tile is 1.24x the icon and
+        // adjacent centres sit a chord apart (2*rad*sin(pi/n)), so the
+        // largest icon whose tiles never overlap is chord/1.24. Take
+        // that, capped at the full 3.8, floored at the old 1.9 baseline
+        // (only past ~44 apps does the floor win and tiles start to
+        // kiss). n < 3 cannot crowd and keeps the full 3.8.
+        float iconC = 3.8f;
+        if (n >= 3) {
+            float chordC = 2f * rad * (float) Math.sin(Math.PI / n) / C;
+            iconC = Math.max(1.9f, Math.min(3.8f, chordC / 1.24f));
+        }
+        boolean showLbl = iconC >= 2.6f;   // v2.2-beta3: name labels drop only on truly crowded wheels, where they would collide
+        // v2.2-beta3: the tap target IS the tile (half-size isz*0.62),
+        // capped at half the centre spacing so neighbours never overlap.
+        float hitH = C * iconC * 0.62f;
+        if (n >= 3) hitH = Math.min(hitH, rad * (float) Math.sin(Math.PI / n));
         float disc = rad + C * 2.9f;
         // backing disc so the ring reads over the busy map
         p.setColor(0xD90B1020); p.setStyle(Paint.Style.FILL);
@@ -10453,8 +10499,8 @@ public class GameView extends View {
             double a = -Math.PI / 2 + i * (Math.PI * 2 / n);
             float ix = cx + (float) Math.cos(a) * rad, iy = cy + (float) Math.sin(a) * rad;
             float isz = C * iconC;
-            if (i < wheelRects.size()) wheelRects.get(i).set(ix - C * 1.3f, iy - C * 1.3f, ix + C * 1.3f, iy + C * 1.3f);   // generous hitbox
-            else wheelRects.add(new RectF(ix - C * 1.3f, iy - C * 1.3f, ix + C * 1.3f, iy + C * 1.3f));
+            if (i < wheelRects.size()) wheelRects.get(i).set(ix - hitH, iy - hitH, ix + hitH, iy + hitH);   // v2.2-beta3: target matches the 2x tile
+            else wheelRects.add(new RectF(ix - hitH, iy - hitH, ix + hitH, iy + hitH));
             AppEntry ap = wheelApps.get(i);
             roundRectPx(cv, ix - isz * 0.62f, iy - isz * 0.62f, isz * 1.24f, isz * 1.24f, C * 0.35f, 0xFF1B2436);
             p.setColor(th().edge); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(Math.max(1.5f, C * 0.09f));   // v1.0 kit ring on each wheel cell
@@ -10464,9 +10510,11 @@ public class GameView extends View {
             else roundRectPx(cv, ix - isz / 2f, iy - isz / 2f, isz, isz, C * 0.3f, th().accent);
             int nb = notifCountFor(ap.pkg);
             if (nb > 0) drawBadge(cv, ix + isz * 0.45f, iy - isz * 0.62f, nb);
-            String lbl = ap.label == null ? "" : ap.label;
-            if (lbl.length() > 8) lbl = lbl.substring(0, 8);
-            textPx(cv, lbl, ix, iy + isz * 0.62f + C * 0.78f, C * 0.62f, 0xFFFFFFFF, Paint.Align.CENTER);
+            if (showLbl) {
+                String lbl = ap.label == null ? "" : ap.label;
+                if (lbl.length() > 8) lbl = lbl.substring(0, 8);
+                textPx(cv, lbl, ix, iy + isz * 0.62f + C * 0.78f, C * 0.62f, 0xFFFFFFFF, Paint.Align.CENTER);
+            }
         }
         while (wheelRects.size() > n) wheelRects.remove(wheelRects.size() - 1);   // v0.99: touch iterates wheelRects — never leave stale entries past n
         // centre: which level this is, and how much it holds
