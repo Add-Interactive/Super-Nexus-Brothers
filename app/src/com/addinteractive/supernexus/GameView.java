@@ -18,6 +18,7 @@ import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.os.BatteryManager;
+import android.util.Log;
 import android.view.MotionEvent;
 import android.view.View;
 
@@ -39,15 +40,18 @@ import java.util.Random;
 import java.util.Set;
 
 /**
- * Super Nexus Brothers v0.3 — one Canvas view, four screens (LOAD / MAP / LEVEL / EDIT).
- * v0.3 adds: a full drag-and-drop LEVEL BUILDER (object library: land, blocks, hazards,
- * 7 enemy kinds with distinct abilities, decor, real-app icons, special), custom level
- * persistence (JSON in filesDir), a real hurt system (3 hearts), springs / moving
- * platforms / conveyors / fire vents / saws, a multi-touch VIRTUAL GAMEPAD (bottom-left
- * move, bottom-right jump) with acceleration, variable jump height, coyote time and jump
- * buffering, and hero-visibility hardening (drawn on top, outline + glow, clamped on
- * screen, spawn flash, edge arrow). v0.2's rendered zone backgrounds, chroma-keyed
- * sprites and loading-screen cast are unchanged. All art is original.
+ * Super Nexus Brothers v0.4 — one Canvas view, four screens (LOAD / MAP / LEVEL / EDIT).
+ * v0.4: SIDE-SCROLLER conversion. Seeded levels are 5 screens wide (270 cells) with a
+ * smooth follow camera (background parallaxes at 0.35x, hills at 0.6x), ground broken
+ * into segments by PITS (narrow ones jumpable, wide ones get a crossing aid: platform
+ * chain, moving-platform ferry, spring pad, or staircase + bridge), pit-fall = lose a
+ * heart and respawn at the last safe ground spot, and a HUD progress bar. The screen
+ * splits into a GAME VIEWPORT on top and a dedicated SNES-style CONTROLLER DECK below
+ * (D-pad cross, purple A/B/X/Y diamond, SELECT = apps, START = map) — controls no
+ * longer float over the game; the builder tray likewise lives in its own bottom space.
+ * Builder/custom levels stay single-screen (worldW = COLS, camera locked at 0).
+ * v0.3's builder, 7 enemy kinds, hurt system and multi-touch pad tracking are unchanged.
+ * All art is original.
  */
 public class GameView extends View {
     // ---------- screens ----------
@@ -183,7 +187,9 @@ public class GameView extends View {
     final Paint tp = new Paint();
     float W, H, C;            // view size + pixel cell size (cells across = 54)
     static final int COLS = 54;
-    int rows;
+    int rows;                 // rows inside the GAME VIEWPORT (play + editor)
+    int rowsFull;             // rows across the full screen (load / map screens)
+    float viewH, deckH;       // v0.4: game viewport height + control-deck height (px)
     long lastNs = 0;
     float time = 0f;          // global anim clock (seconds)
     int coins, unlocked;      // persisted
@@ -254,25 +260,55 @@ public class GameView extends View {
     int hearts = 3; float invT = 0f, spawnFxT = 0f;
     float startX = 5, startY = 0;
     float groundY;
+    // ---------- v0.4 side-scroller state ----------
+    float worldW = COLS;                       // level width in cells (270 seeded, COLS custom)
+    final List<float[]> groundSegs = new ArrayList<>();  // solid ground runs [x0,x1] at groundY
+    final List<float[]> lavaPits = new ArrayList<>();    // pits with a lava floor (visual)
+    List<float[]> wideSegs = null, wideLava = null;      // filled by genWide for buildForPlay
+    float camX = 0f;                           // camera left edge, in cells
+    float lastSafeX = 5, lastSafeY = 0, safeClock = 0f;  // pit-fall respawn point
     float flagX, flagY;
     boolean levelDone = false; float doneT = 0f;
     final RectF btnMap = new RectF(), btnAppsLvl = new RectF();
 
-    // ---------- gamepad (multi-touch, play mode only) ----------
+    // ---------- SNES controller deck (multi-touch, play mode only) ----------
+    // Hit areas = the drawn buttons. A (padJump) and the D-pad UP arm both jump;
+    // B (padB) and the D-pad DOWN arm both fast-fall. SELECT = apps, START = map.
     final RectF padLeft = new RectF(), padRight = new RectF(), padDown = new RectF(), padJump = new RectF();
-    int ptrLeft = -1, ptrRight = -1, ptrDown = -1, ptrJump = -1;
-    boolean padL = false, padR = false, padD = false, padJ = false;
+    final RectF padUp = new RectF(), padB = new RectF();
+    int ptrLeft = -1, ptrRight = -1, ptrDown = -1, ptrJump = -1, ptrUp = -1, ptrB = -1;
+    boolean padL = false, padR = false, padD = false, padJ = false, padU = false, padBDown = false;
+    float dpadCx, dpadCy, dpadArm, dpadThick;      // D-pad cross geometry (px)
+    float btnCx, btnCy, btnR, btnSpread;           // action-button diamond geometry (px)
+    float btnAX, btnAY, btnBX, btnBY, btnXX, btnXY, btnYX, btnYY;
     void layoutPad() {
-        float b = C * 6.4f, m = C * 1.1f, base = H - C * 8.6f;
-        padLeft.set(m, base, m + b, base + b);
-        padRight.set(m + b + C * 0.9f, base, m + b * 2 + C * 0.9f, base + b);
-        padDown.set(m + (b + C * 0.9f) / 2f, base - C * 4.6f, m + (b + C * 0.9f) / 2f + b * 0.78f, base - C * 4.6f + b * 0.78f);
-        float jb = C * 7.6f;
-        padJump.set(W - m - jb, H - C * 9.4f, W - m, H - C * 9.4f + jb);
+        float cy = viewH + deckH * 0.52f;
+        // D-pad cross on the left of the deck
+        dpadCx = W * 0.175f; dpadCy = cy;
+        dpadArm = deckH * 0.335f;                  // centre -> tip of one arm
+        dpadThick = deckH * 0.21f;                 // arm thickness
+        float t = dpadThick / 2f, a = dpadArm;
+        padLeft.set(dpadCx - a, dpadCy - t, dpadCx - t, dpadCy + t);
+        padRight.set(dpadCx + t, dpadCy - t, dpadCx + a, dpadCy + t);
+        padUp.set(dpadCx - t, dpadCy - a, dpadCx + t, dpadCy - t);
+        padDown.set(dpadCx - t, dpadCy + t, dpadCx + t, dpadCy + a);
+        // action diamond on the right: X top, Y left, A right, B bottom (SNES layout)
+        btnCx = W * 0.815f; btnCy = cy;
+        btnR = deckH * 0.155f; btnSpread = deckH * 0.315f;
+        btnAX = btnCx + btnSpread; btnAY = btnCy;
+        btnBX = btnCx; btnBY = btnCy + btnSpread;
+        btnXX = btnCx; btnXY = btnCy - btnSpread;
+        btnYX = btnCx - btnSpread; btnYY = btnCy;
+        padJump.set(btnAX - btnR, btnAY - btnR, btnAX + btnR, btnAY + btnR);   // A = JUMP
+        padB.set(btnBX - btnR, btnBY - btnR, btnBX + btnR, btnBY + btnR);      // B = FAST-FALL
+        // centre pills: SELECT = ALL APPS (left), START = MAP (right)
+        float pw = C * 5.2f, ph = C * 1.25f, py = viewH + deckH * 0.40f;
+        btnAppsLvl.set(W / 2f - pw - C * 0.55f, py, W / 2f - C * 0.55f, py + ph);
+        btnMap.set(W / 2f + C * 0.55f, py, W / 2f + C * 0.55f + pw, py + ph);
     }
     void clearPad() {
-        ptrLeft = ptrRight = ptrDown = ptrJump = -1;
-        padL = padR = padD = padJ = false; jumpHeld = false;
+        ptrLeft = ptrRight = ptrDown = ptrJump = ptrUp = ptrB = -1;
+        padL = padR = padD = padJ = padU = padBDown = false; jumpHeld = false;
     }
 
     // ---------- editor state ----------
@@ -408,7 +444,13 @@ public class GameView extends View {
     @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
         W = w; H = h;
         C = W / (float) COLS;
-        rows = Math.max(40, (int) (H / C));
+        // v0.4 layout split: game viewport on top (~76%), control deck below.
+        // The cell grid (rows / groundY) is computed from the VIEWPORT height so
+        // play mode and the builder share identical geometry.
+        deckH = H * 0.24f;
+        viewH = H - deckH;
+        rows = Math.max(40, (int) (viewH / C));
+        rowsFull = Math.max(40, (int) (H / C));
         groundY = rows - 7;
         layoutMap();
         layoutPad();
@@ -581,15 +623,229 @@ public class GameView extends View {
         return out;
     }
 
-    /** Build all runtime lists from an object list. Used by play, test and the editor mirror. */
+    // ================= v0.4 WIDE (5-SCREEN) SEEDED GENERATOR =================
+    /** Ground layout for a wide level: solid start run, ground runs of 22-42 cells
+     *  split by pits of 4-11 cells, solid finish run with the flag. Uses its OWN
+     *  Random (seed*31+7) in a fixed call order so the layout can be mirrored and
+     *  verified off-device. Fills groundSegsOut / pitsOut / lavaOut / aidsOut. */
+    void genLayout(int idx, List<float[]> segsOut, List<float[]> pitsOut, List<float[]> lavaOut, List<LObj> aidsOut) {
+        float WW = COLS * 5f;
+        Random lr = new Random(LEVELS[idx].seed * 31L + 7);
+        segsOut.add(new float[]{0, 14});
+        float x = 14;
+        while (x < WW - 16) {
+            int runLen = 22 + lr.nextInt(21);
+            if (x + runLen >= WW - 16) { segsOut.add(new float[]{x, WW}); x = WW; break; }
+            segsOut.add(new float[]{x, x + runLen});
+            x += runLen;
+            int pitW = 4 + lr.nextInt(8);
+            if (x + pitW > WW - 16) pitW = (int) (WW - 16 - x);
+            if (pitW < 3) {   // no room for a real pit: extend the last run to the finish
+                float[] last = segsOut.get(segsOut.size() - 1);
+                last[1] = WW; x = WW; break;
+            }
+            float ps = x, pe = x + pitW;
+            pitsOut.add(new float[]{ps, pe});
+            if (lr.nextBoolean()) lavaOut.add(new float[]{ps, pe});
+            if (pitW > 7) {   // wide pit: guaranteed crossing aid (narrow pits are plain jumps)
+                int aid = lr.nextInt(4);
+                if (aid == 0) {           // floating platform chain over the pit
+                    if (pitW <= 9) {
+                        LObj pl = new LObj(O_PLAT, ps + 1, groundY - 4.2f); pl.w = pitW - 2; pl.variant = 6; aidsOut.add(pl);
+                    } else {
+                        LObj a = new LObj(O_PLAT, ps + 0.5f, groundY - 4.2f); a.w = 4; a.variant = 6; aidsOut.add(a);
+                        LObj b = new LObj(O_PLAT, pe - 4.5f, groundY - 4.2f); b.w = 4; b.variant = 6; aidsOut.add(b);
+                    }
+                } else if (aid == 1) {    // moving-platform ferry
+                    LObj mv = new LObj(O_MOVING, ps + pitW / 2f - 3, groundY - 3.2f); mv.w = 6; mv.variant = 0; aidsOut.add(mv);
+                } else if (aid == 2) {    // spring pad on the near edge
+                    aidsOut.add(new LObj(O_SPRING, ps - 3.4f, groundY));
+                } else {                  // staircase up + bridge over
+                    LObj st = new LObj(O_STAIRS, ps - 6, groundY); st.w = 6; aidsOut.add(st);
+                    LObj br = new LObj(O_PLAT, ps - 2, groundY - 3.4f); br.w = pitW + 4; br.variant = 6; aidsOut.add(br);
+                }
+            }
+            x = pe;
+        }
+        if (x < WW) segsOut.add(new float[]{x, WW});
+    }
+
+    /** The v0.4 seeded level: 270 cells wide, content spread along a guaranteed
+     *  route over the ground runs and their crossing aids. Also fills wideSegs /
+     *  wideLava for buildForPlay. */
+    List<LObj> genWide(int idx) {
+        LevelDef d = LEVELS[idx];
+        Random r = new Random(d.seed);
+        List<LObj> out = new ArrayList<>();
+        int zone = idx / 4;
+        int[] stylePool = STYLE_POOLS[zone];
+        float WW = COLS * 5f;
+        List<float[]> segs = new ArrayList<>(), pits = new ArrayList<>(), lava = new ArrayList<>();
+        List<LObj> aids = new ArrayList<>();
+        genLayout(idx, segs, pits, lava, aids);
+        wideSegs = segs; wideLava = lava;
+        out.addAll(aids);
+        // route platforms: one or two tiers above most ground runs
+        List<LObj> routePlats = new ArrayList<>();
+        for (float[] sg : segs) {
+            float runLen = sg[1] - sg[0];
+            if (runLen >= 15 && r.nextFloat() < 0.85f) {
+                LObj pl = new LObj(O_PLAT, 0, groundY - 5.1f);
+                pl.w = 8 + r.nextInt(6);
+                pl.x = sg[0] + 2 + r.nextFloat() * Math.max(1, runLen - pl.w - 4);
+                pl.variant = stylePool[r.nextInt(stylePool.length)];
+                out.add(pl); routePlats.add(pl);
+                if (r.nextFloat() < 0.5f) {
+                    LObj p2 = new LObj(O_PLAT, 0, groundY - 10.2f);
+                    p2.w = 7 + r.nextInt(5);
+                    p2.x = Math.max(sg[0] + 1, Math.min(sg[1] - p2.w - 1, pl.x + (r.nextFloat() * 8 - 4)));
+                    p2.variant = stylePool[r.nextInt(stylePool.length)];
+                    out.add(p2); routePlats.add(p2);
+                }
+            }
+            if (r.nextFloat() < 0.45f) {   // decor on the run
+                int n = 1 + r.nextInt(2);
+                for (int i = 0; i < n; i++) {
+                    LObj pr = new LObj(O_DECOR, sg[0] + 2 + r.nextFloat() * Math.max(2, runLen - 5), groundY);
+                    pr.variant = r.nextInt(4); pr.w = 2; out.add(pr);
+                }
+            }
+            if (runLen >= 26 && r.nextFloat() < 0.4f) {   // spikes to hop over (clear of both edges)
+                LObj hz = new LObj(O_SPIKES, sg[0] + 6 + r.nextInt((int) runLen - 14), groundY);
+                hz.w = 2; out.add(hz);
+            }
+            if (zone >= 1 && runLen >= 24 && r.nextFloat() < 0.28f) {   // fire vent on later zones
+                LObj hz = new LObj(O_VENT, sg[0] + 5 + r.nextInt((int) runLen - 12), groundY);
+                hz.w = 2; out.add(hz);
+            }
+        }
+        for (LObj pl : routePlats) {
+            if (r.nextFloat() < 0.4f) {
+                LObj pr = new LObj(O_DECOR, r.nextBoolean() ? pl.x + 0.9f : pl.x + pl.w - 1.9f, pl.y);
+                pr.variant = r.nextInt(4); pr.w = 2; out.add(pr);
+            }
+            if (r.nextFloat() < 0.55f) {   // coin line on the platform
+                for (int ci = 0; ci < 3; ci++) out.add(new LObj(O_COIN, pl.x + pl.w / 2f - 2 + ci * 2, pl.y - 1.4f));
+            }
+        }
+        for (float[] pt : pits) {   // coin arc over every pit
+            for (int ci = 0; ci < 3; ci++) out.add(new LObj(O_COIN, (pt[0] + pt[1]) / 2f - 2 + ci * 2, groundY - 3.6f));
+        }
+        // app icons along the route (cap 26, as before)
+        if (!apps.isEmpty()) {
+            int start = (idx * 7) % apps.size();
+            List<LObj> surfaces = new ArrayList<>();
+            for (LObj pl : routePlats) {   // store CENTRE x in the surface marker
+                LObj m = new LObj(O_PLAT, pl.x + pl.w / 2f, pl.y); surfaces.add(m);
+            }
+            for (float[] sg : segs) if (sg[1] - sg[0] >= 15) {
+                LObj g = new LObj(O_PLAT, (sg[0] + sg[1]) / 2f, groundY); surfaces.add(g);
+            }
+            surfaces.sort((a, b) -> Float.compare(a.x, b.x));
+            int count = Math.min(apps.size(), Math.min(26, surfaces.size()));
+            for (int i = 0; i < count; i++) {
+                AppEntry a = apps.get((start + i) % apps.size());
+                LObj s = new LObj(O_APP, surfaces.get(i).x, surfaces.get(i).y);
+                s.pkg = a.pkg; s.cls = a.cls;
+                out.add(s);
+            }
+        }
+        // Nexus blocks spread along the length
+        for (int i = 0; i < 10; i++) {
+            LObj b = new LObj(O_NEXUS, 0, 0);
+            if (i % 2 == 1 && !routePlats.isEmpty()) {
+                LObj pl = routePlats.get(r.nextInt(routePlats.size()));
+                b.x = pl.x + pl.w / 2f - 1.5f; b.y = pl.y - 5;
+            } else {
+                float[] sg = segs.get(1 + r.nextInt(Math.max(1, segs.size() - 2)));
+                b.x = sg[0] + 4 + r.nextFloat() * Math.max(2, sg[1] - sg[0] - 9); b.y = groundY - 5;
+            }
+            out.add(b);
+        }
+        // enemies: patrols clamped to their ground run / platform, winged over pits
+        for (float[] sg : segs) {
+            float runLen = sg[1] - sg[0];
+            if (runLen < 15) continue;
+            int n = runLen >= 30 ? 2 : 1;
+            for (int i = 0; i < n; i++) {
+                LObj t = new LObj(O_ENEMY, 0, groundY);
+                float frac = n == 1 ? 0.3f + r.nextFloat() * 0.4f : 0.22f + i * 0.45f + r.nextFloat() * 0.12f;
+                t.x = sg[0] + runLen * frac;
+                t.rng = Math.min((runLen - 8) / 2f, 13);
+                int roll = r.nextInt(10);
+                t.variant = EK_WALKER;
+                if (zone >= 2 && roll == 8) t.variant = EK_SPEEDER;
+                else if (zone >= 2 && roll == 9) t.variant = EK_CHARGER;
+                if (zone >= 3 && roll == 7) t.variant = EK_SPIKY;
+                if (zone >= 3 && roll == 6) t.variant = EK_BOT;
+                out.add(t);
+            }
+        }
+        for (LObj pl : routePlats) {
+            if (r.nextFloat() < 0.3f) {
+                LObj t = new LObj(O_ENEMY, pl.x + 1, pl.y);
+                t.variant = r.nextFloat() < 0.3f ? EK_HOPPER : EK_WALKER;
+                out.add(t);
+            }
+        }
+        for (float[] pt : pits) {
+            if (pt[1] - pt[0] >= 6 && r.nextFloat() < 0.45f) {
+                LObj t = new LObj(O_ENEMY, (pt[0] + pt[1]) / 2f - 2.2f, groundY - 6.5f);
+                t.variant = EK_WINGED;
+                t.rng = (pt[1] - pt[0]) / 2f + 3;
+                out.add(t);
+            }
+        }
+        LObj st = new LObj(O_START, 5, groundY); out.add(st);
+        LObj fl = new LObj(O_FLAG, WW - 5.5f, groundY); out.add(fl);
+        return out;
+    }
+
+    /** Route sanity check for wide levels (logcat only): start/finish runs solid,
+     *  every wide pit carries a crossing aid within jump reach, flag on ground. */
+    void verifyRoute(List<float[]> segs, List<LObj> objs) {
+        try {
+            float WW = COLS * 5f;
+            if (segs.isEmpty() || segs.get(0)[0] > 0.1f || segs.get(0)[1] < 14) Log.w("SNB", "v0.4 route: start run not solid");
+            float[] last = segs.get(segs.size() - 1);
+            if (Math.abs(last[1] - WW) > 0.1f || last[1] - last[0] < 16) Log.w("SNB", "v0.4 route: finish run bad");
+            for (int i = 1; i < segs.size(); i++) {
+                float ps = segs.get(i - 1)[1], pe = segs.get(i)[0];
+                float pw = pe - ps;
+                if (pw <= 0.5f) continue;
+                if (pw > 11.5f) { Log.w("SNB", "v0.4 route: pit too wide " + pw); continue; }
+                if (pw <= 7.5f) continue;   // plain jump
+                boolean aid = false;
+                for (LObj o : objs) {
+                    if ((o.type == O_PLAT || o.type == O_MOVING) && o.x + o.w > ps - 1 && o.x < pe + 1 && o.y > groundY - 6.5f && o.y < groundY) aid = true;
+                    if (o.type == O_SPRING && Math.abs(o.x - (ps - 3.4f)) < 2.5f) aid = true;
+                    if (o.type == O_STAIRS && o.x + o.w > ps - 1 && o.x < ps + 1) aid = true;
+                }
+                if (!aid) Log.w("SNB", "v0.4 route: wide pit at " + ps + " w=" + pw + " has NO aid");
+            }
+        } catch (Exception ignored) {}
+    }
+
+    /** Single-screen build (custom / editor): world is COLS wide, ground is one run. */
     void buildRuntime(List<LObj> objs, int idx) {
+        buildRuntime(objs, idx, null, COLS, null);
+    }
+
+    /** Build all runtime lists from an object list. Used by play, test and the editor mirror. */
+    void buildRuntime(List<LObj> objs, int idx, List<float[]> segs, float ww, List<float[]> lava) {
         curLevel = idx;
         LevelDef d = LEVELS[idx];
         Random r = new Random(d.seed);
         plats.clear(); blocks.clear(); solids.clear(); springs.clear(); hazards.clear();
         coinPs.clear(); spots.clear(); enemies.clear(); props.clear(); structs.clear();
         parts.clear(); clouds.clear(); stars.clear(); amb.clear();
-        flagX = COLS - 5.5f; flagY = groundY; startX = 5; startY = groundY;
+        worldW = ww;
+        groundSegs.clear();
+        if (segs != null) groundSegs.addAll(segs); else groundSegs.add(new float[]{0, ww});
+        lavaPits.clear();
+        if (lava != null) lavaPits.addAll(lava);
+        camX = 0f;
+        flagX = worldW - 5.5f; flagY = groundY; startX = 5; startY = groundY;
         for (LObj o : objs) {
             switch (o.type) {
                 case O_PLAT: case O_MOVING: case O_CONVEYOR: {
@@ -639,9 +895,10 @@ public class GameView extends View {
                 case O_COIN: { CoinP cp = new CoinP(); cp.x = o.x; cp.y = o.y; coinPs.add(cp); break; }
             }
         }
-        for (int i = 0; i < 6; i++) clouds.add(new float[]{ r.nextFloat() * COLS, 6 + r.nextFloat() * 8, 6 + r.nextFloat() * 6, 0.25f + r.nextFloat() * 0.4f });
-        for (int i = 0; i < 60; i++) stars.add(new float[]{ r.nextFloat() * COLS, r.nextFloat() * rows * 0.6f, r.nextFloat() });
+        for (int i = 0; i < 14; i++) clouds.add(new float[]{ r.nextFloat() * worldW, 6 + r.nextFloat() * 8, 6 + r.nextFloat() * 6, 0.25f + r.nextFloat() * 0.4f });
+        for (int i = 0; i < 140; i++) stars.add(new float[]{ r.nextFloat() * worldW, r.nextFloat() * rows * 0.6f, r.nextFloat() });
         hx = startX; hy = startY; prevHy = hy; hvy = 0; hvx = 0; hTargetClear();
+        lastSafeX = startX; lastSafeY = startY; safeClock = 0f;
         hOnGround = true; hFace = true; standPlat = null;
         coyoteT = 0; jumpBufT = 0; invT = 0; spawnFxT = 0.9f;
         levelDone = false; doneT = 0f;
@@ -666,8 +923,8 @@ public class GameView extends View {
             default: e.speed = base * d.speed;
         }
         if (o.rng > 0.5f) { e.minX = o.x - o.rng; e.maxX = o.x + o.rng; }
-        else if (e.kind == EK_WINGED) { e.minX = Math.max(0, o.x - 8); e.maxX = Math.min(COLS - 4.4f, o.x + 8); }
-        else if (o.y >= groundY - 0.1f) { e.minX = 1; e.maxX = COLS - 5.4f; }
+        else if (e.kind == EK_WINGED) { e.minX = Math.max(0, o.x - 8); e.maxX = Math.min(worldW - 4.4f, o.x + 8); }
+        else if (o.y >= groundY - 0.1f) { e.minX = 1; e.maxX = worldW - 5.4f; }
         else {
             e.minX = Math.max(0, o.x - 3); e.maxX = o.x + 3;
             for (Plat pl : plats) {
@@ -680,12 +937,19 @@ public class GameView extends View {
         return e;
     }
 
-    /** Play a level from the map: custom layout if one is saved, else the seeded default. */
+    /** Play a level from the map: custom layout if one is saved (single-screen),
+     *  else the v0.4 wide seeded level (5 screens, pits + aids). */
     void buildLevel(int idx) {
         testMode = false;
         hearts = 3;
+        buildForPlay(idx);
+    }
+    void buildForPlay(int idx) {
         List<LObj> custom = loadCustom(idx);
-        buildRuntime(custom != null ? custom : genSeeded(idx), idx);
+        if (custom != null) { buildRuntime(custom, idx); return; }
+        List<LObj> wide = genWide(idx);
+        verifyRoute(wideSegs, wide);
+        buildRuntime(wide, idx, wideSegs, COLS * 5f, wideLava);
     }
 
     // ================= UPDATE =================
@@ -732,13 +996,13 @@ public class GameView extends View {
     /** Scene life shared by play and the editor: clouds, ambient particles, movers,
      *  springs, enemy animation. (refHx, refHy) is what chargers react to. */
     void updateAmbient(float dt, float refHx, float refHy) {
-        for (float[] cl : clouds) { cl[0] += cl[3] * dt; if (cl[0] > COLS + 8) cl[0] = -10; }
+        for (float[] cl : clouds) { cl[0] += cl[3] * dt; if (cl[0] > worldW + 8) cl[0] = -10; }
         ambClock -= dt;
         if (ambClock <= 0 && amb.size() < 42) {
             ambClock = 0.22f;
             Particle pt = new Particle();
             int z = curLevel / 4;
-            pt.x = (float) Math.random() * COLS;
+            pt.x = (screen == S_LEVEL ? camX : 0) + (float) Math.random() * COLS;
             pt.size = 0.3f + (float) Math.random() * 0.4f;
             if (z == 3) { pt.y = groundY + 2; pt.vy = -4f - (float) Math.random() * 5f; pt.vx = (float) (Math.random() - 0.5) * 1.5f; pt.life = pt.max = 2.2f + (float) Math.random() * 1.6f; pt.color = 0xFFFF8C3A; }
             else if (z == 1) { pt.y = rows - 2; pt.vy = -1.2f - (float) Math.random(); pt.vx = (float) (Math.random() - 0.5); pt.life = pt.max = 4f + (float) Math.random() * 3f; pt.color = 0xFF6FF5E0; }
@@ -786,7 +1050,7 @@ public class GameView extends View {
         if (e.state == 2) {           // shell slide
             e.x += e.dir * 26f * dt;
             if ((int) (time * 10) % 2 == 0) spawnDust(e.x + 2, e.surfY);
-            if (e.x < 1 || e.x > COLS - 5) { e.dir *= -1; e.x = Math.max(1, Math.min(COLS - 5, e.x)); }
+            if (e.x < 1 || e.x > worldW - 5) { e.dir *= -1; e.x = Math.max(1, Math.min(worldW - 5, e.x)); }
             e.stateT -= dt;
             if (e.stateT <= 0) { e.state = 1; e.stateT = 0.8f; }
             return;
@@ -860,7 +1124,7 @@ public class GameView extends View {
         }
         hx += hvx * dt;
         if (hx < 1.5f) { hx = 1.5f; hvx = Math.max(0, hvx); }
-        if (hx > COLS - 2.5f) { hx = COLS - 2.5f; hvx = Math.min(0, hvx); }
+        if (hx > worldW - 2.5f) { hx = worldW - 2.5f; hvx = Math.min(0, hvx); }
         if (hOnGround && Math.abs(hvx) > 3 && (int) (time * 9) % 3 == 0) spawnDust(hx - Math.signum(hvx) * 1.2f, hy);
         // ----- jumping: buffering + coyote -----
         if (jumpBufT > 0) jumpBufT -= dt;
@@ -871,13 +1135,13 @@ public class GameView extends View {
             for (int i = 0; i < 4; i++) spawnDust(hx + (i - 1.5f) * 0.5f, hy);
         }
         if (!jumpHeld && !jumpCutDone && hvy < -10f) { hvy = -10f; jumpCutDone = true; }  // variable height
-        if (padD && !hOnGround) hvy = Math.max(hvy, 34f);                                 // fast-fall / dive
-        // ----- gravity + floor -----
+        if ((padD || padBDown) && !hOnGround) hvy = Math.max(hvy, 34f);                   // fast-fall / dive (D-pad down or B)
+        // ----- gravity + floor (ground only exists over a ground segment in v0.4) -----
         prevHy = hy;
         hvy += 62f * dt;
         if (hvy > 46f) hvy = 46f;
         hy += hvy * dt;
-        float floor = groundY; Plat floorPlat = null; Spring floorSpring = null;
+        float floor = overGround(hx) ? groundY : 1e9f; Plat floorPlat = null; Spring floorSpring = null;
         for (Plat pl : plats) {
             if (hx > pl.x - 1 && hx < pl.x + pl.w + 1 && pl.y >= prevHy - 0.6f && pl.y < floor) { floor = pl.y; floorPlat = pl; }
         }
@@ -916,8 +1180,17 @@ public class GameView extends View {
                 else { hx = s.x + 4.3f; hvx = Math.max(0, hvx); }
             }
         }
-        hx = Math.max(1.5f, Math.min(COLS - 2.5f, hx));
-        hy = Math.min(hy, groundY);
+        hx = Math.max(1.5f, Math.min(worldW - 2.5f, hx));
+        // ----- v0.4: track the last safe ground spot; falling into a pit costs a heart -----
+        if (hOnGround && standPlat == null && overGround(hx)) {
+            safeClock += dt;
+            if (safeClock >= 0.5f) { lastSafeX = hx; lastSafeY = groundY; safeClock = 0f; }
+        } else safeClock = 0f;
+        if (hy > rows + 2) { pitFall(); return; }
+        // ----- camera follows the hero (snaps instantly after a respawn) -----
+        float camTarget = Math.max(0, Math.min(Math.max(0, worldW - COLS), hx - COLS * 0.40f));
+        camX += (camTarget - camX) * Math.min(1f, dt * 7f);
+        if (worldW <= COLS) camX = 0f;
         // ----- blocks anim, coins, hazards, enemies -----
         for (CoinP cp : coinPs) {
             if (!cp.got && Math.abs(hx - cp.x) < 1.7f && hy > cp.y - 3.4f && hy < cp.y + 1.6f) {
@@ -957,6 +1230,32 @@ public class GameView extends View {
     }
     void releaseJump() { jumpHeld = false; }
 
+    /** True when cell-x is over a solid ground segment (not a pit). */
+    boolean overGround(float x) {
+        for (float[] sg : groundSegs) if (x >= sg[0] - 0.4f && x <= sg[1] + 0.4f) return true;
+        return false;
+    }
+
+    /** Fell into a pit: lose a heart, respawn at the last safe ground spot with
+     *  brief invincibility and a camera snap. 0 hearts = full level restart. */
+    void pitFall() {
+        hearts--;
+        for (int i = 0; i < 8; i++) spawnSpark(lastSafeX, lastSafeY - 2.4f, 0xFFE63946);
+        if (hearts <= 0) {
+            showToast("DOWN THE PIT! TRY AGAIN");
+            hearts = 3;
+            if (testMode) buildRuntime(edObjs, curLevel);
+            else buildForPlay(curLevel);
+            return;
+        }
+        showToast("OUCH! " + hearts + (hearts == 1 ? " HEART" : " HEARTS") + " LEFT");
+        hx = lastSafeX; hy = lastSafeY; prevHy = hy;
+        hvx = 0; hvy = 0; hOnGround = true; standPlat = null;
+        invT = 1.5f; spawnFxT = 0.9f;
+        camX = Math.max(0, Math.min(Math.max(0, worldW - COLS), hx - COLS * 0.40f));
+        clearPad();
+    }
+
     void heroHurt(float fromX) {
         if (invT > 0 || levelDone) return;
         hearts--;
@@ -967,8 +1266,8 @@ public class GameView extends View {
         if (hearts <= 0) {
             showToast("OUCH! TRY AGAIN");
             hearts = 3;
-            List<LObj> custom = testMode ? edObjs : loadCustom(curLevel);
-            buildRuntime(custom != null ? custom : genSeeded(curLevel), curLevel);
+            if (testMode) buildRuntime(edObjs, curLevel);
+            else buildForPlay(curLevel);
         } else {
             showToast("OUCH! " + hearts + (hearts == 1 ? " HEART" : " HEARTS") + " LEFT");
         }
@@ -1109,6 +1408,8 @@ public class GameView extends View {
                 int id = e.getPointerId(idx);
                 float x = e.getX(idx), y = e.getY(idx);
                 if (padJump.contains(x, y)) { ptrJump = id; padJ = true; pressJump(); return true; }
+                if (padUp.contains(x, y)) { ptrUp = id; padU = true; pressJump(); return true; }
+                if (padB.contains(x, y)) { ptrB = id; padBDown = true; return true; }
                 if (padLeft.contains(x, y)) { ptrLeft = id; padL = true; return true; }
                 if (padRight.contains(x, y)) { ptrRight = id; padR = true; return true; }
                 if (padDown.contains(x, y)) { ptrDown = id; padD = true; return true; }
@@ -1128,14 +1429,19 @@ public class GameView extends View {
             }
             case MotionEvent.ACTION_UP: case MotionEvent.ACTION_POINTER_UP: case MotionEvent.ACTION_CANCEL: {
                 int id = (act == MotionEvent.ACTION_CANCEL) ? -99 : e.getPointerId(idx);
-                if (id == ptrJump || id == -99) { ptrJump = -1; padJ = false; releaseJump(); }
+                if (id == ptrJump || id == -99) { ptrJump = -1; padJ = false; if (ptrUp == -1) releaseJump(); }
+                if (id == ptrUp || id == -99) { ptrUp = -1; padU = false; if (ptrJump == -1) releaseJump(); }
+                if (id == ptrB || id == -99) { ptrB = -1; padBDown = false; }
                 if (id == ptrLeft || id == -99) { ptrLeft = -1; padL = false; }
                 if (id == ptrRight || id == -99) { ptrRight = -1; padR = false; }
                 if (id == ptrDown || id == -99) { ptrDown = -1; padD = false; }
                 if (act == MotionEvent.ACTION_UP && !dragged && System.currentTimeMillis() - downT < 400) {
                     float x = e.getX(idx), y = e.getY(idx);
-                    if (!padJump.contains(x, y) && !padLeft.contains(x, y) && !padRight.contains(x, y) && !padDown.contains(x, y))
-                        tapPlayWorld(x / C, y / C, x, y);
+                    boolean onPad = padJump.contains(x, y) || padLeft.contains(x, y) || padRight.contains(x, y)
+                            || padDown.contains(x, y) || padUp.contains(x, y) || padB.contains(x, y);
+                    // deck pills (btnMap / btnAppsLvl) are NOT pad buttons: tapPlayWorld checks them by px first
+                    if (!onPad || btnMap.contains(x, y) || btnAppsLvl.contains(x, y))
+                        tapPlayWorld(x / C + camX, y / C, x, y);
                 }
                 if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) { downT = 0; dragged = false; }
                 return true;
@@ -1368,7 +1674,7 @@ public class GameView extends View {
 
     // ---- editor geometry (computed in draw, reused by touch) ----
     float trayTop() { return H - trayH() * trayAnim; }
-    float trayH() { return C * 9.6f; }
+    float trayH() { return Math.max(C * 9.6f, deckH * 0.94f); }   // fills the reserved deck space
     float tabH() { return C * 2.3f; }
     float itemBox() { return C * 5.6f; }
 
@@ -1614,6 +1920,7 @@ public class GameView extends View {
 
     // ================= LOAD SCREEN =================
     void drawLoad(Canvas cv) {
+        int rows = rowsFull;   // load screen stays full-screen (v0.4)
         rect(cv, 0, 0, COLS, rows, 0xFF0B1030);
         Random r = new Random(42);
         for (int i = 0; i < 70; i++) {
@@ -1655,6 +1962,7 @@ public class GameView extends View {
 
     // ================= WORLD MAP =================
     void drawMap(Canvas cv) {
+        int rows = rowsFull;   // world map stays full-screen (v0.4)
         if (bgMapBmp != null) {
             bmpSrc.set(0, 0, bgMapBmp.getWidth(), bgMapBmp.getHeight());
             bmpDst.set(0, 0, W, H);
@@ -1855,16 +2163,29 @@ public class GameView extends View {
         }
     }
 
+    /** v0.4 draw culling: is a world-space span inside the camera window (+margin)? */
+    boolean onCam(float cam, float x, float w) {
+        return x + w >= cam - 5 && x <= cam + COLS + 5;
+    }
+
     // ================= LEVEL SCENE (shared by play + editor) =================
+    // v0.4 layers: sky (screen space) -> background bitmap at 0.35x parallax ->
+    // hills at 0.6x (fallback art only) -> world objects at 1.0x, all clipped by
+    // the caller to the game viewport. Editor passes edit=true (camera locked at 0).
     void drawScene(Canvas cv, boolean edit) {
         LevelDef d = LEVELS[curLevel];
         int zone = curLevel / 4;
+        float cam = edit ? 0f : camX;
         Bitmap bg = bgZone[zone];
         if (bg != null) {
             float m = W * 0.035f;
-            float off = ((edit ? startX : hx) / (float) COLS - 0.5f) * W * 0.03f;
+            float bw = W + 2 * m;
+            float shift = (cam * 0.35f * C) % bw;
+            if (shift < 0) shift += bw;
             bmpSrc.set(0, 0, bg.getWidth(), bg.getHeight());
-            bmpDst.set(-m - off, 0, W + m - off, H);
+            bmpDst.set(-m - shift, 0, -m - shift + bw, viewH);
+            cv.drawBitmap(bg, bmpSrc, bmpDst, bmpPaint);
+            bmpDst.set(-m - shift + bw, 0, -m - shift + 2 * bw, viewH);
             cv.drawBitmap(bg, bmpSrc, bmpDst, bmpPaint);
             rect(cv, 0, 0, COLS, rows, 0x14000000);
         } else {
@@ -1877,65 +2198,91 @@ public class GameView extends View {
                         (int) (Color.blue(d.skyA) + (Color.blue(d.skyB) - Color.blue(d.skyA)) * f));
                 rect(cv, 0, i * rows / bands, COLS, rows / bands + 1.2f, col);
             }
-            if (curLevel >= 4) for (float[] s : stars) {
-                float tw = 0.35f + 0.3f * (float) Math.sin(time * 2 + s[2] * 9);
-                rect(cv, s[0], s[1], tw, tw, 0xFFDCE9FF);
-            } else {
+            if (curLevel < 4) {
                 rect(cv, COLS - 10, 7, 5, 5, 0xFFFFD23F); rect(cv, COLS - 9.3f, 7.7f, 3.6f, 3.6f, 0xFFFFE97A);
             }
+            // mid hills layer at 0.6x parallax
+            cv.save();
+            cv.translate(-cam * 0.6f * C, 0);
             Random hr = new Random(d.seed);
-            for (int i = 0; i < 4; i++) {
-                float hx0 = hr.nextFloat() * COLS - 6, hw = 12 + hr.nextFloat() * 10, hh = 4 + hr.nextFloat() * 4;
+            for (int i = 0; i < 14; i++) {
+                float hx0 = hr.nextFloat() * worldW - 6, hw = 12 + hr.nextFloat() * 10, hh = 4 + hr.nextFloat() * 4;
+                if (!onCam(cam * 0.6f, hx0, hw)) continue;
                 for (int sIdx = 0; sIdx < 4; sIdx++) {
                     float inset = sIdx * hw * 0.14f, top = groundY - hh + sIdx * hh * 0.25f;
                     rect(cv, hx0 + inset, top, hw - inset * 2, groundY - top, d.hill);
                 }
             }
+            cv.restore();
         }
-        if (zone == 1 || zone == 4) for (float[] s : stars) {
+        // ---- world layer (1.0x) ----
+        cv.save();
+        cv.translate(-cam * C, 0);
+        if (zone == 1 || zone == 4 || (bg == null && curLevel >= 4)) for (float[] s : stars) {
+            if (!onCam(cam, s[0], 1)) continue;
             float tw = 0.3f + 0.28f * (float) Math.sin(time * 2 + s[2] * 9);
             rect(cv, s[0], s[1], tw, tw, 0xFFDCE9FF);
         }
         if (zone == 0 || zone == 2) for (float[] cl : clouds) {
+            if (!onCam(cam, cl[0], cl[2])) continue;
             rect(cv, cl[0], cl[1], cl[2], 1.5f, 0x59FFFFFF);
             rect(cv, cl[0] + cl[2] * 0.25f, cl[1] - 0.9f, cl[2] * 0.5f, 0.9f, 0x59FFFFFF);
         }
         // stairs / slopes (behind platforms)
-        for (LObj s : structs) { if (s.type == O_STAIRS) drawStairs(cv, s, d); else drawSlope(cv, s, d); }
+        for (LObj s : structs) {
+            if (!onCam(cam, s.x, s.w)) continue;
+            if (s.type == O_STAIRS) drawStairs(cv, s, d); else drawSlope(cv, s, d);
+        }
         // platforms (+ conveyor arrows / mover rails)
         for (Plat pl : plats) {
             if (pl.ghost) continue;
+            if (!onCam(cam, pl.x, pl.w)) continue;
             drawPlatform(cv, pl, d);
             if (pl.dyn == 3) drawConveyorArrows(cv, pl);
             if (pl.dyn == 1 || pl.dyn == 2) drawMoverRail(cv, pl);
         }
-        // ground
-        rect(cv, 0, groundY, COLS, 1, d.grass);
-        rect(cv, 0, groundY + 1, COLS, 0.5f, Color.rgb(Color.red(d.grass) / 2, Color.green(d.grass) / 2, Color.blue(d.grass) / 2));
-        for (int gx = 0; gx < COLS; gx += 2) {
-            for (float gy = groundY + 1.5f; gy < rows; gy += 1.6f) {
-                int col = ((gx / 2 + (int) (gy * 2)) % 2 == 0) ? d.dirtA : d.dirtB;
-                rect(cv, gx, gy, 2, 1.6f, col);
+        // ground: pit shafts first, then each solid segment
+        float prevEnd = 0;
+        for (float[] sg : groundSegs) {
+            if (sg[0] > prevEnd + 0.1f && onCam(cam, prevEnd, sg[0] - prevEnd)) drawPitShaft(cv, prevEnd, sg[0], d);
+            prevEnd = Math.max(prevEnd, sg[1]);
+        }
+        if (prevEnd < worldW - 0.1f && onCam(cam, prevEnd, worldW - prevEnd)) drawPitShaft(cv, prevEnd, worldW, d);
+        for (float[] lp : lavaPits) if (onCam(cam, lp[0], lp[1] - lp[0])) drawPitLava(cv, lp[0], lp[1]);
+        for (float[] sg : groundSegs) {
+            if (!onCam(cam, sg[0], sg[1] - sg[0])) continue;
+            int gx0 = (int) Math.floor(sg[0]), gx1 = (int) Math.ceil(sg[1]);
+            rect(cv, sg[0], groundY, sg[1] - sg[0], 1, d.grass);
+            rect(cv, sg[0], groundY + 1, sg[1] - sg[0], 0.5f, Color.rgb(Color.red(d.grass) / 2, Color.green(d.grass) / 2, Color.blue(d.grass) / 2));
+            for (int gx = gx0; gx < gx1; gx += 2) {
+                for (float gy = groundY + 1.5f; gy < rows; gy += 1.6f) {
+                    int col = ((gx / 2 + (int) (gy * 2)) % 2 == 0) ? d.dirtA : d.dirtB;
+                    rect(cv, gx, gy, 2, 1.6f, col);
+                }
             }
+            for (int gx = gx0; gx < gx1; gx++) {
+                int hsh = (gx * 37 + d.seed * 11) % 9;
+                if (hsh == 0) rect(cv, gx + 0.3f, groundY + 2.2f + (gx % 3), 0.7f, 0.45f, d.dirtB);
+                else if (hsh == 3) rect(cv, gx + 0.15f, groundY + 4.4f, 1.3f, 0.4f, d.dirtB);
+                if (zone == 3) { if (gx % 4 == 0) rect(cv, gx + 0.35f, groundY + 0.3f, 0.3f, 0.3f, 0xFF2A2A33); }
+                else if (zone == 1 || zone == 4) { if (hsh == 5) rect(cv, gx + 0.4f, groundY - 0.35f, 0.22f, 0.35f, 0xFF6FF5E0); }
+                else if (hsh == 6) { rect(cv, gx + 0.2f, groundY - 0.5f, 0.18f, 0.5f, d.grass); rect(cv, gx + 0.55f, groundY - 0.7f, 0.18f, 0.7f, d.grass); }
+            }
+            // dark lip on pit edges so the drop reads clearly
+            if (sg[0] > 0.2f) rect(cv, sg[0], groundY, 0.45f, 2.2f, 0x55000000);
+            if (sg[1] < worldW - 0.2f) rect(cv, sg[1] - 0.45f, groundY, 0.45f, 2.2f, 0x55000000);
         }
-        for (int gx = 0; gx < COLS; gx++) {
-            int hsh = (gx * 37 + d.seed * 11) % 9;
-            if (hsh == 0) rect(cv, gx + 0.3f, groundY + 2.2f + (gx % 3), 0.7f, 0.45f, d.dirtB);
-            else if (hsh == 3) rect(cv, gx + 0.15f, groundY + 4.4f, 1.3f, 0.4f, d.dirtB);
-            if (zone == 3) { if (gx % 4 == 0) rect(cv, gx + 0.35f, groundY + 0.3f, 0.3f, 0.3f, 0xFF2A2A33); }
-            else if (zone == 1 || zone == 4) { if (hsh == 5) rect(cv, gx + 0.4f, groundY - 0.35f, 0.22f, 0.35f, 0xFF6FF5E0); }
-            else if (hsh == 6) { rect(cv, gx + 0.2f, groundY - 0.5f, 0.18f, 0.5f, d.grass); rect(cv, gx + 0.55f, groundY - 0.7f, 0.18f, 0.7f, d.grass); }
-        }
-        for (Prop pr : props) drawProp(cv, pr, zone);
-        for (Solid s : solids) drawSolid(cv, s.x, s.y);
-        for (Spring s : springs) drawSpring(cv, s.x, s.y, s.anim);
-        for (Haz hz : hazards) drawHazard(cv, hz, d);
-        for (Block b : blocks) drawBlock(cv, b);
-        for (CoinP cp : coinPs) if (!cp.got) drawCoinAt(cv, cp.x, cp.y);
-        for (IconSpot s : spots) drawIconSpot(cv, s);
-        drawFlagAt(cv, flagX, flagY);
+        for (Prop pr : props) { if (onCam(cam, pr.x, 2)) drawProp(cv, pr, zone); }
+        for (Solid s : solids) { if (onCam(cam, s.x, 3)) drawSolid(cv, s.x, s.y); }
+        for (Spring s : springs) { if (onCam(cam, s.x, 3)) drawSpring(cv, s.x, s.y, s.anim); }
+        for (Haz hz : hazards) { if (onCam(cam, hz.x, hz.w + 3)) drawHazard(cv, hz, d); }
+        for (Block b : blocks) { if (onCam(cam, b.x, 3)) drawBlock(cv, b); }
+        for (CoinP cp : coinPs) if (!cp.got && onCam(cam, cp.x, 1)) drawCoinAt(cv, cp.x, cp.y);
+        for (IconSpot s : spots) { if (onCam(cam, s.x, 5)) drawIconSpot(cv, s); }
+        if (onCam(cam, flagX, 5)) drawFlagAt(cv, flagX, flagY);
         if (edit) drawStartMarker(cv, startX, startY);
         for (Enemy e : enemies) {
+            if (!onCam(cam, e.x, 4.4f)) continue;
             drawEnemy(cv, e);
             if (e.bubble != null && e.bubbleT > 0) {
                 float bx = (e.x + 2.2f) * C, by = (e.feetY(time) - 6.4f) * C;
@@ -1957,34 +2304,66 @@ public class GameView extends View {
             int col = Color.argb(a, Color.red(pt.color), Color.green(pt.color), Color.blue(pt.color));
             rect(cv, pt.x - pt.size / 2, pt.y - pt.size / 2, pt.size, pt.size, col);
         }
+        cv.restore();
+    }
+
+    /** A pit: dark shaft from the ground line to below the viewport, rocky walls. */
+    void drawPitShaft(Canvas cv, float x0, float x1, LevelDef d) {
+        rect(cv, x0, groundY, x1 - x0, rows - groundY + 2, 0xFF04060B);
+        rect(cv, x0, groundY, 0.5f, rows - groundY, 0xFF0D1420);
+        rect(cv, x1 - 0.5f, groundY, 0.5f, rows - groundY, 0xFF0D1420);
+        for (float gy = groundY + 2.5f; gy < rows; gy += 2.7f) {
+            rect(cv, x0 + 0.6f, gy, 0.5f, 0.4f, 0xFF1A2436);
+            rect(cv, x1 - 1.1f, gy + 1.2f, 0.5f, 0.4f, 0xFF1A2436);
+        }
+    }
+
+    /** Animated lava pool at the bottom of a pit (visual only — the fall is what costs the heart). */
+    void drawPitLava(Canvas cv, float x0, float x1) {
+        float y = rows - 1.5f, w = x1 - x0;
+        rect(cv, x0, y, w, 1.5f, 0xFF8A2A0A);
+        float w1 = (float) Math.sin(time * 2.4f + x0) * 0.08f;
+        rect(cv, x0, y, w, 0.6f + w1, 0xFFFF5A1C);
+        rect(cv, x0, y, w, 0.26f, 0xFFFF9F1C);
+        for (float bx = x0 + 0.6f; bx < x1 - 0.4f; bx += 1.9f) {
+            float bub = (float) Math.abs(Math.sin(time * 1.8f + bx * 2.3f));
+            rect(cv, bx, y - 0.3f * bub, 0.5f, 0.3f * bub + 0.1f, 0xFFFFD23F);
+        }
     }
 
     void drawLevel(Canvas cv) {
+        // ---- game viewport (top ~76%): world rendering is clipped to this rect ----
+        cv.save();
+        cv.clipRect(0, 0, W, viewH);
         drawScene(cv, false);
         // HERO LAST — always on top of platforms, props and enemies (v0.3)
         int frame = !hOnGround ? 2 : (Math.abs(hvx) > 0.6f ? ((int) hLegPh % 2 == 0 ? 1 : 3) : 0);
+        cv.save();
+        cv.translate(-camX * C, 0);
         drawHero(cv, hx, hy, hFace, frame);
+        cv.restore();
         drawEdgeArrow(cv);
+        cv.restore();
+        // ---- screen space: HUD + the dedicated controller deck below ----
         drawHUD(cv);
-        pixelButton(cv, btnMap, W * 0.03f, C * 5.4f, W * 0.24f, C * 3f, testMode ? "EDIT" : "MAP", 0xFF2EC4B6, 0xFF062A28);
-        pixelButton(cv, btnAppsLvl, W * 0.73f, C * 5.4f, W * 0.24f, C * 3f, "APPS", 0xFFFF9F1C, 0xFF331D00);
         if (testMode) text(cv, "TEST MODE", COLS / 2f, 6.6f, 1.2f, 0xFFFF9F1C, Paint.Align.CENTER);
-        drawPad(cv);
+        drawDeck(cv);
         if (levelDone) bigTitle(cv, "COURSE CLEAR!", COLS / 2f, rows * 0.36f, 3.2f, 0xFFFFD23F, 0xFF8A4B00);
     }
 
-    /** Belt-and-braces: if the hero is ever off the visible area, point at him. */
+    /** Belt-and-braces: if the hero is ever off the visible viewport, point at him.
+     *  (Mostly the pit-fall case now: he drops below the viewport bottom.) */
     void drawEdgeArrow(Canvas cv) {
-        float hxPx = hx * C, hyPx = hy * C;
-        if (hxPx >= 0 && hxPx <= W && hyPx >= 0 && hyPx <= H) return;
+        float hxPx = (hx - camX) * C, hyPx = hy * C;
+        if (hxPx >= 0 && hxPx <= W && hyPx >= 0 && hyPx <= viewH) return;
         float ax = Math.max(C * 1.5f, Math.min(W - C * 1.5f, hxPx));
-        float ay = Math.max(C * 6f, Math.min(H - C * 10f, hyPx));
+        float ay = Math.max(C * 6f, Math.min(viewH - C * 2.5f, hyPx));
         float bob = (float) Math.sin(time * 6) * C * 0.3f;
         int col = 0xFFFFD23F;
         if (hyPx < 0) { // above screen: arrow up
             rectPx(cv, ax - C * 0.25f, ay + bob, C * 0.5f, C * 1.4f, col);
             rectPx(cv, ax - C * 0.7f, ay + bob - C * 0.7f, C * 1.4f, C * 0.7f, col);
-        } else if (hyPx > H) {
+        } else if (hyPx > viewH) {
             rectPx(cv, ax - C * 0.25f, ay + bob - C * 1.4f, C * 0.5f, C * 1.4f, col);
             rectPx(cv, ax - C * 0.7f, ay + bob, C * 1.4f, C * 0.7f, col);
         } else if (hxPx < 0) {
@@ -1996,47 +2375,76 @@ public class GameView extends View {
         }
     }
 
-    // ================= GAMEPAD =================
-    void drawPadButton(Canvas cv, RectF r, boolean pressed, String glyph, int accent) {
-        float inset = pressed ? 3f : 0f;
-        rectPx(cv, r.left + 4, r.top + 5, r.width(), r.height(), 0x59000000);
-        rectPx(cv, r.left + inset, r.top + inset, r.width() - inset * 2, r.height() - inset * 2, pressed ? 0xC22EC4B6 : 0x8A141C2E);
-        rectPx(cv, r.left + inset, r.top + inset, r.width() - inset * 2, 4, pressed ? 0xAAFFFFFF : 0x55FFFFFF);
-        p.setColor(accent); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(3);
-        cv.drawRect(r.left + inset + 2, r.top + inset + 2, r.right - inset - 2, r.bottom - inset - 2, p);
-        p.setStyle(Paint.Style.FILL);
-        float cx = r.centerX(), cy = r.centerY(), s = r.width() * 0.20f;
-        int gc = pressed ? 0xFF062A28 : 0xFFFFFFFF;
-        if ("L".equals(glyph)) {
-            rectPx(cv, cx - s * 0.2f, cy - s * 1.1f, s * 0.75f, s * 2.2f, gc);
-            rectPx(cv, cx - s * 1.05f, cy - s * 0.62f, s * 0.85f, s * 1.24f, gc);
-            rectPx(cv, cx - s * 1.7f, cy - s * 0.28f, s * 0.65f, s * 0.56f, gc);
-        } else if ("R".equals(glyph)) {
-            rectPx(cv, cx - s * 0.55f, cy - s * 1.1f, s * 0.75f, s * 2.2f, gc);
-            rectPx(cv, cx + s * 0.2f, cy - s * 0.62f, s * 0.85f, s * 1.24f, gc);
-            rectPx(cv, cx + s * 1.05f, cy - s * 0.28f, s * 0.65f, s * 0.56f, gc);
-        } else if ("D".equals(glyph)) {
-            rectPx(cv, cx - s * 1.1f, cy - s * 0.55f, s * 2.2f, s * 0.75f, gc);
-            rectPx(cv, cx - s * 0.62f, cy + s * 0.2f, s * 1.24f, s * 0.85f, gc);
-            rectPx(cv, cx - s * 0.28f, cy + s * 1.05f, s * 0.56f, s * 0.65f, gc);
-        }
+    // ================= SNES CONTROLLER DECK (v0.4) =================
+    void roundRectPx(Canvas cv, float x, float y, float w, float h, float r, int color) {
+        p.setColor(color); p.setStyle(Paint.Style.FILL);
+        cv.drawRoundRect(new RectF(x, y, x + w, y + h), r, r, p);
     }
-    void drawPad(Canvas cv) {
-        drawPadButton(cv, padLeft, padL, "L", 0xFF2EC4B6);
-        drawPadButton(cv, padRight, padR, "R", 0xFF2EC4B6);
-        drawPadButton(cv, padDown, padD, "D", 0xFF9FD8FF);
-        // JUMP: big round-feel A button
-        RectF r = padJump;
-        float inset = padJ ? 4f : 0f;
-        p.setColor(0x59000000); p.setStyle(Paint.Style.FILL);
-        cv.drawOval(new RectF(r.left + 4, r.top + 6, r.right + 4, r.bottom + 6), p);
-        p.setColor(padJ ? 0xD8FF9F1C : 0xA8B3540A);
-        cv.drawOval(new RectF(r.left + inset, r.top + inset, r.right - inset, r.bottom - inset), p);
-        p.setColor(0xFFFFD23F); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(4);
-        cv.drawOval(new RectF(r.left + inset + 3, r.top + inset + 3, r.right - inset - 3, r.bottom - inset - 3), p);
-        p.setStyle(Paint.Style.FILL);
-        textPx(cv, "A", r.centerX(), r.centerY() + r.height() * 0.16f, r.height() * 0.44f, padJ ? 0xFF331D00 : 0xFFFFFFFF, Paint.Align.CENTER);
-        textPx(cv, "JUMP", r.centerX(), r.bottom + C * 1.15f, C * 0.95f, 0xCCFFFFFF, Paint.Align.CENTER);
+    void circlePx(Canvas cv, float cx, float cy, float r, int color) {
+        p.setColor(color); p.setStyle(Paint.Style.FILL);
+        cv.drawCircle(cx, cy, r, p);
+    }
+
+    /** The dedicated control deck: a classic SNES gamepad in its own panel below
+     *  the game viewport. D-pad cross left, purple diamond right, SELECT/START
+     *  pills in the centre. Nothing here ever overlaps the game. */
+    void drawDeck(Canvas cv) {
+        // deck backdrop (dark charcoal) + gold seam under the viewport
+        rectPx(cv, 0, viewH, W, deckH, 0xFF1B1B21);
+        rectPx(cv, 0, viewH, W, 4, 0xFFFFD23F);
+        // controller body: light retro grey, rounded
+        float bx = W * 0.025f, by = viewH + deckH * 0.07f, bw = W * 0.95f, bh = deckH * 0.86f;
+        roundRectPx(cv, bx + 4, by + 6, bw, bh, C * 1.6f, 0xFF0A0A0E);
+        roundRectPx(cv, bx, by, bw, bh, C * 1.6f, 0xFFC7C7CE);
+        roundRectPx(cv, bx, by, bw, bh * 0.16f, C * 1.6f, 0xFFDCDCE2);
+        textPx(cv, "SUPER NEXUS", W / 2f, by + bh * 0.30f, C * 1.05f, 0xFF6A6A75, Paint.Align.CENTER);
+        // ---- D-pad: a real plus-shaped cross ----
+        float cx = dpadCx, cy = dpadCy, a = dpadArm, t = dpadThick;
+        circlePx(cv, cx, cy, a * 1.06f, 0xFFB4B4BC);   // recess ring
+        int crossCol = 0xFF2B2B33, crossHi = 0xFF45454F;
+        // shadow, then vertical + horizontal bars
+        roundRectPx(cv, cx - t / 2 + 3, cy - a + 4, t, a * 2, t * 0.28f, 0xFF101014);
+        roundRectPx(cv, cx - a + 3, cy - t / 2 + 4, a * 2, t, t * 0.28f, 0xFF101014);
+        roundRectPx(cv, cx - t / 2, cy - a, t, a * 2, t * 0.28f, crossCol);
+        roundRectPx(cv, cx - a, cy - t / 2, a * 2, t, t * 0.28f, crossCol);
+        roundRectPx(cv, cx - t / 2, cy - a, t, t * 0.4f, t * 0.28f, crossHi);
+        // pressed arms shade darker
+        if (padL) roundRectPx(cv, cx - a, cy - t / 2, a - t / 2, t, t * 0.28f, 0xFF15151B);
+        if (padR) roundRectPx(cv, cx + t / 2, cy - t / 2, a - t / 2, t, t * 0.28f, 0xFF15151B);
+        if (padU) roundRectPx(cv, cx - t / 2, cy - a, t, a - t / 2, t * 0.28f, 0xFF15151B);
+        if (padD) roundRectPx(cv, cx - t / 2, cy + t / 2, t, a - t / 2, t * 0.28f, 0xFF15151B);
+        circlePx(cv, cx, cy, t * 0.30f, 0xFF3D3D47);
+        // arm direction ticks
+        int tick = 0xFF8E8E99;
+        rectPx(cv, cx - a + t * 0.22f, cy - t * 0.16f, t * 0.34f, t * 0.32f, tick);
+        rectPx(cv, cx + a - t * 0.56f, cy - t * 0.16f, t * 0.34f, t * 0.32f, tick);
+        rectPx(cv, cx - t * 0.16f, cy - a + t * 0.22f, t * 0.32f, t * 0.34f, tick);
+        rectPx(cv, cx - t * 0.16f, cy + a - t * 0.56f, t * 0.32f, t * 0.34f, tick);
+        // ---- action diamond: X/Y light lavender, A/B deep purple (US SNES) ----
+        drawActionBtn(cv, btnXX, btnXY, btnR, false, 0xFFB9A8E8, 0xFF8F7CC9, "X", false);
+        drawActionBtn(cv, btnYX, btnYY, btnR, false, 0xFFB9A8E8, 0xFF8F7CC9, "Y", false);
+        drawActionBtn(cv, btnAX, btnAY, btnR, padJ, 0xFF5B3E99, 0xFF3E2A6B, "A", true);
+        drawActionBtn(cv, btnBX, btnBY, btnR, padBDown, 0xFF6A4AA8, 0xFF4A3280, "B", true);
+        textPx(cv, "JUMP", btnAX + btnR + C * 0.4f, btnAY + C * 0.35f, C * 0.8f, 0xFF6A6A75, Paint.Align.LEFT);
+        textPx(cv, "DIVE", btnBX + btnR + C * 0.4f, btnBY + C * 0.35f, C * 0.8f, 0xFF6A6A75, Paint.Align.LEFT);
+        // ---- centre pills: SELECT = ALL APPS, START = MAP ----
+        drawPill(cv, btnAppsLvl, "SELECT");
+        drawPill(cv, btnMap, testMode ? "EDIT" : "START");
+        textPx(cv, "APPS", btnAppsLvl.centerX(), btnAppsLvl.bottom + C * 1.05f, C * 0.78f, 0xFF6A6A75, Paint.Align.CENTER);
+        textPx(cv, testMode ? "EDITOR" : "MAP", btnMap.centerX(), btnMap.bottom + C * 1.05f, C * 0.78f, 0xFF6A6A75, Paint.Align.CENTER);
+    }
+    void drawActionBtn(Canvas cv, float cx, float cy, float r, boolean pressed, int col, int edge, String label, boolean dark) {
+        float sink = pressed ? r * 0.08f : 0f;
+        circlePx(cv, cx + 3, cy + 5, r, 0xFF9A9AA3);
+        circlePx(cv, cx, cy + sink, r, pressed ? edge : col);
+        circlePx(cv, cx, cy + sink, r * 0.78f, pressed ? col : edge);
+        circlePx(cv, cx - r * 0.18f, cy - r * 0.22f + sink, r * 0.52f, col);
+        textPx(cv, label, cx, cy + r * 0.34f + sink, r * 0.92f, dark ? 0xFFFFFFFF : 0xFF3E2A6B, Paint.Align.CENTER);
+    }
+    void drawPill(Canvas cv, RectF r, String label) {
+        roundRectPx(cv, r.left + 2, r.top + 3, r.width(), r.height(), r.height() / 2f, 0xFF8E8E99);
+        roundRectPx(cv, r.left, r.top, r.width(), r.height(), r.height() / 2f, 0xFF5A5A64);
+        textPx(cv, label, r.centerX(), r.top - C * 0.35f, C * 0.8f, 0xFF6A6A75, Paint.Align.CENTER);
     }
 
     // ================= OBJECT DRAWING =================
@@ -2465,6 +2873,17 @@ public class GameView extends View {
         text(cv, "TIME", COLS * 0.76f, 2f, 1.15f, 0xFF9FB6D8, Paint.Align.LEFT);
         text(cv, clk, COLS * 0.76f, 4.05f, 1.5f, 0xFFFFFFFF, Paint.Align.LEFT);
         for (int i = 0; i < 3; i++) drawHeart(cv, COLS - 4.6f + i * 1.55f, 2.6f, i < hearts);
+        // v0.4 progress bar: hero position through the level, flag at the end
+        float pbW = W * 0.92f, pbX = W * 0.04f, pbY = C * 5.35f, pbH = C * 0.55f;
+        rectPx(cv, pbX - 2, pbY - 2, pbW + 4, pbH + 4, 0xD9101018);
+        rectPx(cv, pbX, pbY, pbW, pbH, 0xFF232A3A);
+        float frac = worldW > 0 ? Math.max(0, Math.min(1f, hx / worldW)) : 0;
+        rectPx(cv, pbX, pbY, pbW * frac, pbH, 0xFF2EC4B6);
+        for (int sIdx = 1; sIdx < 5; sIdx++) rectPx(cv, pbX + pbW * sIdx / 5f - 1, pbY, 2, pbH, 0xFF9FB6D8);
+        float dotX = pbX + pbW * frac;
+        rectPx(cv, dotX - 3, pbY - 3, 6, pbH + 6, 0xFFFFFFFF);
+        rectPx(cv, pbX + pbW - C * 0.55f, pbY - C * 0.85f, C * 0.28f, C * 0.85f, 0xFFD8DEE8);
+        rectPx(cv, pbX + pbW - C * 0.27f, pbY - C * 0.85f, C * 0.85f, C * 0.5f, 0xFFFFD23F);
     }
     void drawHeart(Canvas cv, float x, float y, boolean filled) {
         int col = filled ? 0xFFE63946 : 0xFF3A3F4A;
@@ -2522,10 +2941,14 @@ public class GameView extends View {
 
     void drawEditor(Canvas cv) {
         trayAnim += ((trayOpen ? 1f : 0f) - trayAnim) * 0.22f;
+        // v0.4: the edited level lives in the same viewport rect as play mode;
+        // the tray/toolbars get the reserved deck space below, never the level.
+        cv.save();
+        cv.clipRect(0, 0, W, viewH);
         drawScene(cv, true);
         // half-cell grid overlay
         p.setColor(0x14FFFFFF); p.setStyle(Paint.Style.FILL);
-        for (float gx = 0; gx <= COLS; gx += 2) rectPx(cv, gx * C, 0, 1, H, 0x14FFFFFF);
+        for (float gx = 0; gx <= COLS; gx += 2) rectPx(cv, gx * C, 0, 1, viewH, 0x14FFFFFF);
         for (float gy = 6; gy <= rows; gy += 2) rectPx(cv, 0, gy * C, W, 1, 0x10FFFFFF);
         // selection + toolbar
         if (edSel >= 0 && edSel < edObjs.size()) {
@@ -2558,6 +2981,10 @@ public class GameView extends View {
             String nm = armedApp != null ? armedApp.label.toUpperCase(Locale.US) : armedLib.name;
             text(cv, nm + " ARMED - TAP LEVEL TO PLACE, TAP TRAY ITEM TO CANCEL", COLS / 2f, 6.4f, 1.05f, 0xFFFFD23F, Paint.Align.CENTER);
         }
+        cv.restore();
+        // reserved builder deck space (tray + handle live here, below the level)
+        rectPx(cv, 0, viewH, W, H - viewH, 0xFF14181F);
+        rectPx(cv, 0, viewH, W, 4, 0xFF2EC4B6);
         drawEditorTopBar(cv);
         drawTray(cv);
         if (modal != null) drawModal(cv);
@@ -2681,7 +3108,7 @@ public class GameView extends View {
     }
 
     void drawModal(Canvas cv) {
-        rect(cv, 0, 0, COLS, rows, 0xA6000000);
+        rectPx(cv, 0, 0, W, H, 0xA6000000);
         float pw = W * 0.84f, ph = C * 11f, px = (W - pw) / 2f, py = H * 0.34f;
         rectPx(cv, px + 5, py + 6, pw, ph, 0xFF000000);
         rectPx(cv, px, py, pw, ph, 0xFF141C2E);
@@ -2698,7 +3125,7 @@ public class GameView extends View {
 
     // ================= APPS OVERLAY =================
     void drawApps(Canvas cv) {
-        rect(cv, 0, 0, COLS, rows, 0xF20B1030);
+        rectPx(cv, 0, 0, W, H, 0xF20B1030);
         bigTitle(cv, "ALL APPS", COLS / 2f, 3.6f, 2.6f, 0xFF2EC4B6, 0xFF0B4F47);
         text(cv, "TAP AN ICON TO OPEN IT", COLS / 2f, 5.6f, 1.05f, 0xFF9FB6D8, Paint.Align.CENTER);
         rectPx(cv, W - C * 4.4f, C * 0.8f, C * 3.4f, C * 3.4f, 0xFFE63946);

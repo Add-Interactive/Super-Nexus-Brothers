@@ -221,6 +221,40 @@ seeded default.
   blocks, stairs, slopes, coins, and hazards (spikes, fire vents, saws, lava).
 - **Seven enemy kinds** with distinct abilities (table above).
 
+## v0.4 — what's new (side scroller + SNES controller deck)
+
+- **True side-scrolling levels**: seeded levels are now **5 screens wide
+  (270 cells)**. A smooth camera follows the hero (background bitmap parallaxes
+  at 0.35x, fallback hills at 0.6x, world at 1.0x); off-screen objects are
+  culled from drawing. The route — platforms, app icons, Nexus blocks, coins,
+  hazards and enemies — is spread along the whole length.
+- **Ground gaps / pits**: the ground is a series of solid runs (22–42 cells)
+  separated by pits 4–11 cells wide, with a solid start run and a solid finish
+  run where the flag stands. Narrow pits (≤7 cells) are plain full-speed jumps.
+  Every wider pit has a guaranteed crossing aid: a floating platform chain, a
+  moving-platform ferry, a spring pad on the near edge, or a staircase with a
+  bridge over the top. Some pits have a lava pool glowing at the bottom
+  (visual only).
+- **Pit falls**: dropping into a pit costs 1 heart and respawns you at the
+  last safe ground spot you stood on (with brief invincibility and a camera
+  snap). Losing all 3 hearts restarts the level, as before.
+- **Progress bar**: a slim bar under the HUD shows your position through the
+  level, with screen dividers and a flag marker at the end.
+- **Dedicated SNES-style controller deck**: the screen now splits — game
+  viewport on top (~76%), controller deck below. The game moved up; nothing
+  control-related floats over the level anymore. The deck is a classic SNES
+  gamepad: light-grey rounded body, a dark **plus-shaped D-pad** (◀ ▶ run,
+  ▼ fast-fall, ▲ also jumps), four round buttons in a diamond in US SNES
+  purple two-tone (**A** = jump, **B** = fast-fall/dive, X/Y decorative for
+  now), and grey **SELECT** (= All Apps) / **START** (= Map) pills in the
+  centre. Multi-touch pointer tracking is unchanged — hold a direction and
+  jump at the same time.
+- **Builder in its own space**: the editor's level view uses the exact same
+  viewport rect as play mode, and the tray/toolbars live in the reserved deck
+  space below — the tray no longer covers the level you're building.
+- Builder/custom levels remain **single-screen** for now (camera locked);
+  wide 5-screen building is a future update.
+
 ## v0.1 scope vs roadmap
 
 In v0.1: load screen, world map + progression, full level engine, reactive
