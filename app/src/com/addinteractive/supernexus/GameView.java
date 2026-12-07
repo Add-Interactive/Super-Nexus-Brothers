@@ -106,6 +106,16 @@ import java.util.Set;
  * only the world step, never the draw — that skip was the flicker), and Pax
  * gets a fine 20x28 pixel map on the start screen so he matches the cast's
  * detail instead of the coarse 10x14 code sprite.
+ * v0.99: ROCK SOLID — IDLE RENDER DISCIPLINE (the draw loop stops outright
+ * while the app is hidden; frozen modals settle to a 1 Hz tick; power-save
+ * mode takes the deep-idle self-play tier immediately), an ALLOCATION
+ * AUDIT of the hot paths (scratch rects, pooled particles, cached clock —
+ * see README), a CRASH GUARD with a zero-state SAFE MODE (clock, date,
+ * dock, ALL APPS, RESTART GAME) fed by both the guarded draw/touch entry
+ * points and MainActivity's capped uncaught-exception relaunch, PROCESS-
+ * DEATH SESSION RESTORE (map / level / editor, < 12h, restored levels
+ * start fresh), and a STARTUP pass (art decode + the app-list query moved
+ * behind the first frame onto a background thread).
  */
 public class GameView extends View {
     // ---------- screens ----------
@@ -504,6 +514,43 @@ public class GameView extends View {
     boolean wheelGuard = false;   // the still-held opening finger's release must not count as a tap
     int mapLpNode = -1; long mapLpDownMs = 0; boolean mapLpDown = false, mapLpFired = false;
 
+    // ---------- v0.99 ROCK SOLID ----------
+    // IDLE RENDER DISCIPLINE: the draw loop runs only while the host is
+    // resumed AND the view is attached AND its window is visible.
+    // hostVisible is driven by MainActivity (onHostResume / onHostPause);
+    // the View lifecycle overrides below are backstops. When a modal
+    // surface freezes the scene behind it, the loop settles to a 1 Hz tick
+    // once the open animation and the last touch are ~1s behind us (see
+    // scheduleNextFrame). The v0.95 rule is untouchable: throttling gates
+    // STEPS and RATES, never draws — every frame that runs, draws fully.
+    boolean hostVisible = false, viewAttached = false, windowVisible = true;
+    int lastOverlaySig = -1; long overlayChangeMs = 0, lastInteractMs = 0, lastDrawMs = 0;
+    boolean powerSave = false; long sysCheckMs = 0;
+    // CRASH GUARD + SAFE MODE: a caught failure in the draw or touch path
+    // (or a fresh uncaught-crash record at boot) lands here. Safe mode is
+    // drawn with flat rects + the system font only and needs ZERO game
+    // state: clock, date, the 4 dock slots, ALL APPS, RESTART GAME.
+    boolean safeMode = false; int safeStrikes = 0; String lastCrashSurface = "";
+    final RectF[] safeDockRects = {new RectF(), new RectF(), new RectF(), new RectF()};
+    final RectF safeAppsRect = new RectF(), safeRestartRect = new RectF();
+    // SESSION RESTORE (process death): a light snapshot in prefs, saved on
+    // host pause and every ~5s in a level. Restored levels start FRESH —
+    // mid-run coins/hearts are never restored (see README).
+    boolean sessionRestored = false, restoreEditorPending = false; long lastSessionSaveMs = 0;
+    // ALLOCATION AUDIT scratch: hot draw/update paths reuse these instead
+    // of allocating per frame (see README v0.99 for the before/after).
+    final RectF tmpRf = new RectF(), tmpRf2 = new RectF(), rowRf = new RectF();
+    final Random scratchRnd = new Random();
+    final SimpleDateFormat clockFmt = new SimpleDateFormat("HH:mm", Locale.US);
+    final SimpleDateFormat dateFmt = new SimpleDateFormat("EEE, MMM d", Locale.US);
+    String clockCache = ""; long clockCacheMin = -1;
+    String dateCache = ""; long dateCacheDay = -1;
+    final List<Particle> partPool = new ArrayList<>();
+    final PorterDuffColorFilter outlineFilter = new PorterDuffColorFilter(0xFF0A0E18, PorterDuff.Mode.SRC_IN);
+    final RectF widgetRectScratch = new RectF(), searchRectScratch = new RectF(), cityRectScratch = new RectF();
+    boolean deferredInitDone = false;   // v0.99 startup: art + app list land after the first frame
+    final RectF btnSetSafeTest = new RectF();   // settings lab row: TRY SAFE MODE
+
     // ---------- v0.95 DAILY DRIVER ----------
     // APP SEARCH: query lives here; the EditText itself is hosted by
     // MainActivity (showSearchInput bridge). Empty query = sectioned menu.
@@ -813,6 +860,17 @@ public class GameView extends View {
     // order; drawHero's frame param maps 0 idle, 1 walk1, 3 walk2, 2 jump).
     Bitmap[][] heroBmp = new Bitmap[5][4];
     Bitmap[] castPortrait = new Bitmap[5];
+    // v0.99: resource tables shared by loadArt() (sync fallback) and the
+    // deferred background decode, so both paths decode identical art.
+    static final int[] BG_RES = {R.drawable.bg_zone1, R.drawable.bg_zone2, R.drawable.bg_zone3, R.drawable.bg_zone4, R.drawable.bg_zone5};
+    static final int[][] HERO_RES = {
+        {R.drawable.pax_idle, R.drawable.pax_walk1, R.drawable.pax_walk2, R.drawable.pax_jump},
+        {R.drawable.bolt_idle, R.drawable.bolt_walk1, R.drawable.bolt_walk2, R.drawable.bolt_jump},
+        {R.drawable.nova_idle, R.drawable.nova_walk1, R.drawable.nova_walk2, R.drawable.nova_jump},
+        {R.drawable.gearbeard_idle, R.drawable.gearbeard_walk1, R.drawable.gearbeard_walk2, R.drawable.gearbeard_jump},
+        {R.drawable.vex_idle, R.drawable.vex_walk1, R.drawable.vex_walk2, R.drawable.vex_jump},
+    };
+    static final int[] PORT_RES = {R.drawable.cast_pax, R.drawable.cast_bolt, R.drawable.cast_nova, R.drawable.cast_gearbeard, R.drawable.cast_vex};
     final android.graphics.Path headClip = new android.graphics.Path();   // v0.96 progress-head clip
     final Paint bmpPaint = new Paint();
     final Rect bmpSrc = new Rect();
@@ -869,6 +927,42 @@ public class GameView extends View {
         wxLat = prefs.getFloat("wx_lat", 0f); wxLon = prefs.getFloat("wx_lon", 0f);
         wxGeoCity = prefs.getString("wx_geo_city", "");
         wxName = prefs.getString("wx_name", "");
+        // v0.99 CRASH BOOT: a fresh uncaught-crash record (< 60s old, left
+        // by MainActivity's handler before it relaunched us) boots straight
+        // into Safe Mode. Wrapped: a prefs hiccup must never take the
+        // constructor — and with it the whole home screen — down.
+        safeStrikes = prefs.getInt("crash_strikes", 0);
+        try {
+            long crashMs = prefs.getLong("crash_last_ms", 0);
+            if (crashMs > 0 && System.currentTimeMillis() - crashMs < 60000L) {
+                safeMode = true;
+                lastCrashSurface = "crash";
+            }
+        } catch (Throwable ignored) {}
+        // v0.99 SESSION RESTORE: a < 12h-old snapshot of a map / level /
+        // editor session comes back after process death. Safe Mode wins
+        // over restore, and onboarding (first run) wins over both — a new
+        // user always meets the game properly. Consumed on use so a second
+        // cold start never loop-restores.
+        if (!safeMode && onboardDone) {
+            try {
+                long sMs = prefs.getLong("session_ms", 0);
+                int sScreen = prefs.getInt("session_screen", S_LOAD);
+                if (sMs > 0 && System.currentTimeMillis() - sMs < 12L * 60 * 60 * 1000
+                        && (sScreen == S_MAP || sScreen == S_LEVEL || sScreen == S_EDIT)) {
+                    int sLevel = Math.max(0, Math.min(19, prefs.getInt("session_level", 0)));
+                    int sChar = Math.max(0, Math.min(4, prefs.getInt("session_char", selChar)));
+                    selChar = sChar; heroChar = sChar;
+                    curLevel = sLevel;
+                    if (sScreen == S_EDIT) { restoreEditorPending = true; screen = S_MAP; }
+                    else screen = sScreen;
+                    sessionRestored = true;
+                    showToast("WELCOME BACK");
+                }
+                if (sMs > 0) prefs.edit().remove("session_ms").remove("session_screen")
+                        .remove("session_level").remove("session_char").remove("session_mapscroll").apply();
+            } catch (Throwable ignored) {}
+        }
         snd = new Snd();
         try { vib = (android.os.Vibrator) c.getSystemService(Context.VIBRATOR_SERVICE); }
         catch (Exception ignored) { vib = null; }
@@ -877,8 +971,13 @@ public class GameView extends View {
         p.setAntiAlias(false);
         bmpPaint.setFilterBitmap(true);
         bmpPaint.setAntiAlias(false);
-        loadArt();
-        loadApps();
+        // v0.99 STARTUP: art decode + the installed-apps query used to run
+        // synchronously HERE, ahead of the first frame — the two heaviest
+        // costs in the cold start. Both move to a background thread; every
+        // draw path already tolerates missing art (gradient sky, block
+        // placeholders) and an empty app cache, so frame one paints at
+        // once and the real content swaps in when it lands.
+        startDeferredInit();
         loadDock();
         refreshCustomSet();
         // v0.5 ONE-TIME migration (Jeff's order, 2026-12-07): level 1's old
@@ -911,29 +1010,75 @@ public class GameView extends View {
         catch (Exception e) { return null; }
     }
     void loadArt() {
-        bgZone[0] = decode(R.drawable.bg_zone1);
-        bgZone[1] = decode(R.drawable.bg_zone2);
-        bgZone[2] = decode(R.drawable.bg_zone3);
-        bgZone[3] = decode(R.drawable.bg_zone4);
-        bgZone[4] = decode(R.drawable.bg_zone5);
+        for (int i = 0; i < 5; i++) bgZone[i] = decode(BG_RES[i]);
         bgMapBmp = decode(R.drawable.bg_map);
         // v0.96: the full rendered cast (assets-src/rendered-cast/WIRING.md)
-        int[][] heroRes = {
-            {R.drawable.pax_idle, R.drawable.pax_walk1, R.drawable.pax_walk2, R.drawable.pax_jump},
-            {R.drawable.bolt_idle, R.drawable.bolt_walk1, R.drawable.bolt_walk2, R.drawable.bolt_jump},
-            {R.drawable.nova_idle, R.drawable.nova_walk1, R.drawable.nova_walk2, R.drawable.nova_jump},
-            {R.drawable.gearbeard_idle, R.drawable.gearbeard_walk1, R.drawable.gearbeard_walk2, R.drawable.gearbeard_jump},
-            {R.drawable.vex_idle, R.drawable.vex_walk1, R.drawable.vex_walk2, R.drawable.vex_jump},
-        };
-        for (int i = 0; i < 5; i++)
-            for (int j = 0; j < 4; j++) heroBmp[i][j] = decode(heroRes[i][j]);
+        for (int i = 0; i < 5; i++) {
+            for (int j = 0; j < 4; j++) heroBmp[i][j] = decode(HERO_RES[i][j]);
+            castPortrait[i] = decode(PORT_RES[i]);
+        }
         turtleBmp = decode(R.drawable.turtle_walk);
         shellBmp = decode(R.drawable.turtle_shell);
-        castPortrait[0] = decode(R.drawable.cast_pax);
-        castPortrait[1] = decode(R.drawable.cast_bolt);
-        castPortrait[2] = decode(R.drawable.cast_nova);
-        castPortrait[3] = decode(R.drawable.cast_gearbeard);
-        castPortrait[4] = decode(R.drawable.cast_vex);
+    }
+
+    /** v0.99: background half of the cold start. Decodes every bitmap and
+     *  runs the installed-apps query OFF the main thread, then posts one
+     *  swap-in runnable. If the thread itself can't start, fall back to
+     *  the old synchronous path — a slow start beats a broken one. */
+    void startDeferredInit() {
+        try {
+            new Thread(() -> {
+                final Bitmap[] bg = new Bitmap[5];
+                for (int i = 0; i < 5; i++) bg[i] = decode(BG_RES[i]);
+                final Bitmap map = decode(R.drawable.bg_map);
+                final Bitmap[][] heroes = new Bitmap[5][4];
+                for (int i = 0; i < 5; i++)
+                    for (int j = 0; j < 4; j++) heroes[i][j] = decode(HERO_RES[i][j]);
+                final Bitmap[] ports = new Bitmap[5];
+                for (int i = 0; i < 5; i++) ports[i] = decode(PORT_RES[i]);
+                final Bitmap turtle = decode(R.drawable.turtle_walk);
+                final Bitmap shell = decode(R.drawable.turtle_shell);
+                final List<AppEntry> freshApps = queryApps();
+                post(() -> applyDeferredInit(bg, map, heroes, ports, turtle, shell, freshApps));
+            }, "snb-init").start();
+        } catch (Throwable t) {
+            deferredInitDone = true;
+            try { loadArt(); } catch (Throwable ignored) {}
+            try { loadApps(); } catch (Throwable ignored) {}
+        }
+    }
+
+    /** v0.99: the swap-in (UI thread). Mirrors refreshApps' post-swap
+     *  repair: hidden list pruned, dock slots healed (on a true first run
+     *  the constructor's loadDock found an empty app list, so unresolved
+     *  slots get their system defaults now), sections rebuilt. */
+    void applyDeferredInit(Bitmap[] bg, Bitmap map, Bitmap[][] heroes, Bitmap[] ports,
+                           Bitmap turtle, Bitmap shell, List<AppEntry> freshApps) {
+        if (deferredInitDone) return;
+        deferredInitDone = true;
+        try {
+            for (int i = 0; i < 5; i++) {
+                bgZone[i] = bg[i];
+                for (int j = 0; j < 4; j++) heroBmp[i][j] = heroes[i][j];
+                castPortrait[i] = ports[i];
+            }
+            bgMapBmp = map; turtleBmp = turtle; shellBmp = shell;
+        } catch (Throwable ignored) {}
+        try {
+            if (freshApps != null) { apps.clear(); apps.addAll(freshApps); }
+            boolean pruned = hiddenPkgs.retainAll(new HashSet<>(pkgSet()));
+            if (pruned) saveHidden();
+            boolean dockChanged = false;
+            for (int i = 0; i < 4; i++)
+                if (dockPkg[i] != null && appByPkg(dockPkg[i]) == null) { dockPkg[i] = null; dockCls[i] = null; dockChanged = true; }
+            boolean dockEmpty = dockPkg[0] == null && dockPkg[1] == null && dockPkg[2] == null && dockPkg[3] == null;
+            if (dockChanged || dockEmpty) { resolveDefaultDock(dockChanged); saveDock(); }
+            buildAppSections();
+            appsLoaded = true;
+            lastAppsRefreshMs = System.currentTimeMillis();
+            refreshUsageStats();
+        } catch (Throwable ignored) {}
+        invalidate();
     }
 
     /** Draw a bitmap anchored by its bottom-center at (cxCells, feetCells), height hCells, optional flip. */
@@ -961,9 +1106,10 @@ public class GameView extends View {
     }
 
     void onHostResume() {
+        hostVisible = true;   // v0.99: the draw loop may run again
         battClock = 9f;
-        refreshUsageStats();         // v0.98: the usage grant may have changed in Settings
-        refreshApps(false);          // v0.95: pick up installs/uninstalls (throttled)
+        refreshUsageStats();         // v0.98: the usage grant may have changed in Settings (v0.99: no-ops until deferred init lands)
+        refreshApps(false);          // v0.95: pick up installs/uninstalls (throttled; v0.99: gated on deferred init)
         ringerCheckMs = 0;           // v0.95: re-read the ringer the moment we return
         ringerTick();
         if (snd != null) {
@@ -971,10 +1117,53 @@ public class GameView extends View {
             snd.setSfxVol(setSfx / 100f);
             snd.start();
         }
+        invalidate();   // v0.99: restart the loop if it stopped while hidden
     }
 
-    /** v0.7: host pause — the audio engine must not leak threads/tracks. */
-    void onHostPause() { if (snd != null) snd.stop(); }
+    /** v0.7: host pause — the audio engine must not leak threads/tracks.
+     *  v0.99: also stop the draw loop (scheduleNextFrame refuses to
+     *  reschedule while hidden) and snapshot the session for restore. */
+    void onHostPause() {
+        hostVisible = false;
+        saveSession();
+        if (snd != null) snd.stop();
+    }
+
+    // v0.99 lifecycle backstops: even if a host callback is ever missed,
+    // attachment + window visibility alone can stop the loop.
+    @Override protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        viewAttached = true;
+        if (hostVisible) invalidate();
+    }
+    @Override protected void onDetachedFromWindow() {
+        viewAttached = false;
+        super.onDetachedFromWindow();
+    }
+    @Override protected void onWindowVisibilityChanged(int visibility) {
+        super.onWindowVisibilityChanged(visibility);
+        windowVisible = visibility == VISIBLE;
+        if (windowVisible && hostVisible) invalidate();
+    }
+
+    /** v0.99 SESSION SNAPSHOT: screen + level + hero + timestamp, apply()
+     *  only (never commit() on a hot path). Self-play states (teasers,
+     *  demos, the intro movie) and Safe Mode are NOT sessions — they save
+     *  as "nothing to restore". The map is a single fixed screen, so its
+     *  scroll offset is saved as 0 (there is no map scroll state). */
+    void saveSession() {
+        if (safeMode) return;
+        try {
+            int sScreen = (aiMode != 0 || introActive) ? S_LOAD : screen;
+            SharedPreferences.Editor ed = prefs.edit();
+            ed.putInt("session_screen", sScreen);
+            ed.putInt("session_level", sScreen == S_EDIT ? editLevel : curLevel);
+            ed.putInt("session_char", selChar);
+            ed.putInt("session_mapscroll", 0);
+            ed.putLong("session_ms", System.currentTimeMillis());
+            ed.apply();
+        } catch (Throwable ignored) {}
+    }
 
     // ================= v0.7 HELPERS =================
     /** Pick the music for the current screen and keep its gain current.
@@ -1300,7 +1489,7 @@ public class GameView extends View {
      *  top-left, and it sets the shared HUD tap rects. Suppressed under the
      *  start screen's teaser caption (same corner). */
     void drawHudStrip(Canvas cv) {
-        String clk = new SimpleDateFormat("HH:mm", Locale.US).format(new Date());
+        String clk = clockText();   // v0.99 audit: cached per minute (was a new SimpleDateFormat + Date every frame)
         hudClockRect.set(0, 0, C * 7.6f, C * 2.9f);
         hudBattRect.set(0, C * 2.9f, C * 7.6f, C * 5.8f);
         rectPx(cv, 0, 0, C * 7.6f, C * 5.8f, 0x66101420);
@@ -1574,6 +1763,7 @@ public class GameView extends View {
      *  app vanished (system default or "+"), rebuilds menu sections. Any
      *  failure keeps the old cache — the launcher never blinks. */
     void refreshApps(boolean force) {
+        if (!deferredInitDone) return;   // v0.99: the deferred swap-in owns the first app list
         long now = System.currentTimeMillis();
         if (!force && now - lastAppsRefreshMs < 1500) return;
         lastAppsRefreshMs = now;
@@ -1641,6 +1831,7 @@ public class GameView extends View {
     /** Pull the last ~30 days of usage aggregates into usageMap. Cheap
      *  enough on resume; any failure leaves the previous map (or empty). */
     void refreshUsageStats() {
+        if (!deferredInitDone) return;   // v0.99: usage stats land with the deferred init, not before frame one
         usageChecked = true;
         if (!usageAccessGranted()) { usageMap.clear(); return; }
         try {
@@ -1790,16 +1981,19 @@ public class GameView extends View {
         layoutPad();
         if (screen == S_LEVEL) buildLevel(curLevel);
         else if (screen == S_EDIT) buildCustomRuntime(edObjs, editLevel, edWorldW);
+        // v0.99: a restored editor session enters here, once real
+        // dimensions exist (the constructor ran before first layout).
+        if (restoreEditorPending) { restoreEditorPending = false; enterEditor(curLevel); }
     }
 
     // ---------- v0.8 WIDGET BILLBOARD hooks (MainActivity hosts the view) ----------
     /** Billboard rect on the map (px): under the header, ~55% wide, ~14% tall. */
-    RectF widgetRect() { return new RectF(W * 0.225f, H * 0.135f, W * 0.775f, H * 0.29f); }
+    RectF widgetRect() { widgetRectScratch.set(W * 0.225f, H * 0.135f, W * 0.775f, H * 0.29f); return widgetRectScratch; }   // v0.99 audit: scratch (host reads it immediately)
     /** v0.95: where MainActivity parks its EditText while app-search typing
      *  is live — exactly the bar drawApps paints. */
-    RectF searchBarRect() { layoutAppsMenu(); return new RectF(btnSearchBar); }
+    RectF searchBarRect() { layoutAppsMenu(); searchRectScratch.set(btnSearchBar); return searchRectScratch; }   // v0.99 audit: scratch copy
     /** v0.95: where MainActivity parks its EditText for the weather-city prompt. */
-    RectF cityPromptRect() { return new RectF(W * 0.08f, H * 0.30f, W * 0.92f, H * 0.30f + C * 4.4f); }
+    RectF cityPromptRect() { cityRectScratch.set(W * 0.08f, H * 0.30f, W * 0.92f, H * 0.30f + C * 4.4f); return cityRectScratch; }   // v0.99 audit: scratch
     /** Called by the host after a widget is attached/removed. The map's node
      *  bands shift down to make room when a widget is present. */
     public void setWidgetActive(boolean on) {
@@ -2906,6 +3100,8 @@ public class GameView extends View {
         Random r = new Random(d.seed);
         plats.clear(); blocks.clear(); solids.clear(); springs.clear(); hazards.clear();
         coinPs.clear(); spots.clear(); enemies.clear(); props.clear(); structs.clear();
+        for (Particle pt : parts) recycleParticle(pt);   // v0.99 audit: pooled particles survive a level rebuild
+        for (Particle pt : amb) recycleParticle(pt);
         parts.clear(); clouds.clear(); deco.clear(); stars.clear(); amb.clear(); powers.clear();
         climbRects.clear(); gates.clear();
         // v0.9: gates + the boss arrive via genWide's pending state, consumed
@@ -3173,7 +3369,109 @@ public class GameView extends View {
     }
 
     // ================= UPDATE =================
+    /** v0.99: onDraw is now a thin GUARDED wrapper. Safe Mode draws on its
+     *  own minimal path; the game frame runs inside a Throwable catch —
+     *  any failure records a strike and lands in Safe Mode instead of
+     *  taking the home screen down. Scheduling lives in scheduleNextFrame:
+     *  the loop runs only while visible, and settles to a 1 Hz tick behind
+     *  frozen modals. */
     @Override protected void onDraw(Canvas cv) {
+        long t0 = System.currentTimeMillis();
+        if (safeMode) {
+            try { drawSafeMode(cv); }
+            catch (Throwable t) { try { cv.drawColor(0xFF101018); } catch (Throwable ignored) {} }
+            scheduleNextFrame(t0);
+            return;
+        }
+        try { drawFrame(cv); }
+        catch (Throwable t) { onGameCrash(t); }
+        scheduleNextFrame(t0);
+    }
+
+    /** v0.99: decide the next frame. NOT VISIBLE (host paused, detached,
+     *  or window hidden) = no next frame at all — onHostResume / attach /
+     *  window-visible restarts the loop with an invalidate(). A frozen
+     *  modal keeps full rate while it is opening (~1.2s), while the user
+     *  is touching it, or while a scroll/slider is live; after that it
+     *  ticks at 1 Hz so clocks and badges stay honest. Everything else
+     *  runs at display rate. This gates RATES only — a frame that runs
+     *  always draws completely (the v0.95 flicker rule). */
+    void scheduleNextFrame(long nowMs) {
+        if (!hostVisible || !viewAttached || !windowVisible) return;
+        if (safeMode) { postInvalidateDelayed(1000); return; }
+        if (modalFrozen()) {
+            boolean interacting = dragSlider >= 0
+                    || Math.abs(appScrollVel) > 0.5f || Math.abs(notifScrollVel) > 0.5f
+                    || nowMs - lastInteractMs < 1000
+                    || nowMs - overlayChangeMs < 1200;
+            if (interacting) invalidate();
+            else postInvalidateDelayed(1000);
+        } else invalidate();
+    }
+
+    /** The surfaces that freeze the scene behind them (v0.99 spec list:
+     *  pause, settings, app sheet, toggles, wheel, notifications, CAST
+     *  panel — plus the apps menu, hidden panel and onboarding cards,
+     *  which are the same kind of surface. The intro card and the clear
+     *  panel are NOT here: both run on frame timers (card countdown,
+     *  star pop-in) and keep full rate.) */
+    boolean modalFrozen() {
+        return paused || settingsOpen || sheetApp != null || togglesOpen || wheelOpen
+                || notifOpen || castOpen || hiddenOpen || onboardActive || appsOpen;
+    }
+
+    int overlaySig() {
+        int s = screen;
+        if (appsOpen) s |= 1 << 3;
+        if (settingsOpen) s |= 1 << 4;
+        if (paused) s |= 1 << 5;
+        if (togglesOpen) s |= 1 << 6;
+        if (notifOpen) s |= 1 << 7;
+        if (sheetApp != null) s |= 1 << 8;
+        if (hiddenOpen) s |= 1 << 9;
+        if (wheelOpen) s |= 1 << 10;
+        if (castOpen) s |= 1 << 11;
+        if (onboardActive) s |= 1 << 12;
+        return s;
+    }
+
+    /** v0.99: power-save awareness, polled on the ringer's ~5s cadence.
+     *  When the system is in power-save mode, self-play steps at the
+     *  deep-idle tier from the first second instead of after 600s. */
+    void powerTick() {
+        long now = System.currentTimeMillis();
+        if (now - sysCheckMs < 5000) return;
+        sysCheckMs = now;
+        try {
+            android.os.PowerManager pm = (android.os.PowerManager) host.getSystemService(Context.POWER_SERVICE);
+            powerSave = pm != null && pm.isPowerSaveMode();
+        } catch (Throwable ignored) { powerSave = false; }
+    }
+
+    /** The clock string, cached per minute (v0.99 audit: this used to
+     *  allocate a SimpleDateFormat + Date on every frame, twice). */
+    String clockText() {
+        long min = System.currentTimeMillis() / 60000L;
+        if (min != clockCacheMin) {
+            clockCacheMin = min;
+            try { clockCache = clockFmt.format(new Date()); }
+            catch (Throwable t) { clockCache = "--:--"; }
+        }
+        return clockCache;
+    }
+
+    /** The date line for Safe Mode, cached per day. */
+    String dateText() {
+        long day = System.currentTimeMillis() / 86400000L;
+        if (day != dateCacheDay) {
+            dateCacheDay = day;
+            try { dateCache = dateFmt.format(new Date()); }
+            catch (Throwable t) { dateCache = ""; }
+        }
+        return dateCache;
+    }
+
+    void drawFrame(Canvas cv) {
         // v0.7 BATTERY MANNERS: self-play modes (start-screen intro, map
         // attract, demo) step their WORLD (AI + physics) at ~30fps, and
         // after ~10 minutes of CONTINUOUS self-play ease to ~15fps with
@@ -3201,7 +3499,7 @@ public class GameView extends View {
             lowFx = selfPlay && selfPlayT > 600f;
             stepWorld = true;
             if (selfPlay) {
-                long capMs = lowFx ? 66 : 33;
+                long capMs = (lowFx || powerSave) ? 66 : 33;   // v0.99: power-save mode takes the deep-idle tier immediately
                 if (nowMs0 - lastStepMs < capMs) stepWorld = false;
                 else { lastStepMs = nowMs0; stepDtAcc += frameDt; stepDt = Math.min(stepDtAcc, 0.05f); stepDtAcc = 0f; }
             }
@@ -3210,13 +3508,32 @@ public class GameView extends View {
         musicTick();
         todTick();   // v0.8: time-of-day phase (cached ~30s)
         ringerTick();   // v0.95: ringer-respect gate (cached ~5s)
+        powerTick();   // v0.99: power-save poll (cached ~5s)
         long now = System.nanoTime();
         float dt = frameDt;
         lastNs = now;
         time += dt;
         battClock -= dt;
         if (battClock <= 0) { battClock = 5f; readBattery(); }
-        if (toastT > 0) toastT -= dt;
+        // v0.99: the toast counts down in REAL elapsed time — behind a
+        // throttled (1 Hz) frozen modal the frame dt is clamped, and a
+        // toast must still expire on schedule. In normal 60fps flow the
+        // real dt equals the frame dt, so behaviour is unchanged.
+        {
+            float realDt = lastDrawMs == 0 ? dt : Math.min(2.5f, Math.max(0f, (nowMs0 - lastDrawMs) / 1000f));
+            lastDrawMs = nowMs0;
+            if (toastT > 0) toastT -= realDt;
+        }
+        // v0.99: overlay bookkeeping for the frozen-modal throttle, and
+        // the ~5s in-level session snapshot (cheap apply(), never commit).
+        {
+            int sig = overlaySig();
+            if (sig != lastOverlaySig) { lastOverlaySig = sig; overlayChangeMs = nowMs0; }
+            if (screen == S_LEVEL && aiMode == 0 && nowMs0 - lastSessionSaveMs > 5000) {
+                lastSessionSaveMs = nowMs0;
+                saveSession();
+            }
+        }
         // v0.95 LONG-PRESS: a finger simply HELD on an app (menu cell or
         // in-level cloud) for 500ms opens its action sheet — no scroll, no
         // drag. Fires here, in the frame loop, because a held finger
@@ -3293,7 +3610,189 @@ public class GameView extends View {
         if (onboardActive) drawOnboarding(cv);    // v0.95: first-run cards, topmost
         syncWidget();   // v0.8: keep the hosted widget's visibility in step
         if (toast != null && toastT > 0 && screen != S_LOAD) drawToast(cv);   // v0.6: no toasts over the start screen / intro
+        // v0.99: NO invalidate() here — the onDraw wrapper schedules the
+        // next frame (visibility + frozen-modal rules live there now).
+    }
+
+    // ================= v0.99 SAFE MODE =================
+    // Deliberately the dumbest code in the app: one dedicated Paint, flat
+    // rects, drawText. It shares NOTHING with the game's draw helpers, so
+    // whatever killed the game cannot kill this screen.
+    final Paint safePaint = new Paint();
+
+    /** Which surface a failure is blamed on, derived from live state at
+     *  catch time. "apps" matters: if the apps-menu path crashed, Safe
+     *  Mode's ALL APPS button will not reopen that path. */
+    String crashSurface() {
+        if (onboardActive) return "onboard";
+        if (sheetApp != null) return "sheet";
+        if (hiddenOpen) return "hidden";
+        if (togglesOpen) return "toggles";
+        if (notifOpen) return "notif";
+        if (settingsOpen) return "settings";
+        if (appsOpen) return "apps";
+        if (wheelOpen) return "wheel";
+        if (castOpen) return "cast";
+        if (screen == S_LEVEL) return (paused || clearPanel || cardActive) ? "levelmenu" : "level";
+        if (screen == S_EDIT) return "editor";
+        if (screen == S_MAP) return "map";
+        return "start";
+    }
+
+    /** A caught failure in the draw or touch path: record the strike
+     *  (nothing sensitive — a count, a class name, a timestamp) and land
+     *  in Safe Mode for the rest of the session. Every step guarded: the
+     *  guard itself must never throw. */
+    void onGameCrash(Throwable t) {
+        String surface = "game";
+        try { surface = crashSurface(); } catch (Throwable ignored) {}
+        try {
+            safeStrikes++;
+            SharedPreferences.Editor ed = prefs.edit();
+            ed.putInt("crash_strikes", safeStrikes);
+            ed.putInt("crash_count", prefs.getInt("crash_count", 0) + 1);
+            try { ed.putString("crash_last_class", t == null ? "?" : t.getClass().getName()); } catch (Throwable ignored) {}
+            ed.putLong("crash_last_ms", System.currentTimeMillis());
+            ed.apply();
+        } catch (Throwable ignored) {}
+        enterSafeMode(surface);
+    }
+
+    /** Close every overlay, stop self-play, hide the hosted widget, and
+     *  flip to the safe screen. Reachable with zero game state. Also the
+     *  target of the Settings lab row (surface "lab"). */
+    void enterSafeMode(String surface) {
+        lastCrashSurface = surface == null ? "" : surface;
+        safeMode = true;
+        try {
+            appsOpen = false; settingsOpen = false; paused = false; togglesOpen = false;
+            notifOpen = false; hiddenOpen = false; wheelOpen = false; castOpen = false;
+            onboardActive = false; sheetApp = null; clearPanel = false; cardActive = false;
+            aiMode = 0; introActive = false; dragSlider = -1;
+            try { host.hideSearchInput(); } catch (Throwable ignored) {}
+            try { host.setWidgetShown(false); widgetShownSent = false; } catch (Throwable ignored) {}
+        } catch (Throwable ignored) {}
         invalidate();
+    }
+
+    void drawSafeMode(Canvas cv) {
+        Paint sp = safePaint;
+        sp.setAntiAlias(true);
+        sp.setTypeface(Typeface.DEFAULT_BOLD);
+        cv.drawColor(0xFF101018);
+        float cx = W / 2f;
+        sp.setTextAlign(Paint.Align.CENTER);
+        sp.setColor(0xFFFFFFFF);
+        sp.setTextSize(H * 0.105f);
+        cv.drawText(clockText(), cx, H * 0.20f, sp);
+        sp.setColor(0xFF9FD8FF);
+        sp.setTextSize(H * 0.034f);
+        cv.drawText(dateText(), cx, H * 0.265f, sp);
+        sp.setColor(0xFFFF9F9F);
+        sp.setTextSize(H * 0.026f);
+        cv.drawText("Safe mode - the game hit a problem.", cx, H * 0.325f, sp);
+        // the four dock slots, big and tappable
+        float slot = Math.min(W * 0.20f, H * 0.15f);
+        float gap = W * 0.04f;
+        float x0 = (W - (slot * 4 + gap * 3)) / 2f, y0 = H * 0.39f;
+        String[] roleNames = {"PHONE", "MESSAGES", "CAMERA", "BROWSER"};
+        for (int i = 0; i < 4; i++) {
+            float x = x0 + i * (slot + gap);
+            safeDockRects[i].set(x, y0, x + slot, y0 + slot);
+            sp.setColor(0xFF232A3A); sp.setStyle(Paint.Style.FILL);
+            cv.drawRect(safeDockRects[i], sp);
+            AppEntry a = safeDockApp(i);
+            if (a != null && a.icon != null) {
+                tmpRf.set(x + slot * 0.20f, y0 + slot * 0.10f, x + slot * 0.80f, y0 + slot * 0.70f);
+                cv.drawBitmap(a.icon, null, tmpRf, null);
+            }
+            sp.setColor(0xFFFFFFFF);
+            sp.setTextSize(H * 0.023f);
+            String lbl = a != null && a.label != null ? a.label : roleNames[i];
+            if (lbl.length() > 9) lbl = lbl.substring(0, 9);
+            cv.drawText(lbl, x + slot / 2f, y0 + slot * 0.92f, sp);
+        }
+        // buttons
+        float bw = W * 0.74f, bh = H * 0.075f, bx = (W - bw) / 2f, by = H * 0.64f;
+        safeAppsRect.set(bx, by, bx + bw, by + bh);
+        drawSafeButton(cv, safeAppsRect, 0xFF2FA84F, "ALL APPS");
+        safeRestartRect.set(bx, by + bh + H * 0.028f, bx + bw, by + bh * 2 + H * 0.028f);
+        drawSafeButton(cv, safeRestartRect, 0xFF2EC4B6, "RESTART GAME");
+        sp.setTextAlign(Paint.Align.LEFT);
+    }
+
+    void drawSafeButton(Canvas cv, RectF r, int col, String label) {
+        Paint sp = safePaint;
+        sp.setColor(col); sp.setStyle(Paint.Style.FILL);
+        cv.drawRect(r, sp);
+        sp.setColor(0xFFFFFFFF); sp.setTextAlign(Paint.Align.CENTER);
+        sp.setTextSize(r.height() * 0.40f);
+        cv.drawText(label, r.centerX(), r.centerY() + r.height() * 0.14f, sp);
+    }
+
+    AppEntry safeDockApp(int i) {
+        try { return dockApp(i); } catch (Throwable t) { return null; }
+    }
+
+    /** Safe-mode dock launch: the resolved dock entry if there is one,
+     *  else the system role default (dialer / messaging / camera / web). */
+    void safeDockLaunch(int i) {
+        try {
+            if (dockPkg[i] != null) { host.launchApp(dockPkg[i], dockCls[i]); return; }
+        } catch (Throwable ignored) {}
+        try {
+            switch (i) {
+                case 0: host.launchIntent(new Intent(Intent.ACTION_DIAL)); break;
+                case 1: { Intent m = new Intent(Intent.ACTION_MAIN); m.addCategory(Intent.CATEGORY_APP_MESSAGING); host.launchIntent(m); break; }
+                case 2: host.launchIntent(new Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE)); break;
+                default: host.launchIntent(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse("http://example.com"))); break;
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    /** ALL APPS in Safe Mode: reopen the game's menu ONLY when the strike
+     *  did not come from the menu path and strikes are low. Otherwise try
+     *  the system home/drawer intent — and if that resolves to us (or to
+     *  nothing), stay put: a dead button beats a crash loop. */
+    void safeAppsTap() {
+        boolean menuTrusted = !"apps".equals(lastCrashSurface) && safeStrikes < 3;
+        if (menuTrusted) {
+            safeMode = false;
+            screen = S_LOAD; loadT = 0f; startReady = true; introActive = false; aiMode = 0;
+            appsOpen = true; appScroll = 0; appScrollVel = 0;
+            invalidate();
+            return;
+        }
+        try {
+            Intent di = new Intent(Intent.ACTION_MAIN);
+            di.addCategory(Intent.CATEGORY_HOME);
+            android.content.pm.ResolveInfo ri = host.getPackageManager().resolveActivity(di, 0);
+            if (ri != null && ri.activityInfo != null
+                    && !host.getPackageName().equals(ri.activityInfo.packageName)) {
+                host.launchIntent(di);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    /** RESTART GAME: clear Safe Mode + the strike/crash records and go
+     *  back to the start screen, fresh. */
+    void safeRestart() {
+        safeMode = false;
+        safeStrikes = 0;
+        try { prefs.edit().putInt("crash_strikes", 0).putLong("crash_last_ms", 0).apply(); }
+        catch (Throwable ignored) {}
+        screen = S_LOAD; loadT = 0f; startReady = false; introActive = false; aiMode = 0;
+        appsOpen = false; paused = false;
+        invalidate();
+    }
+
+    void touchSafeMode(MotionEvent e) {
+        if (e.getActionMasked() != MotionEvent.ACTION_UP) return;
+        float x = e.getX(), y = e.getY();
+        for (int i = 0; i < 4; i++)
+            if (safeDockRects[i].contains(x, y)) { safeDockLaunch(i); return; }
+        if (safeAppsRect.contains(x, y)) { safeAppsTap(); return; }
+        if (safeRestartRect.contains(x, y)) { safeRestart(); return; }
     }
 
     void readBattery() {
@@ -3322,7 +3821,7 @@ public class GameView extends View {
         ambClock -= dt;
         if (ambClock <= 0 && amb.size() < 42) {
             ambClock = 0.22f;
-            Particle pt = new Particle();
+            Particle pt = obtainParticle();   // v0.99 audit: pooled
             int z = curLevel / 4;
             pt.x = (screen == S_LEVEL ? camX : 0) + (float) Math.random() * COLS;
             pt.size = 0.3f + (float) Math.random() * 0.4f;
@@ -3337,7 +3836,7 @@ public class GameView extends View {
             pt.life -= dt;
             pt.x += (pt.vx + (float) Math.sin(time * 1.7f + pt.y) * 0.4f) * dt;
             pt.y += pt.vy * dt;
-            if (pt.life <= 0 || pt.y < 4 || pt.y > rows + 1) amb.remove(i);
+            if (pt.life <= 0 || pt.y < 4 || pt.y > rows + 1) { amb.remove(i); recycleParticle(pt); }
         }
         // moving platforms (position is a pure function of time; delta carries the hero)
         for (Plat pl : plats) {
@@ -3356,7 +3855,7 @@ public class GameView extends View {
             Particle pt = parts.get(i);
             pt.life -= dt;
             pt.x += pt.vx * dt; pt.y += pt.vy * dt; pt.vy += 26f * dt;
-            if (pt.life <= 0) parts.remove(i);
+            if (pt.life <= 0) { parts.remove(i); recycleParticle(pt); }
         }
     }
 
@@ -4609,7 +5108,7 @@ public class GameView extends View {
     void drawBoss(Canvas cv) {
         float feet = groundY + boss.yOff;
         p.setColor(0x30000000); p.setStyle(Paint.Style.FILL);
-        cv.drawOval(new RectF(boss.x * C, (feet - 0.3f) * C, (boss.x + 8.8f) * C, (feet + 0.25f) * C), p);
+        tmpRf.set(boss.x * C, (feet - 0.3f) * C, (boss.x + 8.8f) * C, (feet + 0.25f) * C); cv.drawOval(tmpRf, p);   // v0.99 audit: scratch rect
         cv.save();
         cv.translate((boss.x + 4.4f) * C, feet * C);
         if (boss.st == 1) cv.translate((float) Math.sin(time * 40) * C * 0.09f, 0);
@@ -4666,23 +5165,32 @@ public class GameView extends View {
     }
     void addCoins(int n) { coins += n; prefs.edit().putInt("coins", coins).apply(); }
     void showToast(String s) { toast = s; toastT = 2.4f; }
+    /** v0.99 audit: particles are pooled — spawn used to allocate a new
+     *  Particle per dust puff / spark / coin pop, and the ambient system
+     *  one per mote. Dead particles return to the pool on removal. */
+    Particle obtainParticle() {
+        int n = partPool.size();
+        return n > 0 ? partPool.remove(n - 1) : new Particle();
+    }
+    void recycleParticle(Particle pt) { if (partPool.size() < 300) partPool.add(pt); }
+
     void spawnDust(float x, float y) {
         if (lowFx && Math.random() < 0.5) return;   // v0.7 battery tier 2: half the particles
-        Particle pt = new Particle();
+        Particle pt = obtainParticle();
         pt.x = x; pt.y = y - 0.2f; pt.vx = (float) (Math.random() - 0.5) * 2f; pt.vy = -1.5f - (float) Math.random() * 2f;
         pt.life = pt.max = 0.45f; pt.size = 0.5f; pt.color = 0xCCFFFFFF;
         parts.add(pt);
     }
     void spawnSpark(float x, float y, int color) {
         if (lowFx && Math.random() < 0.5) return;   // v0.7 battery tier 2: half the particles
-        Particle pt = new Particle();
+        Particle pt = obtainParticle();
         pt.x = x; pt.y = y; pt.vx = (float) (Math.random() - 0.5) * 9f; pt.vy = -3f - (float) Math.random() * 7f;
         pt.life = pt.max = 0.8f; pt.size = 0.55f; pt.color = color;
         parts.add(pt);
     }
     void spawnCoinPop(float x, float y) {
         if (lowFx && Math.random() < 0.5) return;   // v0.7 battery tier 2: half the particles
-        Particle pt = new Particle();
+        Particle pt = obtainParticle();
         pt.x = x; pt.y = y; pt.vx = 0; pt.vy = -13f;
         pt.life = pt.max = 0.7f; pt.size = 1.15f; pt.color = 0xFFFFD23F;
         parts.add(pt);
@@ -4692,7 +5200,20 @@ public class GameView extends View {
     }
 
     // ================= TOUCH =================
+    /** v0.99: touch entry is guarded like the draw entry — a failure
+     *  records a strike and lands in Safe Mode; Safe Mode has its own
+     *  minimal touch path. */
     @Override public boolean onTouchEvent(MotionEvent e) {
+        lastInteractMs = System.currentTimeMillis();
+        if (safeMode) {
+            try { touchSafeMode(e); } catch (Throwable ignored) {}
+            return true;
+        }
+        try { return touchEventImpl(e); }
+        catch (Throwable t) { onGameCrash(t); return true; }
+    }
+
+    boolean touchEventImpl(MotionEvent e) {
         int act = e.getActionMasked();
         int idx = e.getActionIndex();
         lastTouchMs = System.currentTimeMillis();          // attract idle timer
@@ -5050,7 +5571,7 @@ public class GameView extends View {
             cardCastRects[i].set(cx - C * 3f, rowBase - C * 4.6f, cx + C * 3f, rowBase + C * 1.6f);
             if (i == selChar || i == req) {
                 p.setColor(i == selChar ? 0xFFFFD23F : 0xFFFF9F1C); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(3.5f);
-                cv.drawRoundRect(new RectF(cardCastRects[i]), 10, 10, p); p.setStyle(Paint.Style.FILL);
+                cv.drawRoundRect(cardCastRects[i], C * 0.5f, C * 0.5f, p);   // v0.99: no copy alloc; radius cell-scaled (was raw 10px) p.setStyle(Paint.Style.FILL);
             }
             drawCharFigure(cv, i, cx / C, rowBase / C, 4.2f, true);
             textPx(cv, CAST_NAMES[i], cx, rowBase + C * 1.35f, C * 0.95f, i == selChar ? 0xFFFFD23F : 0xFFFFFFFF, Paint.Align.CENTER);
@@ -5064,7 +5585,8 @@ public class GameView extends View {
     static String fmtTime(float t) {
         int m = (int) (t / 60f);
         float sec = t - m * 60f;
-        return m + ":" + (sec < 10 ? "0" : "") + String.format(java.util.Locale.US, "%.1f", sec);
+        int s10 = Math.round(sec * 10f);   // v0.99 audit: manual tenths — no String.format (formatter machinery per call)
+        return m + ":" + (s10 < 100 ? "0" : "") + (s10 / 10) + "." + (s10 % 10);
     }
 
     /** LEVEL CLEAR panel: time, coins earned this level, hearts left, and
@@ -5105,7 +5627,7 @@ public class GameView extends View {
     /** Settings panel: music/SFX sliders + haptics/attract/intro toggles.
      *  Reachable from the pause menu, the map and the start screen. */
     void drawSettings(Canvas cv) {
-        float pw = W * 0.88f, px = (W - pw) / 2f, ph = C * 79.5f, py = (H - ph) / 2f;   // v0.98: panel grew for the APP ORDER row + CLOSE clearance (v0.97: 73.8)
+        float pw = W * 0.88f, px = (W - pw) / 2f, ph = C * 84.5f, py = (H - ph) / 2f;   // v0.98: panel grew for the APP ORDER row + CLOSE clearance (v0.97: 73.8); v0.99: grew again for the SAFE MODE TEST lab row
         setPanel.set(px, py, px + pw, py + ph);
         rectPx(cv, 0, 0, W, H, 0xB8000000);
         roundRectPx(cv, px - 6, py - 6, pw + 12, ph + 12, C * 1.2f, th().edge2);
@@ -5131,6 +5653,7 @@ public class GameView extends View {
         drawActionRow(cv, px, pw, py + C * 62.6f, "QUICK TOGGLES", "OPEN", btnSetToggles);
         drawActionRow(cv, px, pw, py + C * 66.8f, "REPLAY INTRO", "SHOW", btnSetReplay);   // v0.95
         drawAppOrderRow(cv, px, pw, py + C * 71.0f);   // v0.98
+        drawActionRow(cv, px, pw, py + C * 75.2f, "SAFE MODE TEST", "TRY", btnSetSafeTest);   // v0.99 lab: enter Safe Mode on purpose (session only, no crash recorded)
         pixelButton(cv, btnSettingsClose, W / 2f - W * 0.28f, py + ph - C * 5.4f, W * 0.56f, C * 4.1f, "CLOSE", th().btnOk, 0xFFFFFFFF);
     }
 
@@ -5161,9 +5684,10 @@ public class GameView extends View {
         String value = granted ? "BY USAGE" : "A-Z (GRANT USAGE ACCESS)";
         float bx = px + pw * 0.34f, bw = pw * 0.62f, by = ry - C * 0.9f, bh = C * 3.2f;
         btnSetAppOrder.set(bx, by, bx + bw, by + bh);
-        rectPx(cv, bx + 3, by + 3, bw, bh, 0xFF101018);
+        float aoSh = Math.max(2f, C * 0.15f);   // v0.99 size audit: shadow/strip were raw 3px/4px
+        rectPx(cv, bx + aoSh, by + aoSh, bw, bh, 0xFF101018);
         rectPx(cv, bx, by, bw, bh, th().accent);
-        rectPx(cv, bx, by, bw, 4, 0x55FFFFFF);
+        rectPx(cv, bx, by, bw, Math.max(2f, C * 0.2f), 0x55FFFFFF);
         textPx(cv, value, bx + bw / 2f, by + bh / 2f + bh * 0.16f, C * 1.02f, th().inkOnAccent, Paint.Align.CENTER);
     }
 
@@ -5216,6 +5740,11 @@ public class GameView extends View {
                 sfx(Snd.TAP); buzzMenu();
                 if (usageAccessGranted()) { refreshUsageStats(); showToast("APPS ORDERED BY USAGE - LEVELS REBUILT"); }
                 else host.launchIntent(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS));
+                return true;
+            }
+            if (btnSetSafeTest.contains(x, y)) {   // v0.99 lab trigger: Safe Mode, on purpose, for verification
+                settingsOpen = false; saveSettings();
+                enterSafeMode("lab");
                 return true;
             }
             if (inSliderBand(setSliderMusic, x, y)) { dragSlider = 0; setSliderVal(0, x); return true; }
@@ -5278,8 +5807,7 @@ public class GameView extends View {
             rectPx(cv, rr.left, rr.top, 5, rr.height(), th().accent);
             AppEntry a = appByPkg(it.pkg);
             float isz = C * 3.2f;
-            if (a != null && a.icon != null) cv.drawBitmap(a.icon, null,
-                    new RectF(rr.left + C * 0.9f, rr.top + C * 0.8f, rr.left + C * 0.9f + isz, rr.top + C * 0.8f + isz), null);
+            if (a != null && a.icon != null) { tmpRf.set(rr.left + C * 0.9f, rr.top + C * 0.8f, rr.left + C * 0.9f + isz, rr.top + C * 0.8f + isz); cv.drawBitmap(a.icon, null, tmpRf, null); }   // v0.99 audit: scratch dst
             String head = (it.label != null ? it.label : it.pkg).toUpperCase(Locale.US);
             textPx(cv, head, rr.left + C * 4.8f, rr.top + C * 1.9f, C * 1.2f, th().accent2, Paint.Align.LEFT);
             textPx(cv, relTime(it.when), rr.right - C * 0.8f, rr.top + C * 1.9f, C * 1.05f, th().panelDim, Paint.Align.RIGHT);
@@ -5372,8 +5900,7 @@ public class GameView extends View {
         roundRectPx(cv, px - 5, py - 5, pw + 10, ph + 10, C * 1.1f, th().edge2);
         roundRectPx(cv, px, py, pw, ph, C * 1.1f, th().panel);
         float isz = C * 3.6f;
-        if (sheetApp.icon != null) cv.drawBitmap(sheetApp.icon, null,
-                new RectF(px + C * 1.4f, py + C * 1.3f, px + C * 1.4f + isz, py + C * 1.3f + isz), null);
+        if (sheetApp.icon != null) { tmpRf.set(px + C * 1.4f, py + C * 1.3f, px + C * 1.4f + isz, py + C * 1.3f + isz); cv.drawBitmap(sheetApp.icon, null, tmpRf, null); }   // v0.99 audit: scratch dst
         String title = sheetPickDock ? "DOCK IS FULL - PICK A SLOT"
                 : sheetApp.label.toUpperCase(Locale.US);
         tp.setTextSize(C * 1.5f);
@@ -5506,8 +6033,7 @@ public class GameView extends View {
             rectPx(cv, rr.left, rr.top, rr.width(), rr.height(), setTheme == 2 ? 0xFFF3DFC0 : 0xFF1B2436);
             rectPx(cv, rr.left, rr.top, 5, rr.height(), th().accent);
             float isz = C * 3.2f;
-            if (a.icon != null) cv.drawBitmap(a.icon, null,
-                    new RectF(rr.left + C * 0.9f, rr.top + C * 0.8f, rr.left + C * 0.9f + isz, rr.top + C * 0.8f + isz), null);
+            if (a.icon != null) { tmpRf.set(rr.left + C * 0.9f, rr.top + C * 0.8f, rr.left + C * 0.9f + isz, rr.top + C * 0.8f + isz); cv.drawBitmap(a.icon, null, tmpRf, null); }   // v0.99 audit: scratch dst
             textPx(cv, a.label.toUpperCase(Locale.US), rr.left + C * 4.8f, rr.top + C * 2.9f, C * 1.25f, th().panelText, Paint.Align.LEFT);
             textPx(cv, "UNHIDE", rr.right - C * 1.2f, rr.top + C * 2.9f, C * 1.15f, th().accent2, Paint.Align.RIGHT);
         }
@@ -5574,7 +6100,7 @@ public class GameView extends View {
                 obCastRects[i].set(cx - C * 3.4f, ty, cx + C * 3.4f, ty + C * 8.6f);
                 if (i == selChar) {
                     p.setColor(0xFFFFD23F); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(3.5f);
-                    cv.drawRoundRect(new RectF(obCastRects[i]), 10, 10, p); p.setStyle(Paint.Style.FILL);
+                    cv.drawRoundRect(obCastRects[i], C * 0.5f, C * 0.5f, p);   // v0.99: no copy alloc; radius cell-scaled (was raw 10px) p.setStyle(Paint.Style.FILL);
                 }
                 drawCharFigure(cv, i, cx / C, (ty + C * 6.4f) / C, 5.4f, true);
                 textPx(cv, CAST_NAMES[i], cx, ty + C * 8.3f, C * 0.92f, i == selChar ? 0xFFFFD23F : th().panelText, Paint.Align.CENTER);
@@ -5767,15 +6293,16 @@ public class GameView extends View {
         p.setColor(0xFFFFD23F); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(Math.max(2f, C * 0.14f));
         cv.drawCircle(cx, cy, rad + C * 1.9f, p);
         p.setStyle(Paint.Style.FILL);
-        wheelRects.clear();
+        // v0.99 audit: the wheel's rects are reused across frames, not rebuilt
         for (int i = 0; i < n; i++) {
             double a = -Math.PI / 2 + i * (Math.PI * 2 / n);
             float ix = cx + (float) Math.cos(a) * rad, iy = cy + (float) Math.sin(a) * rad;
             float isz = C * iconC;
-            wheelRects.add(new RectF(ix - C * 1.3f, iy - C * 1.3f, ix + C * 1.3f, iy + C * 1.3f));   // generous hitbox
+            if (i < wheelRects.size()) wheelRects.get(i).set(ix - C * 1.3f, iy - C * 1.3f, ix + C * 1.3f, iy + C * 1.3f);   // generous hitbox
+            else wheelRects.add(new RectF(ix - C * 1.3f, iy - C * 1.3f, ix + C * 1.3f, iy + C * 1.3f));
             AppEntry ap = wheelApps.get(i);
             roundRectPx(cv, ix - isz * 0.62f, iy - isz * 0.62f, isz * 1.24f, isz * 1.24f, C * 0.35f, 0xFF1B2436);
-            if (ap.icon != null) cv.drawBitmap(ap.icon, null, new RectF(ix - isz / 2f, iy - isz / 2f, ix + isz / 2f, iy + isz / 2f), null);
+            if (ap.icon != null) { tmpRf.set(ix - isz / 2f, iy - isz / 2f, ix + isz / 2f, iy + isz / 2f); cv.drawBitmap(ap.icon, null, tmpRf, null); }
             else roundRectPx(cv, ix - isz / 2f, iy - isz / 2f, isz, isz, C * 0.3f, th().accent);
             int nb = notifCountFor(ap.pkg);
             if (nb > 0) drawBadge(cv, ix + isz * 0.45f, iy - isz * 0.62f, nb);
@@ -5783,6 +6310,7 @@ public class GameView extends View {
             if (lbl.length() > 8) lbl = lbl.substring(0, 8);
             textPx(cv, lbl, ix, iy + isz * 0.62f + C * 0.78f, C * 0.62f, 0xFFFFFFFF, Paint.Align.CENTER);
         }
+        while (wheelRects.size() > n) wheelRects.remove(wheelRects.size() - 1);   // v0.99: touch iterates wheelRects — never leave stale entries past n
         // centre: which level this is
         textPx(cv, "LEVEL " + (wheelLevel + 1), cx, cy - C * 0.15f, C * 1.25f, 0xFFFFD23F, Paint.Align.CENTER);
         String nm = LEVELS[wheelLevel].name.toUpperCase(Locale.US);
@@ -5868,18 +6396,22 @@ public class GameView extends View {
         apInnerTop = apY + C * 9.9f;                 // below the search bar (v0.95; was 5.6 in v0.6)
         apInnerBot = apY + apH - C * 0.7f;
         btnAppsClose.set(apX + apW - C * 4.3f, apY + C * 0.75f, apX + apW - C * 0.9f, apY + C * 4.15f);
-        appCellRects.clear(); appCellApps.clear();
+        appCellApps.clear();
+        int cellN = 0;   // v0.99 audit: layout runs per frame while the menu is open — reuse the RectF pool instead of allocating one per cell per frame
         float colW = apW / 3f, cellH = C * 7.6f, headH = C * 2.7f;
         float cy = 0f;
         for (AppSection sec : menuSections) {   // v0.95: sections, or the single RESULTS section while searching
             cy += headH;
             for (int i = 0; i < sec.items.size(); i++) {
                 float cx = apX + (i % 3) * colW, cyy = cy + (i / 3) * cellH;
-                appCellRects.add(new RectF(cx, cyy, cx + colW, cyy + cellH));
+                if (cellN < appCellRects.size()) appCellRects.get(cellN).set(cx, cyy, cx + colW, cyy + cellH);
+                else appCellRects.add(new RectF(cx, cyy, cx + colW, cyy + cellH));
+                cellN++;
                 appCellApps.add(sec.items.get(i));
             }
             cy += ((sec.items.size() + 2) / 3) * cellH + C * 0.8f;
         }
+        while (appCellRects.size() > cellN) appCellRects.remove(appCellRects.size() - 1);
         apContentH = cy;
         float maxScroll = Math.max(0, apContentH - (apInnerBot - apInnerTop));
         if (appScroll > maxScroll) appScroll = maxScroll;
@@ -6443,10 +6975,14 @@ public class GameView extends View {
     }
     void pixelButton(Canvas cv, RectF out, float x, float y, float w, float h, String label, int bg, int fg) {
         out.set(x, y, x + w, y + h);
-        rectPx(cv, x + 3, y + 3, w, h, 0xFF101018);
+        // v0.99 size audit: shadow offset + sheen strips were raw pixels
+        // (3px / 4px) — now cell-scaled so buttons read the same on any
+        // screen density (identical at the reference C≈20).
+        float sh = Math.max(2f, C * 0.15f), strip = Math.max(2f, C * 0.2f);
+        rectPx(cv, x + sh, y + sh, w, h, 0xFF101018);
         rectPx(cv, x, y, w, h, bg);
-        rectPx(cv, x, y, w, 4, 0x55FFFFFF);
-        rectPx(cv, x, y + h - 4, w, 4, 0x33000000);
+        rectPx(cv, x, y, w, strip, 0x55FFFFFF);
+        rectPx(cv, x, y + h - strip, w, strip, 0x33000000);
         textPx(cv, label, x + w / 2f, y + h / 2f + h * 0.18f, h * 0.42f, fg, Paint.Align.CENTER);
     }
     void drawToast(Canvas cv) {
@@ -6599,14 +7135,14 @@ public class GameView extends View {
      *  the demo plays unobstructed). */
     void drawStartDeckBand(Canvas cv) {
         rectPx(cv, 0, viewH, W, H - viewH, th().deckBg);
-        rectPx(cv, 0, viewH, W, 4, th().accent2);
+        rectPx(cv, 0, viewH, W, Math.max(2f, C * 0.2f), th().accent2);   // v0.99 size audit: seam was raw 4px
         float bx = W * 0.025f, by = viewH + deckH * 0.05f, bw = W * 0.95f, bh = deckH * 0.90f;
-        roundRectPx(cv, bx + 4, by + 6, bw, bh, C * 1.6f, 0xFF0A0A0E);
+        roundRectPx(cv, bx + C * 0.2f, by + C * 0.3f, bw, bh, C * 1.6f, 0xFF0A0A0E);   // v0.99 size audit: shadow offset was raw 4px/6px
         roundRectPx(cv, bx, by, bw, bh, C * 1.6f, th().deckBody);
         roundRectPx(cv, bx, by, bw, bh * 0.16f, C * 1.6f, th().deckHi);
         if (setTheme == 1) {   // NEXUS GLOW: neon edge, same as the play deck
-            p.setColor(th().accent); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(2.5f);
-            cv.drawRoundRect(new RectF(bx, by, bx + bw, by + bh), C * 1.6f, C * 1.6f, p);
+            p.setColor(th().accent); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(Math.max(1.5f, C * 0.12f));   // v0.99 size audit: was raw 2.5px
+            tmpRf.set(bx, by, bx + bw, by + bh); cv.drawRoundRect(tmpRf, C * 1.6f, C * 1.6f, p);   // v0.99 audit: scratch rect
             p.setStyle(Paint.Style.FILL);
         }
     }
@@ -6638,7 +7174,7 @@ public class GameView extends View {
             int todT = todTint();   // v0.8: start screen follows the clock too
             if (todT != 0) rect(cv, 0, 0, COLS, rows, todT);
             // v0.6 polish: twinkling stars (deterministic spots, breathing size)
-            Random r = new Random(42);
+            Random r = scratchRnd; r.setSeed(42);   // v0.99 audit: was a new Random every frame
             for (int i = 0; i < 70; i++) {
                 float sx = r.nextFloat() * COLS, sy = r.nextFloat() * rows * 0.7f;
                 float tw = 0.32f + 0.30f * (0.5f + 0.5f * (float) Math.sin(time * 2.6f + i * 1.7f));
@@ -6691,8 +7227,8 @@ public class GameView extends View {
                     float bob = (float) Math.sin(time * 2 + i * 1.3f) * 0.15f;
                     startCastRects[i].set((castX[i] - 4.6f) * C, (gy - castH - 1.2f) * C, (castX[i] + 4.6f) * C, (gy + 3.4f) * C);
                     if (i == selChar) {   // the picked hero: gold ring + marker
-                        p.setColor(0xFFFFD23F); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(4f);
-                        cv.drawRoundRect(new RectF(startCastRects[i]), 14, 14, p); p.setStyle(Paint.Style.FILL);
+                        p.setColor(0xFFFFD23F); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(Math.max(2f, C * 0.2f));
+                        cv.drawRoundRect(startCastRects[i], C * 0.7f, C * 0.7f, p);   // v0.99: no copy alloc; stroke/radius cell-scaled (were raw 4px/14px) p.setStyle(Paint.Style.FILL);
                         text(cv, "▼", castX[i], gy - castH - 1.6f, 1.4f, 0xFFFFD23F, Paint.Align.CENTER);
                     }
                     drawBmp(cv, castPortrait[i], castX[i], gy - bob, castH, false);
@@ -6862,7 +7398,7 @@ public class GameView extends View {
             castRowRects[i].set(px + C * 0.8f, ry, px + pw - C * 0.8f, ry + C * 6f);
             if (i == selChar) {
                 p.setColor(0xFFFFD23F); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(3.5f);
-                cv.drawRoundRect(new RectF(castRowRects[i]), 10, 10, p); p.setStyle(Paint.Style.FILL);
+                cv.drawRoundRect(castRowRects[i], C * 0.5f, C * 0.5f, p);   // v0.99: no copy alloc; radius cell-scaled (was raw 10px) p.setStyle(Paint.Style.FILL);
             }
             drawCharFigure(cv, i, (px + C * 4.6f) / C, (ry + C * 5.2f) / C, 4.6f, true);
             textPx(cv, CAST_NAMES[i], px + C * 8.6f, ry + C * 2.6f, C * 1.6f, i == selChar ? 0xFFFFD23F : th().panelText, Paint.Align.LEFT);
@@ -6957,10 +7493,12 @@ public class GameView extends View {
     void drawHero(Canvas cv, float cxCells, float feetCells, boolean faceRight, int frame) {
         // glow so he pops against the busy rendered backgrounds
         p.setColor(0x402EC4B6); p.setStyle(Paint.Style.FILL);
-        cv.drawOval(new RectF((cxCells - 2.6f) * C, (feetCells - 5.4f) * C, (cxCells + 2.6f) * C, (feetCells + 0.4f) * C), p);
+        tmpRf.set((cxCells - 2.6f) * C, (feetCells - 5.4f) * C, (cxCells + 2.6f) * C, (feetCells + 0.4f) * C);   // v0.99 audit: scratch rect (was new RectF x3 per frame)
+        cv.drawOval(tmpRf, p);
         // drop shadow
         p.setColor(0x4D000000);
-        cv.drawOval(new RectF((cxCells - 1.7f) * C, (feetCells - 0.35f) * C, (cxCells + 1.7f) * C, (feetCells + 0.25f) * C), p);
+        tmpRf.set((cxCells - 1.7f) * C, (feetCells - 0.35f) * C, (cxCells + 1.7f) * C, (feetCells + 0.25f) * C);
+        cv.drawOval(tmpRf, p);
         // v0.96: the selected hero's RENDERED frame. Table slot order is
         // resource order (0 idle, 1 walk1, 2 walk2, 3 jump); the frame
         // param keeps its historic mapping (0 idle, 1 walk1, 3 walk2, 2 jump).
@@ -6978,7 +7516,7 @@ public class GameView extends View {
             // dark outline: silhouette stamped at 4 offsets
             outlinePaint.setFilterBitmap(true);
             outlinePaint.setAntiAlias(false);
-            outlinePaint.setColorFilter(new PorterDuffColorFilter(0xFF0A0E18, PorterDuff.Mode.SRC_IN));
+            outlinePaint.setColorFilter(outlineFilter);   // v0.99 audit: hoisted (was a new PorterDuffColorFilter every frame)
             outlinePaint.setAlpha(alpha);
             float o = C * 0.11f;
             float hPx = 4.9f * C, wPx = hPx * b.getWidth() / (float) b.getHeight();
@@ -7026,7 +7564,8 @@ public class GameView extends View {
             }
             if (heroChar == CH_GEAR && guardOn()) {
                 p.setColor(0xFF1FA08C); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(Math.max(2f, C * 0.22f));
-                cv.drawArc(new RectF((cxCells - 2.5f) * C, (feetCells - 5.2f) * C, (cxCells + 2.5f) * C, (feetCells + 0.3f) * C), 0, 360, false, p);
+                tmpRf.set((cxCells - 2.5f) * C, (feetCells - 5.2f) * C, (cxCells + 2.5f) * C, (feetCells + 0.3f) * C);
+                cv.drawArc(tmpRf, 0, 360, false, p);
                 p.setStyle(Paint.Style.FILL);
             }
             if (heroChar == CH_NOVA && climbing) {
@@ -7051,7 +7590,8 @@ public class GameView extends View {
         if (turtleBmp == null || shellBmp == null) { drawTurtleCode(cv, xCells, surfY, dir, state, legPh); return; }
         float cx = xCells + 2.2f;
         p.setColor(0x30000000); p.setStyle(Paint.Style.FILL);
-        cv.drawOval(new RectF(xCells * C, (surfY - 0.3f) * C, (xCells + 4.6f) * C, (surfY + 0.25f) * C), p);
+        tmpRf.set(xCells * C, (surfY - 0.3f) * C, (xCells + 4.6f) * C, (surfY + 0.25f) * C);   // v0.99 audit: scratch rect
+        cv.drawOval(tmpRf, p);
         if (state == 1 || state == 2) {
             float bounce = state == 2 ? Math.abs((float) Math.sin(time * 18)) * 0.2f : 0f;
             if (state == 2) {
@@ -7084,7 +7624,7 @@ public class GameView extends View {
         float bobPx = state == 0 ? (float) Math.sin(legPh * 2f) * 0.06f * C : 0f;
         float xPx = xCells * C, yPx = (surfY - hCells) * C - bobPx;
         p.setColor(0x30000000); p.setStyle(Paint.Style.FILL);
-        cv.drawOval(new RectF(xPx, (surfY - 0.3f) * C, xPx + 12 * u, (surfY + 0.25f) * C), p);
+        tmpRf.set(xPx, (surfY - 0.3f) * C, xPx + 12 * u, (surfY + 0.25f) * C); cv.drawOval(tmpRf, p);   // v0.99 audit: scratch rect
         boolean flip = dir < 0;
         if (state == 1 || state == 2) {
             float bounce = state == 2 ? Math.abs((float) Math.sin(time * 18)) * 0.25f : 0f;
@@ -7166,7 +7706,7 @@ public class GameView extends View {
             // mid hills layer at 0.6x parallax
             cv.save();
             cv.translate(-cam * 0.6f * C, 0);
-            Random hr = new Random(d.seed);
+            Random hr = scratchRnd; hr.setSeed(d.seed);   // v0.99 audit: was a new Random every frame
             for (int i = 0; i < 14; i++) {
                 float hx0 = hr.nextFloat() * worldW - 6, hw = 12 + hr.nextFloat() * 10, hh = 4 + hr.nextFloat() * 4;
                 if (!onCam(cam * 0.6f, hx0, hw)) continue;
@@ -7225,7 +7765,7 @@ public class GameView extends View {
             if (!onCam(cam, gx, 5)) continue;
             float bob = (float) Math.sin(time * 2.4f + gx) * 0.3f;
             p.setColor(0xB0101420); p.setStyle(Paint.Style.FILL);
-            cv.drawOval(new RectF((gx - 2.6f) * C, (groundY - 13.6f + bob) * C, (gx + 2.6f) * C, (groundY - 8.4f + bob) * C), p);
+            tmpRf.set((gx - 2.6f) * C, (groundY - 13.6f + bob) * C, (gx + 2.6f) * C, (groundY - 8.4f + bob) * C); cv.drawOval(tmpRf, p);   // v0.99 audit: scratch rect
             drawCharFigure(cv, ch, gx, groundY - 8.8f + bob, 4.4f, true);
         }
         // ground: pit shafts first, then each solid segment
@@ -7511,7 +8051,8 @@ public class GameView extends View {
     // ================= SNES CONTROLLER DECK (v0.4) =================
     void roundRectPx(Canvas cv, float x, float y, float w, float h, float r, int color) {
         p.setColor(color); p.setStyle(Paint.Style.FILL);
-        cv.drawRoundRect(new RectF(x, y, x + w, y + h), r, r, p);
+        tmpRf.set(x, y, x + w, y + h);   // v0.99 audit: was a new RectF per call, dozens per frame
+        cv.drawRoundRect(tmpRf, r, r, p);
     }
     void circlePx(Canvas cv, float cx, float cy, float r, int color) {
         p.setColor(color); p.setStyle(Paint.Style.FILL);
@@ -7524,15 +8065,15 @@ public class GameView extends View {
     void drawDeck(Canvas cv) {
         // deck backdrop + seam under the viewport (v0.8: themed)
         rectPx(cv, 0, viewH, W, deckH, th().deckBg);
-        rectPx(cv, 0, viewH, W, 4, th().accent2);
+        rectPx(cv, 0, viewH, W, Math.max(2f, C * 0.2f), th().accent2);   // v0.99 size audit: seam was raw 4px
         // controller body: rounded, themed (light grey / near-black / cream)
         float bx = W * 0.025f, by = viewH + deckH * 0.07f, bw = W * 0.95f, bh = deckH * 0.86f;
-        roundRectPx(cv, bx + 4, by + 6, bw, bh, C * 1.6f, 0xFF0A0A0E);
+        roundRectPx(cv, bx + C * 0.2f, by + C * 0.3f, bw, bh, C * 1.6f, 0xFF0A0A0E);   // v0.99 size audit: shadow offset was raw 4px/6px
         roundRectPx(cv, bx, by, bw, bh, C * 1.6f, th().deckBody);
         roundRectPx(cv, bx, by, bw, bh * 0.16f, C * 1.6f, th().deckHi);
         if (setTheme == 1) {   // NEXUS GLOW: neon edge on the deck body
-            p.setColor(th().accent); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(2.5f);
-            cv.drawRoundRect(new RectF(bx, by, bx + bw, by + bh), C * 1.6f, C * 1.6f, p);
+            p.setColor(th().accent); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(Math.max(1.5f, C * 0.12f));   // v0.99 size audit: was raw 2.5px
+            tmpRf.set(bx, by, bx + bw, by + bh); cv.drawRoundRect(tmpRf, C * 1.6f, C * 1.6f, p);   // v0.99 audit: scratch rect
             p.setStyle(Paint.Style.FILL);
         }
         // v0.8: the favorite DOCK lives in the deck centre column
@@ -7847,7 +8388,7 @@ public class GameView extends View {
         int glowCol = pw.kind == PW_STAR ? 0x55FFD23F : pw.kind == PW_HEART ? 0x55E63946 : 0x55FF7A1C;
         p.setColor(glowCol); p.setStyle(Paint.Style.FILL);
         float gr = 1.8f + (float) Math.sin(time * 4f + pw.x) * 0.18f;
-        cv.drawOval(new RectF((pw.x - gr) * C, (cy - gr) * C, (pw.x + gr) * C, (cy + gr) * C), p);
+        tmpRf.set((pw.x - gr) * C, (cy - gr) * C, (pw.x + gr) * C, (cy + gr) * C); cv.drawOval(tmpRf, p);   // v0.99 audit: scratch rect
         String[] map = pw.kind == PW_STAR ? STAR_MAP : pw.kind == PW_HEART ? HEART_MAP : BERRY_MAP;
         java.util.Map<Character, Integer> pal = pw.kind == PW_STAR ? starPal() : pw.kind == PW_HEART ? heartPal() : berryPal();
         float u = C * 0.32f;
@@ -7977,7 +8518,8 @@ public class GameView extends View {
         String lbl = s.app.label.length() > 11 ? s.app.label.substring(0, 11) : s.app.label;
         tp.setTextSize(C * 0.92f * sc);
         float lw = tp.measureText(lbl);
-        rectPx(cv, (cx * C) - lw / 2 - 4, (cy + 2.15f * sc) * C, lw + 8, C * 1.15f * sc, withAlpha(0x99000000, alpha));
+        float lblPad = C * 0.2f;   // v0.99 size audit: label backing padding was raw 4px/8px
+        rectPx(cv, (cx * C) - lw / 2 - lblPad, (cy + 2.15f * sc) * C, lw + lblPad * 2, C * 1.15f * sc, withAlpha(0x99000000, alpha));
         text(cv, lbl, cx, cy + (2.15f + 0.95f) * sc, 0.92f * sc, withAlpha(0xFFFFFFFF, alpha), Paint.Align.CENTER);
     }
     final RectF cloudDst = new RectF();
@@ -8172,7 +8714,7 @@ public class GameView extends View {
         float x = e.x, top = feet - 3.6f + (e.state == 0 ? (float) Math.sin(e.legPh * 2f) * 0.05f : 0f);
         boolean down = e.state == 4, spikes = e.state == 3;
         p.setColor(0x30000000); p.setStyle(Paint.Style.FILL);
-        cv.drawOval(new RectF(x * C, (feet - 0.3f) * C, (x + 4.4f) * C, (feet + 0.25f) * C), p);
+        tmpRf.set(x * C, (feet - 0.3f) * C, (x + 4.4f) * C, (feet + 0.25f) * C); cv.drawOval(tmpRf, p);   // v0.99 audit: scratch rect
         int body = down ? 0xFF4A5058 : 0xFF8A93A5;
         int dark = down ? 0xFF33373D : 0xFF5A6272;
         float tilt = down ? 0.5f : 0f;
@@ -8211,7 +8753,7 @@ public class GameView extends View {
         rect(cv, 0, 4.7f, COLS, 0.3f, 0xFFFFD23F);
         // v0.6 polish: thin pixel frame around the HUD bar — teal top line,
         // stepped gold corners, a hairline inner shadow under the gold seam
-        rectPx(cv, 0, 0, W, 3, th().accent);
+        rectPx(cv, 0, 0, W, Math.max(2f, C * 0.15f), th().accent);   // v0.99 size audit: was a raw 3px line
         rectPx(cv, 0, 0, C * 1.1f, C * 0.42f, th().accent2);
         rectPx(cv, 0, 0, C * 0.42f, C * 1.1f, th().accent2);
         rectPx(cv, W - C * 1.1f, 0, C * 1.1f, C * 0.42f, th().accent2);
@@ -8225,7 +8767,7 @@ public class GameView extends View {
         text(cv, "x " + coins, COLS * 0.40f + 1.25f, 2f, 1.5f, 0xFFFFD23F, Paint.Align.LEFT);
         text(cv, "SCORE", COLS * 0.60f, 2f, 1.15f, 0xFF9FB6D8, Paint.Align.LEFT);
         text(cv, battery < 0 ? "--%" : battery + "%", COLS * 0.60f, 4.05f, 1.5f, 0xFFFFFFFF, Paint.Align.LEFT);
-        String clk = new SimpleDateFormat("HH:mm", Locale.US).format(new Date());
+        String clk = clockText();   // v0.99 audit: cached per minute (was a new SimpleDateFormat + Date every frame)
         text(cv, "TIME", COLS * 0.76f, 2f, 1.15f, 0xFF9FB6D8, Paint.Align.LEFT);
         text(cv, clk, COLS * 0.76f, 4.05f, 1.5f, 0xFFFFFFFF, Paint.Align.LEFT);
         // v0.95: HUD tap targets — battery block (under SCORE) + clock block
@@ -8234,11 +8776,12 @@ public class GameView extends View {
         for (int i = 0; i < 5; i++) drawHeart(cv, COLS - 8.55f + i * 1.55f, 2.6f, i < hearts);   // v0.5: up to 5 hearts (Heart Capsule)
         // v0.4 progress bar: hero position through the level, flag at the end
         float pbW = W * 0.92f, pbX = W * 0.04f, pbY = C * 5.35f, pbH = C * 0.55f;
-        rectPx(cv, pbX - 2, pbY - 2, pbW + 4, pbH + 4, 0xD9101018);
+        float pbFr = Math.max(1f, C * 0.1f);   // v0.99 size audit: progress-bar frame/ticks were raw 2px/1px
+        rectPx(cv, pbX - pbFr, pbY - pbFr, pbW + pbFr * 2, pbH + pbFr * 2, 0xD9101018);
         rectPx(cv, pbX, pbY, pbW, pbH, 0xFF232A3A);
         float frac = worldW > 0 ? Math.max(0, Math.min(1f, hx / worldW)) : 0;
         rectPx(cv, pbX, pbY, pbW * frac, pbH, th().accent);
-        for (int sIdx = 1; sIdx < 5; sIdx++) rectPx(cv, pbX + pbW * sIdx / 5f - 1, pbY, 2, pbH, 0xFF9FB6D8);
+        for (int sIdx = 1; sIdx < 5; sIdx++) rectPx(cv, pbX + pbW * sIdx / 5f - pbFr / 2f, pbY, pbFr, pbH, 0xFF9FB6D8);
         float dotX = pbX + pbW * frac;
         // v0.96: the progress marker is the CURRENT hero's PORTRAIT, clipped
         // to a gold-ringed circle on the bar. Portraits are full-body
@@ -8386,7 +8929,7 @@ public class GameView extends View {
             cv.drawRect(gb[0] * C, gb[1] * C, (gb[0] + gb[2]) * C, (gb[1] + gb[3]) * C, p);
             p.setStyle(Paint.Style.FILL);
             p.setColor(0x38000000);
-            cv.drawOval(new RectF(gb[0] * C, (gb[1] + gb[3] - 0.3f) * C, (gb[0] + gb[2]) * C, (gb[1] + gb[3] + 0.3f) * C), p);
+            tmpRf.set(gb[0] * C, (gb[1] + gb[3] - 0.3f) * C, (gb[0] + gb[2]) * C, (gb[1] + gb[3] + 0.3f) * C); cv.drawOval(tmpRf, p);   // v0.99 audit: scratch rect
             drawObjStandalone(cv, ghost);
             cv.restore();
         }
@@ -8394,7 +8937,7 @@ public class GameView extends View {
         drawEditorTopBar(cv);
         // reserved builder deck space below the level
         rectPx(cv, 0, viewH, W, H - viewH, 0xFF14181F);
-        rectPx(cv, 0, viewH, W, 4, th().accent);
+        rectPx(cv, 0, viewH, W, Math.max(2f, C * 0.2f), th().accent);   // v0.99 size audit: seam was raw 4px
         drawEditorDeck(cv);
         if (trayOpen) drawTray(cv);
         if (modal != null) drawModal(cv);
@@ -8416,7 +8959,7 @@ public class GameView extends View {
 
     void pixelButtonAt(Canvas cv, RectF r, String label, int bg, int fg) {
         if (r.width() <= 0) return;
-        pixelButton(cv, new RectF(), r.left, r.top, r.width(), r.height(), label, bg, fg);
+        pixelButton(cv, r, r.left, r.top, r.width(), r.height(), label, bg, fg);   // v0.99 audit: was a throwaway new RectF per call
     }
 
     /** v0.5 deck: pan buttons + minimap, the contextual hint line, then
@@ -8503,7 +9046,7 @@ public class GameView extends View {
                 boolean armed = armedApp == a;
                 if (armed) rectPx(cv, ax + 3, ay + 3, cellW - 6, cellH - 6, 0x5539E75F);
                 float isz = cellH * 0.52f;
-                if (a.icon != null) cv.drawBitmap(a.icon, null, new RectF(ax + (cellW - isz) / 2, ay + 3, ax + (cellW + isz) / 2, ay + 3 + isz), null);
+                if (a.icon != null) { tmpRf.set(ax + (cellW - isz) / 2, ay + 3, ax + (cellW + isz) / 2, ay + 3 + isz); cv.drawBitmap(a.icon, null, tmpRf, null); }   // v0.99 audit: scratch dst
                 String lbl = a.label.length() > 10 ? a.label.substring(0, 10) : a.label;
                 textPx(cv, lbl, ax + cellW / 2, ay + cellH - 4, C * 0.82f, 0xFFFFFFFF, Paint.Align.CENTER);
             }
@@ -8636,8 +9179,7 @@ public class GameView extends View {
                 rectPx(cv, ax + C * 0.35f, ay + C * 0.25f, colW - C * 0.7f, cellH - C * 0.5f, 0x14FFFFFF);
                 rectPx(cv, ax + C * 0.35f, ay + C * 0.25f, colW - C * 0.7f, 3, 0x22FFFFFF);
                 float isz = C * 4.6f;
-                if (a.icon != null) cv.drawBitmap(a.icon, null,
-                        new RectF(ax + (colW - isz) / 2, ay + C * 0.55f, ax + (colW + isz) / 2, ay + C * 0.55f + isz), null);
+                if (a.icon != null) { tmpRf.set(ax + (colW - isz) / 2, ay + C * 0.55f, ax + (colW + isz) / 2, ay + C * 0.55f + isz); cv.drawBitmap(a.icon, null, tmpRf, null); }   // v0.99 audit: scratch dst
                 else rectPx(cv, ax + (colW - isz) / 2, ay + C * 0.55f, isz, isz, th().accent);
                 int nb = notifCountFor(a.pkg);   // v0.8: unread badge in the menu too
                 if (nb > 0) drawBadge(cv, ax + (colW + isz) / 2 - C * 0.3f, ay + C * 0.85f, nb);

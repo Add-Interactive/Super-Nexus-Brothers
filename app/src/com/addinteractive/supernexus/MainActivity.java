@@ -69,6 +69,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onCreate(Bundle s) {
         super.onCreate(s);
+        installCrashHandler();   // v0.99: record + relaunch + Safe Mode boot (see below)
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         root = new FrameLayout(this);
         game = new GameView(this);
@@ -93,6 +94,48 @@ public class MainActivity extends Activity {
             pf.addDataScheme("package");
             registerReceiver(pkgRx, pf);
         } catch (Exception ignored) {}
+    }
+
+    // ---------- v0.99 uncaught-exception handler ----------
+    /** Last-resort net for failures the GameView guards can't catch (they
+     *  only see the draw/touch paths). Records crash_count + the exception
+     *  CLASS NAME + timestamp to prefs — no messages, no stack traces, no
+     *  user data — then relaunches MainActivity, whose GameView boots
+     *  into Safe Mode off the fresh record. CAPPED: at most 3 relaunches
+     *  in any 5-minute window; past that, the system default happens and
+     *  the process dies like any other app — a boot loop is the one
+     *  outcome worse than a crash. The record write uses commit() (the
+     *  process is dying) and is itself wrapped: if prefs fail, the
+     *  default handler still runs. */
+    private void installCrashHandler() {
+        final Thread.UncaughtExceptionHandler prev = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
+            boolean relaunch = false;
+            try {
+                SharedPreferences pr = getSharedPreferences("supernexus", MODE_PRIVATE);
+                long now = System.currentTimeMillis();
+                long winStart = pr.getLong("crash_win_start", 0);
+                int winCount = pr.getInt("crash_win_count", 0);
+                if (now - winStart > 5 * 60 * 1000L) { winStart = now; winCount = 0; }
+                winCount++;
+                relaunch = winCount <= 3;
+                pr.edit()
+                        .putInt("crash_count", pr.getInt("crash_count", 0) + 1)
+                        .putString("crash_last_class", e == null ? "?" : e.getClass().getName())
+                        .putLong("crash_last_ms", now)
+                        .putLong("crash_win_start", winStart)
+                        .putInt("crash_win_count", winCount)
+                        .commit();
+            } catch (Throwable ignored) {}
+            if (relaunch) {
+                try {
+                    Intent i = new Intent(this, MainActivity.class);
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+                    startActivity(i);
+                } catch (Throwable ignored) {}
+            }
+            if (prev != null) prev.uncaughtException(t, e);
+        });
     }
 
     // ---------- v0.95 text-input bridge ----------

@@ -973,3 +973,148 @@ Four changes from Jeff's v0.97 review, all about depth and finding apps fast.
 source ~/android-dev/env.sh
 ./build.sh   # produces build/supernexus.apk (debug-signed)
 ```
+
+## v0.99 — ROCK SOLID: idle render discipline, allocation audit, crash guard + Safe Mode, session restore, startup pass (2026-12-07)
+
+The final engineering build before 1.0. No new features — this is the
+build that makes the game safe to be a **home screen**: it can never
+leave the user with a dead, black, or battery-burning launcher. Every
+guard below is itself fail-safe; a guard that throws is worse than no
+guard, so each one is wrapped end to end.
+
+- **1. IDLE RENDER DISCIPLINE** — the draw loop now stops outright when
+  the app is not visible. `onDraw` ends in a scheduler, not a bare
+  `invalidate()`: no next frame is queued unless the host is resumed
+  (MainActivity `onResume`/`onPause` → `onHostResume`/`onHostPause`)
+  AND the view is attached AND its window is visible (the View
+  lifecycle callbacks are backstops if a host callback is ever
+  missed). While hidden there are no draws and no `Snd` ticks (the
+  audio engine already stopped on pause; now the frame loop that feeds
+  it stops too). **Frozen modals settle to 1 Hz:** when a surface that
+  freezes the scene is open — pause, settings, the app-actions sheet,
+  quick toggles, the radial wheel, the notifications panel, the CAST
+  panel, the apps menu, the hidden-apps panel, the onboarding cards —
+  the loop keeps full rate while the surface is opening (~1.2s), while
+  the user is touching it, or while a scroll/slider is live, then
+  ticks once a second so clocks and badges stay honest. The intro
+  card and the clear panel deliberately keep full rate (both run on
+  frame timers). Toasts count down in real elapsed time so they still
+  expire on schedule behind a throttled modal. **Power-save:**
+  `PowerManager.isPowerSaveMode()` is polled on the ringer's ~5s
+  cadence, and when it's on, self-play (teasers / attract / demo)
+  steps at the deep-idle ~15fps tier from the first second instead of
+  after 600s. The v0.95 rule is untouched: throttling gates steps and
+  rates, never draws — every frame that runs, draws completely.
+- **2. ALLOCATION AUDIT** — method: `grep` counts of allocation
+  expressions (`new RectF`, `new Particle`, `new Random`,
+  `new SimpleDateFormat`/`new Date`, `new PorterDuffColorFilter`,
+  `String.format`) over the draw/update half of GameView.java, before
+  → after, plus a manual pass over the level draw path.
+  - `new RectF` in per-frame draw/update code: **32 sites → 5**, and
+    the worst offender is gone entirely: `roundRectPx` allocated a
+    RectF on **every call** (dozens per frame across the deck, panels
+    and buttons) and now writes into a shared scratch rect. The hero's
+    glow/shadow/guard-arc, turtle/boss/enemy shadows, gate glows,
+    power glows, the deck glow strokes, every panel icon destination,
+    and the `new RectF(existing)` copy-constructor rings (start cast,
+    intro card, onboarding, CAST panel) all reuse scratch rects or
+    pass the rect directly. The 5 remaining sites: 3 are rects that
+    are **stored in touch-hit lists** (notification / sheet / hidden
+    rows — they must be real objects; the panels are frozen-modal
+    throttled and row counts are small) and 2 are pool-growth branches
+    in the apps-menu layout and the wheel (they allocate only when
+    the reused pool actually grows). The apps menu's layout — which
+    runs per frame while open — now reuses its cell rects the same
+    way instead of rebuilding the list every frame.
+  - **Particles are pooled:** the four `new Particle()` spawn sites
+    (dust, spark, coin pop, ambient motes) now draw from a pool;
+    dead particles recycle on removal and on level rebuilds. Per-frame
+    particle allocation in steady state: **zero**.
+  - **Clocks:** the HUD and the start/map strip each built a
+    `SimpleDateFormat` + `Date` **every frame**; both now read a
+    string cached per minute. The hero outline's
+    `PorterDuffColorFilter` (one per frame) is a single hoisted
+    field. `drawStart`'s twinkling stars and the gradient-fallback
+    hills each allocated a `new Random` per frame; both now reseed a
+    shared scratch `Random`. `fmtTime` no longer uses
+    `String.format`.
+  - Net: in the steady-state level draw path, per-frame allocations
+    are **zero** outside of text strings whose content actually
+    changed (labels, the minute clock) and the stored-rect panels
+    above. No behaviour or visual change anywhere in this item.
+- **3. CRASH GUARD + SAFE MODE** — `onDraw` and `onTouchEvent` are
+  thin wrappers over the real implementations, inside a `Throwable`
+  catch. A caught failure records a **strike** (prefs `crash_strikes`,
+  `crash_count`, the exception's class name, a timestamp — never a
+  message or stack trace), blames a **surface** derived from live
+  state (`apps`, `settings`, `level`, `map`, …), and switches to
+  **Safe Mode** for the rest of the session. Safe Mode is drawn by
+  the dumbest code in the app — one dedicated Paint, flat rects,
+  `drawText`, zero game state: current time and date, the four dock
+  slots (tap to launch; an unresolved slot falls back to the system
+  role default — dialer / messaging / camera / browser), an
+  **ALL APPS** button, a **RESTART GAME** button, and the line
+  "Safe mode - the game hit a problem." ALL APPS reopens the game's
+  apps menu only when the strike did **not** come from the menu path
+  (and strikes are under 3); otherwise it fires the system
+  home/drawer intent when that resolves to another app, and stays
+  put when it doesn't — a dead button beats a crash loop. RESTART
+  GAME clears Safe Mode and the strike/crash records and returns to
+  the start screen. **Uncaught exceptions** (anything outside the
+  draw/touch paths): MainActivity installs a default handler that
+  writes the same record with `commit()` and relaunches
+  MainActivity — capped at **3 relaunches per 5 minutes**, after
+  which the system default happens and the process dies like any
+  other app. No boot loop, ever. A boot that finds a crash record
+  **< 60 seconds old** starts in Safe Mode. **Try it:**
+  Settings → **SAFE MODE TEST → TRY** enters Safe Mode on purpose
+  (session only, no crash recorded) — check the dock launches, ALL
+  APPS, and RESTART GAME from there. On-device crash *injection*
+  beyond that trigger is a phone tap-through item; both entry paths
+  (caught + handler) are code-traced in this build's report.
+- **4. PROCESS-DEATH RESTORE** — a light session snapshot lives in
+  prefs (`session_screen/level/char/mapscroll/ms`), written on host
+  pause and refreshed every ~5s while in a level (cheap `apply()`,
+  never `commit()`). On a cold start, a snapshot **< 12 hours old**
+  of a map, level, or editor session is restored — level → straight
+  into that level **fresh** with the saved hero (mid-run coins and
+  hearts are **not** restored; a restored level is a new run),
+  editor → that level's editor, map → the map (the map is a single
+  fixed screen, so the saved scroll offset is 0 — there is no map
+  scroll state) — with a brief **WELCOME BACK** toast. Start-screen
+  sessions, demo/teaser states (they save as "nothing to restore"),
+  and stale snapshots boot to the normal start screen. Onboarding
+  always wins over restore on a first run, a Safe Mode boot wins
+  over restore, and a restored snapshot is consumed so the next
+  cold start doesn't loop-restore.
+- **5. STARTUP + SIZE AUDIT** — the cold start used to run the two
+  heaviest synchronous costs **in the constructor, ahead of the
+  first frame**: decoding ~31 bitmaps and the installed-apps query
+  (a PackageManager sweep plus a 96×96 icon raster for every app).
+  Both now run on a background thread (`snb-init`) and swap in when
+  ready; every draw path already tolerates missing art (gradient
+  sky, block-placeholder heroes, an empty cast row) and an empty
+  app cache, so frame one paints immediately and the real content
+  lands a beat later. The swap-in performs the same repairs a live
+  refresh does (hidden-list prune, dock healing — including the
+  first-run case where the constructor's `loadDock` ran before any
+  apps existed). The usage-stats query stays behind the same gate
+  (it never runs before the deferred swap-in). Weather was already
+  backgrounded; the custom-level file probes and migrations are
+  small file-exists/JSON reads and stay synchronous. If the init
+  thread can't even start, the old synchronous path runs as a
+  fallback — a slow start beats a broken one. **Size audit:** the
+  raw-pixel constants in the v0.97/v0.98 surfaces are now
+  cell-scaled — the deck + deck-band + editor seams (was 4px), the
+  deck shadow offsets (4px/6px) and glow stroke (2.5px),
+  `pixelButton`'s shadow and sheen strips (3px/4px — this also
+  fixes every settings/panel button), the APP ORDER row's shadow
+  and strip (3px/4px), the HUD top line (3px) and progress-bar
+  frame/ticks (2px/1px), the cast-ring corner radii (14px/10px)
+  and the start ring's stroke (4px), and the cloud label backing
+  padding (4px/8px). All are `Math.max(floor, C × factor)` with the
+  factors chosen to match the old pixels at the reference C≈20, so
+  the reference-size rendering is unchanged and smaller/larger
+  screens now scale proportionally. This half of the audit is a
+  code audit — there is no emulator in the build environment, and
+  multi-size rendering remains a phone tap-through item.
