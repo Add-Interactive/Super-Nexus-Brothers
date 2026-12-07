@@ -42,10 +42,16 @@ import java.util.Random;
 import java.util.Set;
 
 /**
- * Super Nexus Brothers v0.6 — one Canvas view, four screens (LOAD / MAP / LEVEL / EDIT).
+ * Super Nexus Brothers v0.6.1 — one Canvas view, four screens (LOAD / MAP / LEVEL / EDIT).
+ * v0.6.1: TEASER ROTATION — the intro cinematic and the map attract mode no
+ * longer loop one level: they rotate through all 20 worlds as a teaser
+ * (locked levels included, demo rules throughout), opening with the LAST
+ * levels first (20, 19, 18, 17, 16) and then shuffled passes with no
+ * immediate repeat, switching every ~60s or on a clear / 3 AI fails, with a
+ * dip-to-dark cross-fade and a TEASER caption naming the world on show.
  * v0.6: GAME START SCREEN (the old auto-advancing load screen now waits for a
  * START tap; 10s idle on it fades in an in-engine INTRO CINEMATIC behind the
- * start UI — the v0.5 AI auto-playing seeded Level 1, no persistence — and a
+ * start UI — the v0.5 AI auto-playing a seeded level, no persistence — and a
  * prominent APPS button sits next to START). ALL APPS is now an in-game
  * SELECT MENU: the live scene renders dimmed behind a translucent pixel
  * panel, apps are grouped into type sections (GAMES / SOCIAL / MUSIC & VIDEO
@@ -259,7 +265,7 @@ public class GameView extends View {
     // S_LOAD is now a game start screen: it never auto-advances. loadT is the
     // start-screen clock (drives the brief LOADING shimmer, tip rotation and
     // the 10-second idle rule). After 10s without a START tap the INTRO
-    // cinematic (aiMode = AI_INTRO: the v0.5 AI running seeded Level 1 under
+    // cinematic (aiMode = AI_INTRO: the v0.5 AI running seeded levels under
     // demo rules — no unlocks, coins snapshotted/restored) fades in BEHIND
     // the start UI and loops until START is tapped.
     float startIdleT = 0f;         // seconds on the start screen (not counting apps-menu time)
@@ -267,6 +273,21 @@ public class GameView extends View {
     boolean introActive = false;   // cinematic built + running behind the start UI
     float introFade = 0f;          // 0..1 cinematic fade-in behind the start panel
     final RectF btnStart = new RectF(), btnStartApps = new RectF(), btnIntro = new RectF();
+
+    // ---------- v0.6.1 TEASER ROTATION ----------
+    // Shared by the start-screen intro and the map attract mode: the self-
+    // playing showcase no longer sits on one level. It opens with the LAST
+    // levels first (20, 19, 18, 17, 16 — the finale worlds as the hook),
+    // then continues in shuffled passes over all 20 levels, reshuffled each
+    // pass with no immediate repeat. LOCKED levels are shown on purpose —
+    // this is a teaser; everything runs under demo rules (no unlocks, no
+    // coin persistence). A level advances on whichever comes first: ~60s of
+    // teaser time, a clear, or 3 AI fails.
+    final List<Integer> teaserOrder = new ArrayList<>();
+    int teaserPos = 0;             // next slot to take from teaserOrder
+    int teaserLast = -1;           // level index most recently handed out
+    float teaserT = 0f;            // seconds spent in the current teaser level
+    float teaserVeil = 0f;         // 0..1 dip-to-dark cross-fade at a switch
     final float[] nodeX = new float[20], nodeY = new float[20];
     final Set<Integer> customSet = new HashSet<>();   // levels with a saved custom layout
 
@@ -1356,12 +1377,19 @@ public class GameView extends View {
             // v0.5 ATTRACT: ~25s idle on the map and the game starts playing
             // itself — the home-screen-background behaviour. Any touch ends it.
             if (aiMode == 0 && !appsOpen && System.currentTimeMillis() - lastTouchMs > 25000) {
-                startDemo(Math.min(Math.max(unlocked - 1, 0), 19), 3);
+                startDemo(teaserBegin(), 3);   // v0.6.1: attract joins the teaser rotation (finale first)
             }
         } else if (screen == S_LEVEL) {
             // v0.6: opening All Apps from a level PAUSES the level behind the
             // menu (it still renders, dimmed under the SELECT panel).
             if (!appsOpen) updateLevel(dt);
+            // v0.6.1: attract switches teaser levels every ~60s too (a clear or
+            // 3 fails inside updateLevel may already have advanced it).
+            if (aiMode == 3 && !appsOpen) {
+                if (teaserVeil > 0) teaserVeil = Math.max(0f, teaserVeil - dt / 0.8f);
+                teaserT += dt;
+                if (teaserT >= 60f) advanceDemo();
+            }
             drawLevel(cv);
         } else if (screen == S_EDIT) {
             updateAmbient(dt, startX, startY);
@@ -1824,7 +1852,7 @@ public class GameView extends View {
             doneT += dt;
             if (doneT > 1.8f) {
                 levelDone = false;
-                if (aiMode == AI_INTRO) buildIntroRun();                 // v0.6 intro: loop the run
+                if (aiMode == AI_INTRO) advanceIntro();                  // v0.6.1 teaser: clear advances the rotation
                 else if (aiMode == 2 || aiMode == 3) advanceDemo();      // demo/attract: rotate on
                 else if (aiMode == 1) { aiMode = 0; testMode = false; enterEditor(editLevel); }  // watch: back to builder
                 else if (testMode) { testMode = false; enterEditor(editLevel); }
@@ -1865,7 +1893,7 @@ public class GameView extends View {
         if (hearts <= 0) {
             showToast("DOWN THE PIT! TRY AGAIN");
             hearts = 3;
-            if (aiMode == AI_INTRO) buildIntroRun();                                     // v0.6 intro stays on seeded L1
+            if (aiMode == AI_INTRO) advanceIntro();                                      // v0.6.1 teaser: wipeout advances the rotation
             else if (testMode && aiMode < 2) buildCustomRuntime(edObjs, curLevel, edWorldW);   // editor TEST/WATCH
             else buildForPlay(curLevel);
             return;
@@ -1901,7 +1929,7 @@ public class GameView extends View {
             if (aiMode != 0) aiFails++;
             showToast("OUCH! TRY AGAIN");
             hearts = 3;
-            if (aiMode == AI_INTRO) buildIntroRun();
+            if (aiMode == AI_INTRO) advanceIntro();
             else if (testMode && aiMode < 2) buildCustomRuntime(edObjs, curLevel, edWorldW);
             else buildForPlay(curLevel);
         } else {
@@ -1927,7 +1955,7 @@ public class GameView extends View {
                 showToast("AUTO STUCK - WATCH ENDED");
                 enterEditor(editLevel);
             } else if (aiMode == AI_INTRO) {
-                buildIntroRun();          // v0.6: the intro loop just restarts its run
+                advanceIntro();           // v0.6.1 teaser: 3 fails advance the rotation
             } else {
                 showToast("DEMO - MOVING ON");
                 advanceDemo();
@@ -2081,14 +2109,17 @@ public class GameView extends View {
         showToast("AUTO-PLAY: WATCHING YOUR LEVEL");
     }
 
-    /** Start a DEMO/ATTRACT session at a level (coins snapshotted, restored at the end). */
+    /** Start a DEMO/ATTRACT session at a level (coins snapshotted, restored at the end).
+     *  v0.6.1: ATTRACT (mode 3) joins the TEASER rotation and builds the seeded
+     *  layout directly (never a saved custom); the DEMO button keeps its
+     *  progression behaviour via buildForPlay. */
     void startDemo(int idx, int mode) {
         aiCoinsSave = coins;
         aiMode = mode;
         demoMode = true;
         aiFails = 0; aiStuckT = 0f;
         aiDeathPits.clear(); aiHurtSpots.clear();
-        buildForPlay(idx);
+        if (mode == 3) buildSeededRun(idx); else buildForPlay(idx);
         hearts = 3;
         testMode = true;         // no unlocks during a demo
         aiLastX = hx;
@@ -2096,14 +2127,17 @@ public class GameView extends View {
         showToast(mode == 3 ? "ATTRACT MODE - TOUCH TO PLAY" : "DEMO - TOUCH TO PLAY");
     }
 
-    /** Demo rotation: restore the coin snapshot, reset per-level learning, next level. */
+    /** Demo rotation: restore the coin snapshot, reset per-level learning, next level.
+     *  v0.6.1: ATTRACT advances through the teaser rotation (finale first, then
+     *  shuffled); the DEMO button still walks levels in progression order. */
     void advanceDemo() {
         coins = aiCoinsSave;
         prefs.edit().putInt("coins", coins).apply();
-        int nx = (curLevel + 1) % 20;
+        int nx = aiMode == 3 ? teaserNext() : (curLevel + 1) % 20;
         aiFails = 0; aiStuckT = 0f;
         aiDeathPits.clear(); aiHurtSpots.clear();
-        buildForPlay(nx);
+        if (aiMode == 3) { buildSeededRun(nx); teaserVeil = 1f; }
+        else buildForPlay(nx);
         hearts = 3;
         testMode = true; demoMode = true;
         aiLastX = hx;
@@ -3045,29 +3079,86 @@ public class GameView extends View {
         }
         if (introActive) {
             introFade = Math.min(1f, introFade + dt * 0.45f);   // ~2.2s fade-in behind the UI
-            updateLevel(dt);
+            if (teaserVeil > 0) teaserVeil = Math.max(0f, teaserVeil - dt / 0.8f);   // switch cross-fade
+            teaserT += dt;
+            updateLevel(dt);   // may itself advance the rotation (clear / fails), resetting teaserT
+            if (teaserT >= 60f) advanceIntro();   // v0.6.1: ~60s per teaser level, whichever first
         }
     }
 
-    /** Build (or rebuild) the intro run: seeded Level 1's wide layout, built
-     *  directly from genWide so a saved custom Level 1 never leaks into the
-     *  showcase. Learning lists survive a rebuild (the AI keeps its notes). */
-    void buildIntroRun() {
-        List<LObj> wide = genWide(0);
+    /** Build a SEEDED wide level directly from genWide (never a saved custom),
+     *  for the teaser showcases. Shared by the intro and the map attract. */
+    void buildSeededRun(int idx) {
+        List<LObj> wide = genWide(idx);
         verifyRoute(wideSegs, wide);
-        buildRuntime(wide, 0, wideSegs, COLS * 5f, wideLava);
+        buildRuntime(wide, idx, wideSegs, COLS * 5f, wideLava);
         hearts = 3;
         aiLastX = hx;
     }
 
+    /** v0.6.1: start a fresh teaser rotation (finale first, then shuffled
+     *  passes) and return the first level to show. */
+    int teaserBegin() {
+        teaserOrder.clear();
+        teaserPos = 0;
+        teaserLast = -1;
+        teaserT = 0f;
+        int[] opening = {19, 18, 17, 16, 15};   // Levels 20, 19, 18, 17, 16
+        for (int i : opening) teaserOrder.add(i);
+        teaserShufflePass();
+        return teaserNext();
+    }
+
+    /** Append one shuffled pass over all 20 levels to the rotation. The
+     *  pass never starts with the level queued just before it (so the first
+     *  shuffled pass cannot start with Level 16 again, and later passes
+     *  never repeat the level just shown). */
+    void teaserShufflePass() {
+        List<Integer> all = new ArrayList<>();
+        for (int i = 0; i < 20; i++) all.add(i);
+        Collections.shuffle(all, new Random(System.nanoTime()));
+        int avoid = teaserOrder.isEmpty() ? -1 : teaserOrder.get(teaserOrder.size() - 1);
+        if (all.get(0) == avoid) { int t = all.get(0); all.set(0, all.get(1)); all.set(1, t); }
+        teaserOrder.addAll(all);
+    }
+
+    /** Next level in the teaser rotation; resets the 60s switch timer. */
+    int teaserNext() {
+        if (teaserPos >= teaserOrder.size()) teaserShufflePass();
+        int idx = teaserOrder.get(teaserPos++);
+        teaserLast = idx;
+        teaserT = 0f;
+        return idx;
+    }
+
+    /** Build the intro run for a level: seeded layout straight from genWide
+     *  so a saved custom never leaks into the showcase (any level, locked or
+     *  not — this is a teaser). Learning lists survive (the AI keeps notes). */
+    void buildIntroRun(int idx) {
+        buildSeededRun(idx);
+    }
+
+    /** v0.6.1: advance the intro to the NEXT teaser level (clear / 3 fails /
+     *  60s timer): restore the coin snapshot, reset per-level learning, and
+     *  dip the fade so the switch doesn't hard-cut. */
+    void advanceIntro() {
+        coins = aiCoinsSave;
+        prefs.edit().putInt("coins", coins).apply();
+        aiFails = 0; aiStuckT = 0f;
+        aiDeathPits.clear(); aiHurtSpots.clear();
+        buildIntroRun(teaserNext());
+        teaserVeil = 1f;
+    }
+
     /** Start the intro cinematic under demo rules: no unlocks (testMode),
-     *  coins snapshotted and restored by stopIntro(). */
+     *  coins snapshotted and restored by stopIntro(). v0.6.1: the run opens
+     *  on the teaser rotation, finale levels first. */
     void startIntro() {
         aiCoinsSave = coins;
         aiMode = AI_INTRO; demoMode = true; testMode = true;
         aiFails = 0; aiStuckT = 0f;
         aiDeathPits.clear(); aiHurtSpots.clear();
-        buildIntroRun();
+        buildIntroRun(teaserBegin());
         introActive = true;
     }
 
@@ -3108,6 +3199,9 @@ public class GameView extends View {
             // the movie "comes up" behind the start UI instead of popping in.
             int veil = (int) (0x9E - 0x62 * introFade);
             rectPx(cv, 0, 0, W, H, Color.argb(veil, 4, 6, 16));
+            // v0.6.1: dip-to-dark at a teaser level switch, so it cross-fades
+            // instead of hard-cutting (teaserVeil decays over ~0.8s).
+            if (teaserVeil > 0) rectPx(cv, 0, 0, W, H, Color.argb((int) (0xC8 * teaserVeil), 4, 6, 16));
         } else {
             rect(cv, 0, 0, COLS, rows, 0xFF0B1030);
             // v0.6 polish: twinkling stars (deterministic spots, breathing size)
@@ -3184,8 +3278,16 @@ public class GameView extends View {
         }
         String tip = TIPS[(int) (loadT / 2.2f) % TIPS.length];
         textPx(cv, tip, W / 2f, stackY + stackH + C * 1.3f, C * 1.02f, 0xFFFFD23F, Paint.Align.CENTER);
-        if (introActive)
+        if (introActive) {
             textPx(cv, "INTRO PLAYING - TAP START TO PLAY", W / 2f, H - C * 1.15f, C * 1.0f, 0xFF9FD8FF, Paint.Align.CENTER);
+            // v0.6.1 TEASER caption: name the world on show (top-left corner,
+            // clear of the title and the START stack) — locked worlds included.
+            String tcap = "TEASER - WORLD " + (curLevel / 4 + 1) + "-" + (curLevel % 4 + 1)
+                    + " - " + LEVELS[curLevel].name.toUpperCase(Locale.US);
+            tp.setTextSize(C * 1.02f);
+            rectPx(cv, C * 0.5f, C * 0.55f, tp.measureText(tcap) + C * 1.0f, C * 1.9f, 0xB0101420);
+            textPx(cv, tcap, C * 1.0f, C * 1.85f, C * 1.02f, 0xFF9FD8FF, Paint.Align.LEFT);
+        }
     }
 
     // ================= WORLD MAP =================
@@ -3682,7 +3784,10 @@ public class GameView extends View {
         cv.restore();
         // ---- screen space: HUD + the dedicated controller deck below ----
         drawHUD(cv);
+        if (aiMode == 3 && teaserVeil > 0)   // v0.6.1: teaser switch cross-fade (attract)
+            rectPx(cv, 0, 0, W, viewH, Color.argb((int) (0xC8 * teaserVeil), 4, 6, 16));
         if (aiMode == 1) text(cv, "AUTO-PLAY WATCH - TOUCH TO STOP", COLS / 2f, 6.6f, 1.2f, 0xFF2EC4B6, Paint.Align.CENTER);
+        else if (aiMode == 3) text(cv, "TEASER - WORLD " + (curLevel / 4 + 1) + "-" + (curLevel % 4 + 1) + " - " + LEVELS[curLevel].name.toUpperCase(Locale.US) + " - TOUCH TO PLAY", COLS / 2f, 6.6f, 1.0f, 0xFF2EC4B6, Paint.Align.CENTER);
         else if (aiMode >= 2) text(cv, "DEMO - TOUCH TO PLAY", COLS / 2f, 6.6f, 1.2f, 0xFF2EC4B6, Paint.Align.CENTER);
         else if (testMode) text(cv, "TEST MODE", COLS / 2f, 6.6f, 1.2f, 0xFFFF9F1C, Paint.Align.CENTER);
         drawDeck(cv);

@@ -281,6 +281,26 @@ walking left, jump feeling broken.
   beyond the drawn art, and D-pad sliding now works between all arms —
   sliding onto the ▲ arm jumps.
 
+## v0.6.1 — intro teaser rotation (2026-12-07)
+
+- **The intro movie is now a TEASER ROTATION.** The start-screen cinematic
+  no longer runs Level 1 forever: Pax runs randomly through the levels in
+  the background so you see other worlds — including **locked levels** you
+  haven't opened yet (it's a teaser; everything still runs under demo
+  rules: no unlocks, no saved coins).
+- **Finale first.** Each rotation opens with the last levels as the hook —
+  **Level 20, 19, 18, 17, 16** in that order — then continues with a
+  **shuffled random order of all 20 levels**, reshuffled every full pass,
+  never repeating the level just shown (and the first shuffled pass never
+  starts with Level 16 again).
+- **Switches every ~60 seconds**, or sooner on a clear or 3 AI fails —
+  whichever comes first — with a short dip-to-dark cross-fade instead of a
+  hard cut. A small caption in the corner names what's playing:
+  *TEASER - WORLD 5-4 - NEXUS THRONE STEPS*.
+- **The map attract mode (25s idle) uses the same teaser rotation.** The
+  map DEMO button is unchanged — it still walks the levels in progression
+  order.
+
 ## v0.6 — start screen + intro movie, in-game SELECT app menu, polish pass 2 (2026-12-07)
 
 - **The load screen is now a GAME START SCREEN.** It no longer
