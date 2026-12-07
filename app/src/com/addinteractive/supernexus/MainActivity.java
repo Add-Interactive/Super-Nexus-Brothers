@@ -7,16 +7,27 @@ import android.appwidget.AppWidgetHost;
 import android.appwidget.AppWidgetHostView;
 import android.appwidget.AppWidgetManager;
 import android.appwidget.AppWidgetProviderInfo;
+import android.content.BroadcastReceiver;
 import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.graphics.Typeface;
 import android.hardware.camera2.CameraManager;
 import android.os.Bundle;
 import android.provider.Settings;
+import android.text.Editable;
+import android.text.InputType;
+import android.text.TextWatcher;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 
 /** Super Nexus Brothers — a pixel-art platformer that is also a real HOME launcher.
@@ -28,7 +39,14 @@ import android.widget.FrameLayout;
  *  widget step is guarded: any failure leaves the billboard absent and the
  *  game exactly as it was. The activity also bridges the small system doors
  *  GameView needs (calendar permission, notification settings, torch,
- *  settings intents) — all fail-soft. */
+ *  settings intents) — all fail-soft.
+ *
+ *  v0.95: the activity also hosts a single reusable EditText overlay — the
+ *  same bridge pattern as the widget host — used for All Apps SEARCH (live
+ *  text callbacks) and the WEATHER CITY prompt (delivered on IME Done). And
+ *  a PACKAGE_ADDED / PACKAGE_REMOVED receiver keeps the game's app cache
+ *  live. Every bridge call is guarded; a failure just leaves the feature
+ *  inert, never the game broken. */
 public class MainActivity extends Activity {
     private GameView game;
     private FrameLayout root;
@@ -39,6 +57,15 @@ public class MainActivity extends Activity {
     private boolean torchOn = false;
     private static final int HOST_ID = 1024;
     private static final int REQ_PICK = 7701, REQ_BIND = 7702, REQ_CONFIG = 7703, REQ_CAL = 441;
+
+    // ---------- v0.95 text-input bridge + package receiver ----------
+    private EditText inputBox;
+    private int inputMode = 0;   // 0 hidden, 1 app search (live), 2 weather city (on Done)
+    private final BroadcastReceiver pkgRx = new BroadcastReceiver() {
+        @Override public void onReceive(Context c, Intent i) {
+            if (game != null) game.refreshApps(true);
+        }
+    };
 
     @Override protected void onCreate(Bundle s) {
         super.onCreate(s);
@@ -58,6 +85,108 @@ public class MainActivity extends Activity {
         root.addView(widgetBox);
         setContentView(root);
         initWidgetHost();
+        initInputBridge();
+        try {   // v0.95: live app installs/uninstalls refresh the game cache
+            IntentFilter pf = new IntentFilter();
+            pf.addAction(Intent.ACTION_PACKAGE_ADDED);
+            pf.addAction(Intent.ACTION_PACKAGE_REMOVED);
+            pf.addDataScheme("package");
+            registerReceiver(pkgRx, pf);
+        } catch (Exception ignored) {}
+    }
+
+    // ---------- v0.95 text-input bridge ----------
+    /** One EditText, created once, parked over a GameView-supplied rect.
+     *  Mode 1 (search): every keystroke calls game.onSearchText.
+     *  Mode 2 (city): IME Done delivers game.onCityText and hides the box. */
+    private void initInputBridge() {
+        try {
+            inputBox = new EditText(this);
+            inputBox.setSingleLine(true);
+            inputBox.setTextColor(Color.WHITE);
+            inputBox.setHintTextColor(0xFF9FD8FF);
+            inputBox.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+            inputBox.setBackgroundColor(0xF5101420);
+            inputBox.setVisibility(View.GONE);
+            inputBox.setImeOptions(EditorInfo.IME_ACTION_DONE);
+            inputBox.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+            inputBox.addTextChangedListener(new TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+                @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
+                @Override public void afterTextChanged(Editable s) {
+                    if (inputMode == 1 && game != null) game.onSearchText(s == null ? "" : s.toString());
+                }
+            });
+            inputBox.setOnEditorActionListener((v, actionId, ev) -> {
+                if (actionId == EditorInfo.IME_ACTION_DONE) {
+                    if (inputMode == 2 && game != null) game.onCityText(inputBox.getText().toString());
+                    hideInput();
+                    return true;
+                }
+                return false;
+            });
+            root.addView(inputBox, new FrameLayout.LayoutParams(1, 1));
+        } catch (Exception e) {
+            inputBox = null;   // search bar stays painted but inert; the menu works unfiltered
+            if (game != null) game.searchBridgeOk = false;
+        }
+    }
+
+    private void parkInput(android.graphics.RectF r) {
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                Math.max(1, Math.round(r.width())), Math.max(1, Math.round(r.height())));
+        lp.leftMargin = Math.round(r.left);
+        lp.topMargin = Math.round(r.top);
+        inputBox.setLayoutParams(lp);
+        inputBox.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, r.height() * 0.42f);
+        inputBox.setVisibility(View.VISIBLE);
+        inputBox.bringToFront();
+        inputBox.requestFocus();
+        try {
+            InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+            if (imm != null) imm.showSoftInput(inputBox, InputMethodManager.SHOW_IMPLICIT);
+        } catch (Exception ignored) {}
+    }
+
+    /** GameView: the user tapped the search bar — show the keyboard over it. */
+    public void showSearchInput(String current) {
+        if (inputBox == null || game == null) { if (game != null) game.searchBridgeOk = false; return; }
+        try {
+            inputMode = 1;
+            inputBox.setHint("SEARCH APPS...");
+            String cur = current == null ? "" : current;
+            if (!cur.equals(inputBox.getText().toString())) inputBox.setText(cur);
+            inputBox.setSelection(inputBox.getText().length());
+            parkInput(game.searchBarRect());
+        } catch (Exception e) {
+            inputMode = 0;
+            if (game != null) game.searchBridgeOk = false;
+        }
+    }
+
+    /** GameView: the SELECT menu closed — take the search keyboard down. */
+    public void hideSearchInput() { if (inputMode == 1) hideInput(); }
+
+    /** GameView: Settings WEATHER CITY / the signpost wants a city name. */
+    public void showCityPrompt(String current) {
+        if (inputBox == null || game == null) return;
+        try {
+            inputMode = 2;
+            inputBox.setHint("TYPE A CITY, THEN DONE");
+            inputBox.setText(current == null ? "" : current);
+            inputBox.setSelection(inputBox.getText().length());
+            parkInput(game.cityPromptRect());
+        } catch (Exception e) { inputMode = 0; }
+    }
+
+    private void hideInput() {
+        inputMode = 0;
+        if (inputBox == null) return;
+        try {
+            InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+            if (imm != null) imm.hideSoftInputFromWindow(inputBox.getWindowToken(), 0);
+        } catch (Exception ignored) {}
+        inputBox.setVisibility(View.GONE);
     }
 
     /** Ask Android to make Super Nexus Brothers the HOME app (same RoleManager flow as Gearworks v0.25). */
@@ -97,6 +226,18 @@ public class MainActivity extends Activity {
                     startActivity(f);
                 }
             } catch (Exception ignored) {}
+        }
+    }
+
+    /** Like launchIntent but reports success, for callers with a fallback
+     *  chain (v0.95 HUD clock / battery). */
+    public boolean launchIntentChecked(Intent i) {
+        try {
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+            return true;
+        } catch (Exception e) {
+            return false;
         }
     }
 
@@ -273,10 +414,12 @@ public class MainActivity extends Activity {
 
     @Override protected void onPause() {
         super.onPause();
+        hideInput();   // v0.95: never leak the keyboard/search box over another app
         if (game != null) game.onHostPause();   // v0.7: stop the audio engine with the host
     }
 
     @Override protected void onDestroy() {
+        try { unregisterReceiver(pkgRx); } catch (Exception ignored) {}   // v0.95
         try { if (widgetHost != null) widgetHost.stopListening(); } catch (Exception ignored) {}
         super.onDestroy();
     }

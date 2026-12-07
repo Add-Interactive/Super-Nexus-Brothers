@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.addinteractive.supernexus">
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="36"/>
     <uses-permission android:name="android.permission.VIBRATE"/>
+    <!-- v0.95: weather signpost only (Open-Meteo, typed city — no location) -->
+    <uses-permission android:name="android.permission.INTERNET"/>
     <!-- v0.8: calendar signpost (runtime-granted; the game runs fine without it) -->
     <uses-permission android:name="android.permission.READ_CALENDAR"/>
     <queries>

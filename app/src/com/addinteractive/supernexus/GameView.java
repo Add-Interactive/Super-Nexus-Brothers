@@ -91,6 +91,18 @@ import java.util.Set;
  * and a QUICK TOGGLES panel (Wi-Fi / Bluetooth / torch / DND / brightness /
  * airplane). Every integration is opt-in and fails soft: no permission, no
  * service, no widget — the game just runs as it did in v0.7.
+ * v0.95: DAILY DRIVER — APP SEARCH in the SELECT menu (native EditText bridge
+ * hosted by MainActivity), LONG-PRESS APP ACTIONS everywhere an app appears
+ * (menu / clouds / dock — the dock long-press is now an action sheet, not the
+ * bare pick mode), LIVE APP REFRESH (onResume + a PACKAGE_ADDED/REMOVED
+ * receiver), tappable HUD clock/battery, a WEATHER signpost (Open-Meteo, a
+ * typed city only — no location permission), swipe-up/swipe-down gestures,
+ * RINGER RESPECT (sound gates itself when the phone is on silent/vibrate),
+ * and a 3-card first-run ONBOARDING. Plus two v0.9 phone-test fixes: the
+ * start screen renders EVERY display frame (the battery gate now throttles
+ * only the world step, never the draw — that skip was the flicker), and Pax
+ * gets a fine 20x28 pixel map on the start screen so he matches the cast's
+ * detail instead of the coarse 10x14 code sprite.
  */
 public class GameView extends View {
     // ---------- screens ----------
@@ -485,6 +497,53 @@ public class GameView extends View {
     final float[] nodeX = new float[20], nodeY = new float[20];
     final Set<Integer> customSet = new HashSet<>();   // levels with a saved custom layout
 
+    // ---------- v0.95 DAILY DRIVER ----------
+    // APP SEARCH: query lives here; the EditText itself is hosted by
+    // MainActivity (showSearchInput bridge). Empty query = sectioned menu.
+    String searchQuery = "";
+    final List<AppSection> menuSections = new ArrayList<>();   // what layout/draw iterate (sections or one RESULTS)
+    final RectF btnSearchBar = new RectF(), btnSearchClear = new RectF();
+    boolean searchBridgeOk = true;   // false if the activity bridge ever throws: bar goes inert, menu unaffected
+    // LONG-PRESS APP ACTIONS sheet (menu / cloud / dock contexts)
+    AppEntry sheetApp = null; int sheetFrom = -1; int sheetDockIdx = -1;   // from: 0 menu, 1 cloud, 2 dock
+    boolean sheetPickDock = false;   // ADD TO DOCK with a full dock: sheet becomes the slot picker
+    final List<RectF> sheetRowRects = new ArrayList<>();
+    final List<Integer> sheetRowActs = new ArrayList<>();
+    static final int SA_OPEN = 0, SA_INFO = 1, SA_UNINSTALL = 2, SA_ADD_DOCK = 3, SA_HIDE = 4,
+            SA_CHANGE = 5, SA_REMOVE = 6, SA_CANCEL = 7, SA_SLOT0 = 8;   // SA_SLOT0 + slot index
+    // long-press tracking (apps menu cells + in-level clouds)
+    AppEntry lpApp = null; int lpFrom = -1; long lpDownMs = 0; boolean lpFired = false, lpPointerDown = false;
+    int lpPtr = -1;   // pointer id that armed the long-press (its release disarms)
+    // HIDDEN APPS (prefs hidden_pkgs, comma-joined)
+    final Set<String> hiddenPkgs = new HashSet<>();
+    boolean hiddenOpen = false, hiddenFromSettings = false;
+    final List<RectF> hiddenRowRects = new ArrayList<>();
+    final List<AppEntry> hiddenRowApps = new ArrayList<>();
+    final RectF btnHiddenClose = new RectF();
+    // WEATHER (Open-Meteo; typed city only, cached in prefs)
+    String wxCity = ""; int wxTempF = Integer.MIN_VALUE, wxCode = -1; long wxTimeMs = 0;
+    float wxLat = 0f, wxLon = 0f; String wxGeoCity = "", wxName = "";
+    volatile boolean wxFetching = false; long wxAttemptMs = 0;
+    final RectF btnWxSign = new RectF();
+    static final String[] WX_NAMES = {"CLEAR", "CLOUDY", "RAIN", "SNOW", "STORM", "FOG"};
+    // RINGER RESPECT
+    boolean setRinger = true; boolean ringerMuted = false; long ringerCheckMs = 0;
+    // HUD tap targets (clock / battery), set by whichever screen draws them
+    final RectF hudClockRect = new RectF(), hudBattRect = new RectF();
+    // SWIPE GESTURES (map/start single-pointer + level HUD band)
+    boolean swipeFired = false;
+    int hudSwipePtr = -1; float hudSwipeX = 0f, hudSwipeY = 0f; boolean hudSwipeDone = false;
+    // ONBOARDING (3 cards; first launch + Settings REPLAY INTRO)
+    boolean onboardDone = false, onboardActive = false, onboardReplay = false; int onboardCard = 0;
+    final RectF btnObPrimary = new RectF(), btnObNext = new RectF(), btnObSkip = new RectF(), btnObClose = new RectF();
+    final RectF[] obCastRects = {new RectF(), new RectF(), new RectF(), new RectF(), new RectF()};
+    // FLICKER FIX state: the self-play gate throttles the world step only
+    long lastStepMs = 0; float stepDtAcc = 0f, stepDt = 0.016f; boolean stepWorld = true;
+    // extra settings rows (v0.95)
+    final RectF btnTogRinger = new RectF(), btnSetWeather = new RectF(), btnSetHidden = new RectF(),
+            btnSetReplay = new RectF();
+    long lastAppsRefreshMs = 0;
+
     // ---------- level runtime ----------
     int curLevel = 0;
     boolean testMode = false;      // playing from the builder: no unlock changes
@@ -741,6 +800,18 @@ public class GameView extends View {
         taught1 = prefs.getBoolean("taught1", false);
         selChar = Math.max(0, Math.min(4, prefs.getInt("char", 0)));   // v0.9 selected cast member
         heroChar = selChar;
+        // v0.95 persisted state
+        setRinger = prefs.getBoolean("set_ringer", true);
+        onboardDone = prefs.getBoolean("onboard_done", false);
+        String hp = prefs.getString("hidden_pkgs", "");
+        if (hp != null && !hp.isEmpty()) for (String s : hp.split(",")) if (!s.isEmpty()) hiddenPkgs.add(s);
+        wxCity = prefs.getString("weather_city", "");
+        wxTempF = prefs.getInt("wx_temp", Integer.MIN_VALUE);
+        wxCode = prefs.getInt("wx_code", -1);
+        wxTimeMs = prefs.getLong("wx_time", 0);
+        wxLat = prefs.getFloat("wx_lat", 0f); wxLon = prefs.getFloat("wx_lon", 0f);
+        wxGeoCity = prefs.getString("wx_geo_city", "");
+        wxName = prefs.getString("wx_name", "");
         snd = new Snd();
         try { vib = (android.os.Vibrator) c.getSystemService(Context.VIBRATOR_SERVICE); }
         catch (Exception ignored) { vib = null; }
@@ -827,8 +898,11 @@ public class GameView extends View {
 
     void onHostResume() {
         battClock = 9f;
+        refreshApps(false);          // v0.95: pick up installs/uninstalls (throttled)
+        ringerCheckMs = 0;           // v0.95: re-read the ringer the moment we return
+        ringerTick();
         if (snd != null) {
-            snd.setMusicVol(setMusic / 100f);
+            snd.setMusicVol(ringerMuted ? 0f : setMusic / 100f);
             snd.setSfxVol(setSfx / 100f);
             snd.start();
         }
@@ -843,6 +917,7 @@ public class GameView extends View {
      *  start screen play the calm Zone 1 theme at 55% gain. */
     void musicTick() {
         if (snd == null || !snd.running()) return;
+        if (ringerMuted) { snd.setMusicVol(0f); return; }   // v0.95: ringer respect — the loop stays loaded but silent
         int zone; float g;
         if (screen == S_LEVEL) { zone = curLevel / 4; g = 1f; }
         else if (screen == S_EDIT) { zone = editLevel / 4; g = 1f; }
@@ -851,7 +926,7 @@ public class GameView extends View {
         snd.playMusic(zone);
     }
 
-    void sfx(int id) { if (snd != null) snd.play(id); }
+    void sfx(int id) { if (snd != null && !ringerMuted) snd.play(id); }   // v0.95: SFX mute with the ringer too
 
     /** Gameplay haptics — NEVER in self-play modes (aiMode != 0): the phone
      *  sits idle as a home-screen background and must not buzz on a table. */
@@ -886,7 +961,8 @@ public class GameView extends View {
                 .putBoolean("set_haptics", setHaptics).putBoolean("set_attract", setAttract)
                 .putBoolean("set_intro", setIntro)
                 .putInt("set_theme", setTheme).putInt("set_pax", setPax)
-                .putBoolean("set_timeworld", setTimeWorld).apply();
+                .putBoolean("set_timeworld", setTimeWorld)
+                .putBoolean("set_ringer", setRinger).apply();
         if (snd != null) snd.setSfxVol(setSfx / 100f);
     }
 
@@ -901,6 +977,14 @@ public class GameView extends View {
             if (dockPkg[i] != null) anySaved = true;
         }
         if (anySaved) return;
+        resolveDefaultDock(false);
+        saveDock();
+    }
+    /** v0.95 (extracted from v0.8 loadDock): fill EMPTY dock slots from the
+     *  system defaults (dialer / SMS / camera / browser, then known-package
+     *  guesses). onlyEmpty=false fills all four (first run); true respects
+     *  the user's existing picks (post-refresh repair). */
+    void resolveDefaultDock(boolean onlyEmpty) {
         String[] pkgs = new String[4];
         try {   // dialer
             android.telecom.TelecomManager tm = (android.telecom.TelecomManager) host.getSystemService(Context.TELECOM_SERVICE);
@@ -922,13 +1006,13 @@ public class GameView extends View {
         String[] samsung = {"com.samsung.android.dialer", "com.samsung.android.messaging",
                 "com.sec.android.app.camera", "com.sec.android.app.sbrowser"};
         for (int i = 0; i < 4; i++) {
+            if (onlyEmpty && dockPkg[i] != null) continue;
             String want = pkgs[i];
             AppEntry e = want != null ? appByPkg(want) : null;
             if (e == null) e = appByPkg(guesses[i]);
             if (e == null) e = appByPkg(samsung[i]);
             if (e != null) { dockPkg[i] = e.pkg; dockCls[i] = e.cls; }
         }
-        saveDock();
     }
     void saveDock() {
         SharedPreferences.Editor ed = prefs.edit();
@@ -1099,6 +1183,186 @@ public class GameView extends View {
         return calText;
     }
 
+    // ================= v0.95 RINGER RESPECT =================
+    /** When the toggle is ON and the phone's ringer is SILENT or VIBRATE,
+     *  the game silences itself (music + SFX) and comes back on its own
+     *  when the ringer returns to NORMAL. Checked on resume and re-polled
+     *  ~every 5s from the frame loop (one cheap getRingerMode call). */
+    void ringerTick() {
+        long now = System.currentTimeMillis();
+        if (now - ringerCheckMs < 5000) return;
+        ringerCheckMs = now;
+        boolean muted = false;
+        if (setRinger) {
+            try {
+                android.media.AudioManager am = (android.media.AudioManager) host.getSystemService(Context.AUDIO_SERVICE);
+                if (am != null) {
+                    int mode = am.getRingerMode();
+                    muted = mode == android.media.AudioManager.RINGER_MODE_SILENT
+                            || mode == android.media.AudioManager.RINGER_MODE_VIBRATE;
+                }
+            } catch (Exception ignored) { muted = false; }
+        }
+        if (muted != ringerMuted) {
+            ringerMuted = muted;
+            if (snd != null && !muted) snd.setMusicVol(setMusic / 100f);   // restore; musicTick keeps it current
+            if (snd != null && muted) snd.setMusicVol(0f);
+        }
+    }
+
+    // ================= v0.95 HUD ACTIONS =================
+    void openClockApp() {
+        sfx(Snd.TAP); buzzMenu();
+        try {
+            if (host.launchIntentChecked(new Intent(android.provider.AlarmClock.ACTION_SHOW_ALARMS))) return;
+        } catch (Exception ignored) {}
+        String[] pkgs = {"com.google.android.deskclock", "com.android.deskclock",
+                "com.sec.android.app.clockpackage", "com.oneplus.deskclock", "com.coloros.alarmclock"};
+        for (String pk : pkgs) {
+            AppEntry a = appByPkg(pk);
+            if (a != null) { host.launchApp(a.pkg, a.cls); return; }
+        }
+        showToast("NO CLOCK APP FOUND");
+    }
+    void openBatterySettings() {
+        sfx(Snd.TAP); buzzMenu();
+        try {
+            if (host.launchIntentChecked(new Intent(Intent.ACTION_POWER_USAGE_SUMMARY))) return;
+        } catch (Exception ignored) {}
+        host.launchIntent(new Intent(Settings.ACTION_SETTINGS));
+    }
+    /** The clock + battery strip for the flat screens (start / map): drawn
+     *  top-left, and it sets the shared HUD tap rects. Suppressed under the
+     *  start screen's teaser caption (same corner). */
+    void drawHudStrip(Canvas cv) {
+        String clk = new SimpleDateFormat("HH:mm", Locale.US).format(new Date());
+        hudClockRect.set(0, 0, C * 7.6f, C * 2.9f);
+        hudBattRect.set(0, C * 2.9f, C * 7.6f, C * 5.8f);
+        rectPx(cv, 0, 0, C * 7.6f, C * 5.8f, 0x66101420);
+        textPx(cv, clk, C * 0.8f, C * 2.15f, C * 1.6f, 0xFFFFFFFF, Paint.Align.LEFT);
+        textPx(cv, battery < 0 ? "--%" : battery + "%", C * 0.8f, C * 5.0f, C * 1.6f, 0xFFFFD23F, Paint.Align.LEFT);
+        rectPx(cv, C * 5.6f, C * 3.55f, C * 1.5f, C * 1.7f, 0xFF39404E);
+        if (battery >= 0) rectPx(cv, C * 5.68f, C * 3.63f, C * 1.34f * battery / 100f, C * 1.54f, battery > 20 ? 0xFF46C93C : 0xFFE63946);
+    }
+
+    // ================= v0.95 WEATHER (Open-Meteo, typed city, no GPS) =================
+    /** WMO weather code -> pixel condition index (WX_NAMES). */
+    static int wxCond(int code) {
+        switch (code) {
+            case 0: return 0;                       // CLEAR
+            case 1: case 2: case 3: return 1;       // CLOUDY
+            case 45: case 48: return 5;            // FOG
+            case 71: case 73: case 75: case 77: case 85: case 86: return 3;   // SNOW
+            case 95: case 96: case 99: return 4;   // STORM
+            default: return 2;                      // drizzle / rain / showers
+        }
+    }
+    /** The signpost line. Never blocks: stale cache beats an empty board. */
+    String wxText() {
+        if (wxCity == null || wxCity.isEmpty()) return "SET CITY IN SETTINGS";
+        String nm = wxName != null && !wxName.isEmpty() ? wxName : wxCity;
+        if (nm.length() > 12) nm = nm.substring(0, 12);
+        if (wxTempF == Integer.MIN_VALUE || wxCode < 0) return nm.toUpperCase(Locale.US) + " - NO DATA YET";
+        return nm.toUpperCase(Locale.US) + " " + wxTempF + "°F - " + WX_NAMES[wxCond(wxCode)];
+    }
+    /** Kick a background fetch when the cached reading is >30 min old (or
+     *  missing). Attempts are throttled (60s) so a dead network doesn't
+     *  spawn a thread per frame; failures keep the last good reading. */
+    void wxTick() {
+        if (wxCity == null || wxCity.isEmpty() || wxFetching) return;
+        long now = System.currentTimeMillis();
+        boolean stale = wxTimeMs == 0 || now - wxTimeMs > 30 * 60 * 1000L;
+        if (!stale) return;
+        if (now - wxAttemptMs < 60000) return;
+        wxAttemptMs = now;
+        wxFetching = true;
+        final String city = wxCity;
+        Thread t = new Thread(() -> {
+            try {
+                float lat = wxLat, lon = wxLon;
+                String dispName = wxName;
+                if (!city.equalsIgnoreCase(wxGeoCity)) {   // resolve + cache the place first
+                    String url = "https://geocoding-api.open-meteo.com/v1/search?name="
+                            + java.net.URLEncoder.encode(city, "UTF-8")
+                            + "&count=1&language=en&format=json";
+                    JSONObject root = new JSONObject(httpGet(url));
+                    org.json.JSONArray res = root.optJSONArray("results");
+                    if (res == null || res.length() == 0) return;   // unknown city: keep cache, stay quiet
+                    JSONObject r0 = res.getJSONObject(0);
+                    lat = (float) r0.getDouble("latitude");
+                    lon = (float) r0.getDouble("longitude");
+                    dispName = r0.optString("name", city);
+                    wxLat = lat; wxLon = lon; wxGeoCity = city; wxName = dispName;
+                    prefs.edit().putFloat("wx_lat", lat).putFloat("wx_lon", lon)
+                            .putString("wx_geo_city", city).putString("wx_name", dispName).apply();
+                }
+                String url = "https://api.open-meteo.com/v1/forecast?latitude=" + lat + "&longitude=" + lon
+                        + "&current=temperature_2m,weather_code&temperature_unit=fahrenheit";
+                JSONObject root = new JSONObject(httpGet(url));
+                JSONObject cur = root.getJSONObject("current");
+                wxTempF = (int) Math.round(cur.getDouble("temperature_2m"));
+                wxCode = cur.getInt("weather_code");
+                wxTimeMs = System.currentTimeMillis();
+                prefs.edit().putInt("wx_temp", wxTempF).putInt("wx_code", wxCode)
+                        .putLong("wx_time", wxTimeMs).apply();
+            } catch (Exception ignored) {
+                // no network / bad JSON / timeout: the signpost keeps the cache
+            } finally { wxFetching = false; }
+        }, "snb-weather");
+        t.setDaemon(true);
+        t.start();
+    }
+    static String httpGet(String url) throws Exception {
+        java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+        c.setConnectTimeout(5000); c.setReadTimeout(5000);
+        c.setRequestProperty("User-Agent", "SuperNexusBrothers/0.95");
+        java.io.InputStream in = c.getInputStream();
+        java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+        byte[] buf = new byte[4096]; int n;
+        while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+        in.close(); c.disconnect();
+        return bos.toString("UTF-8");
+    }
+    /** Tiny pixel weather glyph at (x, y) px, ~2.6 cells square. */
+    void drawWxIcon(Canvas cv, float x, float y, int cond) {
+        float u = C * 0.52f;
+        switch (cond) {
+            case 0:   // CLEAR: sun disc + rays
+                circlePx(cv, x + u * 2.2f, y + u * 2.2f, u * 1.5f, 0xFFFFD23F);
+                circlePx(cv, x + u * 2.2f, y + u * 2.2f, u * 1.05f, 0xFFFFE97A);
+                break;
+            case 3:   // SNOW: cloud + flakes
+                drawWxCloud(cv, x, y, u, 0xFFE8F2FF);
+                textPx(cv, "*", x + u * 1.1f, y + u * 4.6f, u * 1.7f, 0xFFFFFFFF, Paint.Align.CENTER);
+                textPx(cv, "*", x + u * 3.1f, y + u * 4.6f, u * 1.7f, 0xFFFFFFFF, Paint.Align.CENTER);
+                break;
+            case 4:   // STORM: dark cloud + bolt
+                drawWxCloud(cv, x, y, u, 0xFF8A93A8);
+                rectPx(cv, x + u * 1.9f, y + u * 3.1f, u * 0.9f, u * 1.5f, 0xFFFFD23F);
+                rectPx(cv, x + u * 1.4f, y + u * 4.2f, u * 0.9f, u * 1.3f, 0xFFFFD23F);
+                break;
+            case 5:   // FOG: cloud + haze lines
+                drawWxCloud(cv, x, y, u, 0xFFC9D4E0);
+                rectPx(cv, x + u * 0.5f, y + u * 3.6f, u * 4f, u * 0.5f, 0xFFC9D4E0);
+                rectPx(cv, x + u * 1.1f, y + u * 4.6f, u * 3f, u * 0.5f, 0xFFC9D4E0);
+                break;
+            case 2:   // RAIN: cloud + drops
+                drawWxCloud(cv, x, y, u, 0xFFBFD8FF);
+                rectPx(cv, x + u * 1.0f, y + u * 3.3f, u * 0.5f, u * 1.2f, 0xFF6FB7FF);
+                rectPx(cv, x + u * 2.4f, y + u * 3.3f, u * 0.5f, u * 1.2f, 0xFF6FB7FF);
+                rectPx(cv, x + u * 3.8f, y + u * 3.3f, u * 0.5f, u * 1.2f, 0xFF6FB7FF);
+                break;
+            default:  // CLOUDY
+                drawWxCloud(cv, x, y, u, 0xFFF2F6FF);
+                break;
+        }
+    }
+    void drawWxCloud(Canvas cv, float x, float y, float u, int col) {
+        rectPx(cv, x + u * 0.5f, y + u * 1.4f, u * 4.2f, u * 1.7f, col);
+        rectPx(cv, x + u * 1.5f, y + u * 0.5f, u * 2.4f, u * 1.4f, col);
+        rectPx(cv, x + u * 0.5f, y + u * 1.4f, u * 4.2f, u * 0.5f, 0x55FFFFFF);
+    }
+
     // ================= v0.8 TIME OF DAY =================
     void todTick() {
         long now = System.currentTimeMillis();
@@ -1190,7 +1454,19 @@ public class GameView extends View {
 
     // ================= APPS =================
     void loadApps() {
+        List<AppEntry> fresh = queryApps();
+        if (fresh != null) { apps.clear(); apps.addAll(fresh); }
+        buildAppSections();
+        appsLoaded = true;
+        lastAppsRefreshMs = System.currentTimeMillis();
+    }
+
+    /** v0.95: the installed-apps query, separated from the cache so a live
+     *  refresh can swap the list atomically. Returns null on any failure —
+     *  callers keep the old cache (a home screen never goes app-less). */
+    List<AppEntry> queryApps() {
         try {
+            List<AppEntry> out = new ArrayList<>();
             PackageManager pm = host.getPackageManager();
             Intent q = new Intent(Intent.ACTION_MAIN);
             q.addCategory(Intent.CATEGORY_LAUNCHER);
@@ -1220,11 +1496,89 @@ public class GameView extends View {
                     d.draw(cv);
                     e.icon = b;
                 } catch (Exception ex) { e.icon = null; }
-                apps.add(e);
+                out.add(e);
             }
-        } catch (Exception ignored) {}
+            return out;
+        } catch (Exception ignored) { return null; }
+    }
+
+    /** v0.95 LIVE REFRESH: called on every host resume (throttled) and by
+     *  MainActivity's PACKAGE_ADDED / PACKAGE_REMOVED receiver (forced).
+     *  Swaps the app cache, prunes the hidden list, repairs dock slots whose
+     *  app vanished (system default or "+"), rebuilds menu sections. Any
+     *  failure keeps the old cache — the launcher never blinks. */
+    void refreshApps(boolean force) {
+        long now = System.currentTimeMillis();
+        if (!force && now - lastAppsRefreshMs < 1500) return;
+        lastAppsRefreshMs = now;
+        List<AppEntry> fresh = queryApps();
+        if (fresh == null) return;
+        apps.clear(); apps.addAll(fresh);
+        boolean pruned = hiddenPkgs.retainAll(new HashSet<>(pkgSet()));
+        if (pruned) saveHidden();
+        boolean dockChanged = false;
+        for (int i = 0; i < 4; i++) {
+            if (dockPkg[i] != null && appByPkg(dockPkg[i]) == null) { dockPkg[i] = null; dockCls[i] = null; dockChanged = true; }
+        }
+        if (dockChanged) { resolveDefaultDock(true); saveDock(); }
         buildAppSections();
-        appsLoaded = true;
+    }
+    Set<String> pkgSet() {
+        Set<String> s = new HashSet<>();
+        for (AppEntry a : apps) s.add(a.pkg);
+        return s;
+    }
+
+    // ---------- v0.95 HIDDEN APPS ----------
+    boolean isHidden(String pkg) { return pkg != null && hiddenPkgs.contains(pkg); }
+    void saveHidden() {
+        StringBuilder sb = new StringBuilder();
+        for (String s : hiddenPkgs) { if (sb.length() > 0) sb.append(','); sb.append(s); }
+        prefs.edit().putString("hidden_pkgs", sb.toString()).apply();
+    }
+    void hideApp(String pkg) {
+        if (pkg == null) return;
+        if (pkg.equals(host.getPackageName())) { showToast("YOU CAN'T HIDE THE GAME ITSELF!"); return; }
+        hiddenPkgs.add(pkg); saveHidden(); buildAppSections();
+        showToast("APP HIDDEN - UNDO IN SETTINGS");
+    }
+    void unhideApp(String pkg) {
+        if (hiddenPkgs.remove(pkg)) { saveHidden(); buildAppSections(); showToast("APP BACK IN THE LIST"); }
+    }
+    /** Apps a level may turn into clouds: everything except hidden ones. */
+    List<AppEntry> cloudApps() {
+        List<AppEntry> out = new ArrayList<>();
+        for (AppEntry a : apps) if (!isHidden(a.pkg)) out.add(a);
+        return out;
+    }
+
+    /** v0.95: what the SELECT menu shows — the type sections normally, or a
+     *  single flat RESULTS section while a search query is active. */
+    void rebuildMenuSections() {
+        menuSections.clear();
+        if (searchQuery == null || searchQuery.trim().isEmpty()) { menuSections.addAll(appSections); return; }
+        String q = searchQuery.trim().toLowerCase(Locale.US);
+        AppSection sec = new AppSection();
+        sec.name = "RESULTS";
+        for (AppEntry a : apps) if (!isHidden(a.pkg) && a.label != null
+                && a.label.toLowerCase(Locale.US).contains(q)) sec.items.add(a);
+        menuSections.add(sec);
+    }
+    /** Bridge callback from MainActivity's EditText (UI thread). */
+    public void onSearchText(String s) {
+        searchQuery = s == null ? "" : s;
+        rebuildMenuSections();
+        appScroll = 0; appScrollVel = 0;
+    }
+    /** Bridge callback from MainActivity's city prompt (IME Done). */
+    public void onCityText(String s) {
+        String city = s == null ? "" : s.trim();
+        if (city.isEmpty()) { showToast("TYPE A CITY FOR WEATHER"); return; }
+        wxCity = city;
+        prefs.edit().putString("weather_city", city).apply();
+        wxTimeMs = 0; wxAttemptMs = 0;   // stale cache: refetch on the next map frame
+        showToast("WEATHER CITY: " + city.toUpperCase(Locale.US));
+        sfx(Snd.TAP); buzzMenu();
     }
 
     /** v0.6 app typing: ApplicationInfo.category first (API 26+), then a
@@ -1261,15 +1615,18 @@ public class GameView extends View {
         for (String n : needles) if (s.contains(n)) return true;
         return false;
     }
-    /** Group the (already alphabetical) app list into APP_SECTIONS order. */
+    /** Group the (already alphabetical) app list into APP_SECTIONS order.
+     *  v0.95: hidden apps are excluded here, which removes them from the
+     *  menu and from search in one move. */
     void buildAppSections() {
         appSections.clear();
         for (int c = 0; c < APP_SECTIONS.length; c++) {
             AppSection sec = new AppSection();
             sec.name = APP_SECTIONS[c];
-            for (AppEntry a : apps) if (a.cat == c) sec.items.add(a);
+            for (AppEntry a : apps) if (a.cat == c && !isHidden(a.pkg)) sec.items.add(a);
             if (!sec.items.isEmpty()) appSections.add(sec);
         }
+        rebuildMenuSections();
     }
 
     @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
@@ -1292,6 +1649,11 @@ public class GameView extends View {
     // ---------- v0.8 WIDGET BILLBOARD hooks (MainActivity hosts the view) ----------
     /** Billboard rect on the map (px): under the header, ~55% wide, ~14% tall. */
     RectF widgetRect() { return new RectF(W * 0.225f, H * 0.135f, W * 0.775f, H * 0.29f); }
+    /** v0.95: where MainActivity parks its EditText while app-search typing
+     *  is live — exactly the bar drawApps paints. */
+    RectF searchBarRect() { layoutAppsMenu(); return new RectF(btnSearchBar); }
+    /** v0.95: where MainActivity parks its EditText for the weather-city prompt. */
+    RectF cityPromptRect() { return new RectF(W * 0.08f, H * 0.30f, W * 0.92f, H * 0.30f + C * 4.4f); }
     /** Called by the host after a widget is attached/removed. The map's node
      *  bands shift down to make room when a widget is present. */
     public void setWidgetActive(boolean on) {
@@ -1301,7 +1663,7 @@ public class GameView extends View {
     }
     void syncWidget() {
         boolean want = widgetActive && screen == S_MAP && !appsOpen && !settingsOpen
-                && !notifOpen && !togglesOpen;
+                && !notifOpen && !togglesOpen && !hiddenOpen && sheetApp == null && !onboardActive;
         if (want != widgetShownSent) { widgetShownSent = want; host.setWidgetShown(want); }
     }
 
@@ -1569,15 +1931,16 @@ public class GameView extends View {
             pr.variant = r.nextInt(4); pr.w = 2;
             out.add(pr);
         }
-        if (!apps.isEmpty()) {
-            int start = (idx * 7) % apps.size();
+        List<AppEntry> poolA = cloudApps();   // v0.95: hidden apps never become clouds
+        if (!poolA.isEmpty()) {
+            int start = (idx * 7) % poolA.size();
             List<LObj> surfaces = new ArrayList<>();
             for (int i = 0; i < chain.size(); i += 2) surfaces.add(chain.get(i));
             for (LObj pl : allPlats) if (!chain.contains(pl)) surfaces.add(pl);
             int groundSpots = 4;
-            int count = Math.min(apps.size(), Math.min(26, surfaces.size() + groundSpots));
+            int count = Math.min(poolA.size(), Math.min(26, surfaces.size() + groundSpots));
             for (int i = 0; i < count; i++) {
-                AppEntry a = apps.get((start + i) % apps.size());
+                AppEntry a = poolA.get((start + i) % poolA.size());
                 LObj s = new LObj(O_APP, 0, 0);
                 s.pkg = a.pkg; s.cls = a.cls;
                 if (i < surfaces.size()) { LObj pl = surfaces.get(i); s.x = pl.x + pl.w / 2f; s.y = pl.y; }
@@ -1726,8 +2089,9 @@ public class GameView extends View {
             for (int ci = 0; ci < 3; ci++) out.add(new LObj(O_COIN, (pt[0] + pt[1]) / 2f - 2 + ci * 2, groundY - 3.6f));
         }
         // app icons along the route (cap 26, as before)
-        if (!apps.isEmpty()) {
-            int start = (idx * 7) % apps.size();
+        List<AppEntry> poolA = cloudApps();   // v0.95: hidden apps never become clouds
+        if (!poolA.isEmpty()) {
+            int start = (idx * 7) % poolA.size();
             List<LObj> surfaces = new ArrayList<>();
             for (LObj pl : routePlats) {   // store CENTRE x in the surface marker
                 LObj m = new LObj(O_PLAT, pl.x + pl.w / 2f, pl.y); surfaces.add(m);
@@ -1736,9 +2100,9 @@ public class GameView extends View {
                 LObj g = new LObj(O_PLAT, (sg[0] + sg[1]) / 2f, groundY); surfaces.add(g);
             }
             surfaces.sort((a, b) -> Float.compare(a.x, b.x));
-            int count = Math.min(apps.size(), Math.min(26, surfaces.size()));
+            int count = Math.min(poolA.size(), Math.min(26, surfaces.size()));
             for (int i = 0; i < count; i++) {
-                AppEntry a = apps.get((start + i) % apps.size());
+                AppEntry a = poolA.get((start + i) % poolA.size());
                 LObj s = new LObj(O_APP, surfaces.get(i).x, surfaces.get(i).y);
                 s.pkg = a.pkg; s.cls = a.cls;
                 out.add(s);
@@ -2015,11 +2379,12 @@ public class GameView extends View {
         }
         // ---- app icons: THE SKY. O_APP objects keep an even x spread; the
         // runtime renders them as clouds in the sky band (see buildRuntime).
-        if (!apps.isEmpty()) {
-            int start = (idx * 7) % apps.size();
-            int count = Math.min(apps.size(), 26);
+        List<AppEntry> poolA = cloudApps();   // v0.95: hidden apps never become clouds
+        if (!poolA.isEmpty()) {
+            int start = (idx * 7) % poolA.size();
+            int count = Math.min(poolA.size(), 26);
             for (int i = 0; i < count; i++) {
-                AppEntry a = apps.get((start + i) % apps.size());
+                AppEntry a = poolA.get((start + i) % poolA.size());
                 LObj s = new LObj(O_APP, 16 + (WW - 32) * (count == 1 ? 0 : i / (float) (count - 1)), groundY);
                 s.pkg = a.pkg; s.cls = a.cls;
                 dAdd(s);
@@ -2478,6 +2843,7 @@ public class GameView extends View {
                 case O_DECOR: { Prop pr = new Prop(); pr.x = o.x; pr.y = o.y; pr.type = o.variant; pr.ph = o.x * 1.37f; props.add(pr); break; }
                 case O_APP: {
                     AppEntry a = o.pkg == null ? null : appByPkg(o.pkg);
+                    if (a != null && isHidden(a.pkg)) a = null;   // v0.95: hidden apps lose their clouds, even in old customs
                     if (a != null) {
                         IconSpot s = new IconSpot(); s.app = a; s.x = o.x; s.y = o.y;
                         s.cloudY = cloudYFor(o.x);   // v0.9: icons live in the sky now
@@ -2644,33 +3010,57 @@ public class GameView extends View {
     // ================= UPDATE =================
     @Override protected void onDraw(Canvas cv) {
         // v0.7 BATTERY MANNERS: self-play modes (start-screen intro, map
-        // attract, demo) render at ~30fps, and after ~10 minutes of
-        // CONTINUOUS self-play ease to ~15fps with halved particles (lowFx).
-        // Any touch / player mode resets the clock (selfPlayT zeroes below
-        // whenever we are not self-playing). Skipped frames still invalidate,
-        // so the loop never stalls — they just don't update or draw.
+        // attract, demo) step their WORLD (AI + physics) at ~30fps, and
+        // after ~10 minutes of CONTINUOUS self-play ease to ~15fps with
+        // halved particles (lowFx). Any touch / player mode resets the
+        // clock (selfPlayT zeroes below whenever we are not self-playing).
+        //
+        // v0.95 FLICKER FIX (Jeff's phone test of v0.9): the v0.7 gate used
+        // to skip the ENTIRE frame — invalidate() + return before drawing —
+        // so while the start-screen teaser ran, half (later three quarters)
+        // of the display's frames were never drawn at all, and the
+        // compositor alternated presented frames with stale/cleared
+        // buffers: the visible start-screen flicker. The gate now throttles
+        // ONLY the world step (stepWorld/stepDt below); EVERY display frame
+        // runs the full draw path — one consistent pipeline, backgrounds
+        // always painted, fades applied as overlay alpha on top of a
+        // complete frame. No draw path for any screen can emit a blank or
+        // intermediate frame.
+        long nowMs0 = System.currentTimeMillis();
+        float frameDt = lastNs == 0 ? 0.016f : Math.min(0.05f, (System.nanoTime() - lastNs) / 1e9f);
         {
-            long nowMs = System.currentTimeMillis();
             boolean selfPlay = (screen == S_LOAD && introActive) || (screen == S_LEVEL && aiMode != 0);
-            if (selfPlay) selfPlayT += Math.min(0.1f, Math.max(0f, (nowMs - lastTickMs) / 1000f));
+            if (selfPlay) selfPlayT += Math.min(0.1f, Math.max(0f, (nowMs0 - lastTickMs) / 1000f));
             else selfPlayT = 0f;
-            lastTickMs = nowMs;
+            lastTickMs = nowMs0;
             lowFx = selfPlay && selfPlayT > 600f;
+            stepWorld = true;
             if (selfPlay) {
                 long capMs = lowFx ? 66 : 33;
-                if (nowMs - lastFrameMs < capMs) { invalidate(); return; }
+                if (nowMs0 - lastStepMs < capMs) stepWorld = false;
+                else { lastStepMs = nowMs0; stepDtAcc += frameDt; stepDt = Math.min(stepDtAcc, 0.05f); stepDtAcc = 0f; }
             }
-            lastFrameMs = nowMs;
+            if (!stepWorld) stepDtAcc += frameDt;   // bank the elapsed time for the next step
         }
         musicTick();
         todTick();   // v0.8: time-of-day phase (cached ~30s)
+        ringerTick();   // v0.95: ringer-respect gate (cached ~5s)
         long now = System.nanoTime();
-        float dt = lastNs == 0 ? 0.016f : Math.min(0.05f, (now - lastNs) / 1e9f);
+        float dt = frameDt;
         lastNs = now;
         time += dt;
         battClock -= dt;
         if (battClock <= 0) { battClock = 5f; readBattery(); }
         if (toastT > 0) toastT -= dt;
+        // v0.95 LONG-PRESS: a finger simply HELD on an app (menu cell or
+        // in-level cloud) for 500ms opens its action sheet — no scroll, no
+        // drag. Fires here, in the frame loop, because a held finger
+        // produces no further touch events to piggyback on.
+        if (lpPointerDown && !lpFired && lpApp != null && sheetApp == null && !onboardActive
+                && !dragged && System.currentTimeMillis() - lpDownMs >= 500) {
+            lpFired = true;
+            openAppSheet(lpApp, lpFrom, -1);
+        }
 
         if (screen == S_LOAD) {
             updateStart(dt);
@@ -2688,15 +3078,21 @@ public class GameView extends View {
             // v0.7: the intro card, pause menu, settings and the clear panel
             // freeze play the same way (the level timer lives in updateLevel,
             // so it pauses in menus too, as specced).
-            boolean frozen = appsOpen || paused || settingsOpen || cardActive || clearPanel || togglesOpen;
-            if (!frozen) updateLevel(dt);
+            boolean frozen = appsOpen || paused || settingsOpen || cardActive || clearPanel || togglesOpen
+                    || sheetApp != null || hiddenOpen;   // v0.95: the new menus freeze play too
+            if (!frozen) {
+                // v0.95: player runs step every frame; self-play steps only
+                // on gate frames (but still DRAWS every frame — see header).
+                if (aiMode == 0) updateLevel(dt);
+                else if (stepWorld) updateLevel(stepDt);
+            }
             if (cardActive) { cardT -= dt; if (cardT <= 0 && !cardBlocked()) cardActive = false; }   // v0.9: a blocked card waits for the right hero
             if (clearPanel) clearT += dt;
             // v0.6.1: attract switches teaser levels every ~60s too (a clear or
             // 3 fails inside updateLevel may already have advanced it).
             if (aiMode == 3 && !appsOpen) {
                 if (teaserVeil > 0) teaserVeil = Math.max(0f, teaserVeil - dt / 0.8f);
-                teaserT += dt;
+                if (stepWorld) teaserT += stepDt;
                 if (teaserT >= 60f) advanceDemo();
             }
             drawLevel(cv);
@@ -2720,6 +3116,9 @@ public class GameView extends View {
             drawNotifPanel(cv);
         }
         if (togglesOpen) drawToggles(cv);   // v0.8 quick toggles on top of everything
+        if (sheetApp != null) drawAppSheet(cv);   // v0.95: app-actions sheet above its opener
+        if (hiddenOpen) drawHiddenPanel(cv);      // v0.95: hidden-apps manager
+        if (onboardActive) drawOnboarding(cv);    // v0.95: first-run cards, topmost
         syncWidget();   // v0.8: keep the hosted widget's visibility in step
         if (toast != null && toastT > 0 && screen != S_LOAD) drawToast(cv);   // v0.6: no toasts over the start screen / intro
         invalidate();
@@ -4123,7 +4522,10 @@ public class GameView extends View {
             exitAi();                                       // any touch ends auto-play
             return true;
         }
+        if (onboardActive) { touchOnboarding(e, act); return true; }   // v0.95: first-run cards own the stream
         if (togglesOpen) { touchToggles(e, act); return true; }   // v0.8 quick toggles own the stream
+        if (sheetApp != null) { touchAppSheet(e, act); return true; }   // v0.95: app-actions sheet owns the stream
+        if (hiddenOpen) { touchHidden(e, act); return true; }       // v0.95: hidden-apps panel owns the stream
         if (castOpen) { if (act == MotionEvent.ACTION_UP) tapMap(e.getX(), e.getY()); return true; }   // v0.9 cast panel owns the stream
         if (notifOpen) { touchNotif(e, act); return true; }       // v0.8 notifications panel owns the stream
         if (settingsOpen) { touchSettings(e, act); return true; }   // v0.7: sliders/toggles own the stream
@@ -4138,6 +4540,11 @@ public class GameView extends View {
         switch (act) {
             case MotionEvent.ACTION_DOWN:
                 downX = x; downY = y; downT = System.currentTimeMillis(); dragged = false;
+                swipeFired = false;   // v0.95 gesture state
+                if (appsOpen) {   // v0.95: arm the long-press tracker on the cell under the finger
+                    lpPointerDown = true; lpFired = false; lpDownMs = System.currentTimeMillis(); lpFrom = 0;
+                    lpApp = appCellAt(x, y);
+                }
                 if (!appsOpen && (screen == S_MAP || (screen == S_LOAD && startReady))) {   // v0.8 dock press tracking
                     int dk = dockAt(x, y);
                     if (dk >= 0) { dockDownIdx = dk; dockPtr = 0; dockDownT = System.currentTimeMillis(); dockMoved = false; }
@@ -4146,18 +4553,42 @@ public class GameView extends View {
             case MotionEvent.ACTION_MOVE:
                 if (Math.abs(x - downX) > C * 0.8f || Math.abs(y - downY) > C * 0.8f) dragged = true;
                 if (dockDownIdx >= 0 && dragged) dockMoved = true;
+                // v0.95 SWIPE GESTURES (map / start, no overlay): up = All
+                // Apps, down = Quick Toggles. A swipe that starts on the
+                // dock still counts — dockMoved already suppresses its tap.
+                if (!appsOpen && !swipeFired && (screen == S_MAP || (screen == S_LOAD && startReady))) {
+                    float gdx = x - downX, gdy = y - downY;
+                    if (Math.abs(gdy) > C * 2.5f && Math.abs(gdy) > Math.abs(gdx) * 1.6f) {
+                        swipeFired = true;
+                        if (dockDownIdx >= 0) dockMoved = true;
+                        sfx(Snd.TAP); buzzMenu();
+                        if (gdy < 0) { appsOpen = true; appScroll = 0; appScrollVel = 0; }
+                        else togglesOpen = true;
+                    }
+                }
                 if (appsOpen) { float dy = downY - y; appScroll += dy; appScrollVel = Math.max(-C * 2.2f, Math.min(C * 2.2f, dy)); downY = y; }
                 return true;
             case MotionEvent.ACTION_UP:
+                lpPointerDown = false; if (!lpFired) lpApp = null;   // v0.95: disarm long-press
                 if (dockDownIdx >= 0) {   // v0.8: the UP belongs to the dock
                     int dk = dockDownIdx; dockDownIdx = -1; dockPtr = -1;
                     if (!dockMoved) {
-                        if (System.currentTimeMillis() - dockDownT >= 500) openAppsForPick(dk);
+                        // v0.95: a long-press on a FILLED slot opens its
+                        // action sheet (v0.8 opened the pick mode directly);
+                        // a "+" slot still goes straight to the picker.
+                        if (System.currentTimeMillis() - dockDownT >= 500) {
+                            if (dockPkg[dk] != null && dockApp(dk) != null) openAppSheet(dockApp(dk), 2, dk);
+                            else openAppsForPick(dk);
+                        }
                         else launchDock(dk);
                     }
                     return true;
                 }
+                if (swipeFired) { swipeFired = false; return true; }   // v0.95: the gesture consumed this touch
                 handleUpSimple(x, y);
+                return true;
+            case MotionEvent.ACTION_CANCEL:
+                lpPointerDown = false; lpApp = null; dockDownIdx = -1; dockPtr = -1;
                 return true;
         }
         return true;
@@ -4184,6 +4615,14 @@ public class GameView extends View {
                     dockDownIdx = dk; dockPtr = id; dockDownT = System.currentTimeMillis(); dockMoved = false;
                     return true;
                 }
+                // v0.95 HUD band (top ~12% of the viewport): the clock and
+                // battery are tappable, and vertical swipes starting here are
+                // the level's gesture zone — the deck and course never are.
+                if (y < viewH * 0.12f) {
+                    if (hudClockRect.contains(x, y)) { openClockApp(); hudSwipePtr = id; hudSwipeDone = true; downT = 0; return true; }
+                    if (hudBattRect.contains(x, y)) { openBatterySettings(); hudSwipePtr = id; hudSwipeDone = true; downT = 0; return true; }
+                    hudSwipePtr = id; hudSwipeX = x; hudSwipeY = y; hudSwipeDone = false;
+                }
                 // directions first: the grown arm rects overlap slightly at the
                 // cross's inner corners, and a corner tap should run, not jump
                 if (padLeft.contains(x, y)) { ptrLeft = id; padL = true; return true; }
@@ -4197,6 +4636,12 @@ public class GameView extends View {
                     pressB();
                     ptrB = id; return true;
                 }
+                // v0.95: arm the long-press tracker if this press lands on an icon cloud
+                IconSpot hs = spotAt(x / C + camX, y / C);
+                if (hs != null) {
+                    lpApp = hs.app; lpFrom = 1; lpPointerDown = true; lpFired = false; lpPtr = id;
+                    lpDownMs = System.currentTimeMillis();
+                }
                 if (id == 0 || downT == 0) { downX = x; downY = y; downT = System.currentTimeMillis(); dragged = false; }
                 return true;
             }
@@ -4204,6 +4649,16 @@ public class GameView extends View {
                 for (int i = 0; i < e.getPointerCount(); i++) {
                     int id = e.getPointerId(i);
                     float x = e.getX(i), y = e.getY(i);
+                    // v0.95: HUD-band swipe (up = All Apps, down = Quick Toggles)
+                    if (id == hudSwipePtr && !hudSwipeDone) {
+                        float gdy = y - hudSwipeY, gdx = x - hudSwipeX;
+                        if (Math.abs(gdy) > C * 2.5f && Math.abs(gdy) > Math.abs(gdx) * 1.6f) {
+                            hudSwipeDone = true; dragged = true;   // the gesture eats the tap too
+                            sfx(Snd.TAP); buzzMenu();
+                            if (gdy < 0) { appsOpen = true; appScroll = 0; appScrollVel = 0; }
+                            else togglesOpen = true;
+                        }
+                    }
                     // sliding a finger between D-pad arms moves the press with it
                     dpadSlide(id, x, y);
                     if (id == dockPtr && dockDownIdx >= 0
@@ -4215,9 +4670,15 @@ public class GameView extends View {
             }
             case MotionEvent.ACTION_UP: case MotionEvent.ACTION_POINTER_UP: case MotionEvent.ACTION_CANCEL: {
                 int id = (act == MotionEvent.ACTION_CANCEL) ? -99 : e.getPointerId(idx);
+                if (id == hudSwipePtr || id == -99) hudSwipePtr = -1;   // v0.95
+                if (id == lpPtr || id == -99) { lpPointerDown = false; if (!lpFired) lpApp = null; }   // v0.95: disarm long-press
                 if (id == dockPtr || id == -99) {   // v0.8 dock release
                     if (dockDownIdx >= 0 && act != MotionEvent.ACTION_CANCEL && !dockMoved) {
-                        if (System.currentTimeMillis() - dockDownT >= 450) openAppsForPick(dockDownIdx);
+                        // v0.95: long-press on a filled slot = action sheet (was: pick mode)
+                        if (System.currentTimeMillis() - dockDownT >= 450) {
+                            if (dockPkg[dockDownIdx] != null && dockApp(dockDownIdx) != null) openAppSheet(dockApp(dockDownIdx), 2, dockDownIdx);
+                            else openAppsForPick(dockDownIdx);
+                        }
                         else launchDock(dockDownIdx);
                     }
                     dockDownIdx = -1; dockPtr = -1;
@@ -4280,15 +4741,24 @@ public class GameView extends View {
         for (Block b : blocks) {
             if (cx >= b.x - 0.5f && cx <= b.x + 3.5f && cy >= b.y - 0.5f && cy <= b.y + 3.5f) { bumpBlock(b); return; }
         }
-        for (IconSpot s : spots) {   // v0.9: taps hit the CLOUD (generous target in the sky)
-            float ccx = cloudX(s), ccy = s.cloudY + cloudBob(s);
-            if (Math.abs(cx - ccx) <= 3.4f && cy >= ccy - 3.6f && cy <= ccy + 2.6f) {
-                addCoins(1);
-                spawnSpark(ccx, ccy - 1, 0xFF7CFC98);
-                host.launchApp(s.app.pkg, s.app.cls);
-                return;
-            }
+        IconSpot hs = spotAt(cx, cy);   // v0.9: taps hit the CLOUD (generous target in the sky)
+        if (hs != null) {
+            float ccx = cloudX(hs), ccy = hs.cloudY + cloudBob(hs);
+            addCoins(1);
+            spawnSpark(ccx, ccy - 1, 0xFF7CFC98);
+            host.launchApp(hs.app.pkg, hs.app.cls);
+            return;
         }
+    }
+
+    /** v0.95: the icon cloud (if any) under a world-space point — one hit
+     *  test shared by taps and the long-press tracker. */
+    IconSpot spotAt(float cx, float cy) {
+        for (IconSpot s : spots) {
+            float ccx = cloudX(s), ccy = s.cloudY + cloudBob(s);
+            if (Math.abs(cx - ccx) <= 3.4f && cy >= ccy - 3.6f && cy <= ccy + 2.6f) return s;
+        }
+        return null;
     }
 
     Enemy enemyAt(float cx, float cy) {
@@ -4346,6 +4816,8 @@ public class GameView extends View {
         pixelButton(cv, btnPauseSettings, bx, by + C * 10.0f, bw, bh, "SETTINGS", th().accent, th().inkOnAccent);
         pixelButton(cv, btnPauseToggles, bx, by + C * 15.0f, bw, bh, "QUICK TOGGLES", th().pill, 0xFFFFFFFF);
         pixelButton(cv, btnPauseQuit, bx, by + C * 20.0f, bw, bh, "QUIT TO MAP", th().btnWarn, 0xFFFFFFFF);
+        if (ringerMuted)   // v0.95: say WHY it's quiet while the ringer gate is on
+            textPx(cv, "MUTED - PHONE ON SILENT", W / 2f, by + C * 25.6f, C * 1.15f, th().panelDim, Paint.Align.CENTER);
     }
 
     /** Level intro card: WORLD x-y, level + zone names, Pax and his hearts,
@@ -4441,7 +4913,7 @@ public class GameView extends View {
     /** Settings panel: music/SFX sliders + haptics/attract/intro toggles.
      *  Reachable from the pause menu, the map and the start screen. */
     void drawSettings(Canvas cv) {
-        float pw = W * 0.88f, px = (W - pw) / 2f, ph = C * 64f, py = (H - ph) / 2f;
+        float pw = W * 0.88f, px = (W - pw) / 2f, ph = C * 78f, py = (H - ph) / 2f;
         setPanel.set(px, py, px + pw, py + ph);
         rectPx(cv, 0, 0, W, H, 0xB8000000);
         roundRectPx(cv, px - 6, py - 6, pw + 12, ph + 12, C * 1.2f, th().edge2);
@@ -4453,13 +4925,19 @@ public class GameView extends View {
         drawToggleRow(cv, px, pw, py + C * 16.4f, "HAPTICS", setHaptics, btnTogHaptics);
         drawToggleRow(cv, px, pw, py + C * 20.6f, "ATTRACT MODE", setAttract, btnTogAttract);
         drawToggleRow(cv, px, pw, py + C * 24.8f, "INTRO MOVIE", setIntro, btnTogIntro);
-        drawToggleRow(cv, px, pw, py + C * 29.0f, "TIME WORLD", setTimeWorld, btnTogTimeWorld);
-        drawActionRow(cv, px, pw, py + C * 33.6f, "THEME", THEME_NAMES[setTheme], btnSetTheme);
-        drawActionRow(cv, px, pw, py + C * 37.8f, "PAX STYLE", PAX_NAMES[setPax], btnSetPax);
-        drawActionRow(cv, px, pw, py + C * 42.0f, "NOTIFICATIONS", notifEnabled() ? "ON" : "OFF", btnSetNotif);
-        drawActionRow(cv, px, pw, py + C * 46.2f, "CALENDAR", calGranted() ? "ON" : "OFF", btnSetCal);
-        drawActionRow(cv, px, pw, py + C * 50.4f, "MAP WIDGET", host.widgetId() >= 0 ? "REMOVE" : "PICK", btnSetWidget);
-        drawActionRow(cv, px, pw, py + C * 54.6f, "QUICK TOGGLES", "OPEN", btnSetToggles);
+        drawToggleRow(cv, px, pw, py + C * 29.0f, "RINGER RESPECT", setRinger, btnTogRinger);   // v0.95
+        drawToggleRow(cv, px, pw, py + C * 33.2f, "TIME WORLD", setTimeWorld, btnTogTimeWorld);
+        drawActionRow(cv, px, pw, py + C * 37.4f, "THEME", THEME_NAMES[setTheme], btnSetTheme);
+        drawActionRow(cv, px, pw, py + C * 41.6f, "PAX STYLE", PAX_NAMES[setPax], btnSetPax);
+        drawActionRow(cv, px, pw, py + C * 45.8f, "NOTIFICATIONS", notifEnabled() ? "ON" : "OFF", btnSetNotif);
+        drawActionRow(cv, px, pw, py + C * 50.0f, "CALENDAR", calGranted() ? "ON" : "OFF", btnSetCal);
+        String wxVal = wxCity == null || wxCity.isEmpty() ? "SET" : wxCity.toUpperCase(Locale.US);
+        if (wxVal.length() > 10) wxVal = wxVal.substring(0, 10);
+        drawActionRow(cv, px, pw, py + C * 54.2f, "WEATHER CITY", wxVal, btnSetWeather);   // v0.95
+        drawActionRow(cv, px, pw, py + C * 58.4f, "HIDDEN APPS", hiddenPkgs.isEmpty() ? "NONE" : hiddenPkgs.size() + " HIDDEN", btnSetHidden);   // v0.95
+        drawActionRow(cv, px, pw, py + C * 62.6f, "MAP WIDGET", host.widgetId() >= 0 ? "REMOVE" : "PICK", btnSetWidget);
+        drawActionRow(cv, px, pw, py + C * 66.8f, "QUICK TOGGLES", "OPEN", btnSetToggles);
+        drawActionRow(cv, px, pw, py + C * 71.0f, "REPLAY INTRO", "SHOW", btnSetReplay);   // v0.95
         pixelButton(cv, btnSettingsClose, W / 2f - W * 0.28f, py + ph - C * 5.4f, W * 0.56f, C * 4.1f, "CLOSE", th().btnOk, 0xFFFFFFFF);
     }
 
@@ -4507,6 +4985,14 @@ public class GameView extends View {
             if (btnTogHaptics.contains(x, y)) { setHaptics = !setHaptics; saveSettings(); sfx(Snd.TAP); buzzMenu(); return true; }
             if (btnTogAttract.contains(x, y)) { setAttract = !setAttract; saveSettings(); sfx(Snd.TAP); buzzMenu(); return true; }
             if (btnTogIntro.contains(x, y)) { setIntro = !setIntro; saveSettings(); sfx(Snd.TAP); buzzMenu(); return true; }
+            if (btnTogRinger.contains(x, y)) { setRinger = !setRinger; ringerCheckMs = 0; ringerTick(); saveSettings(); sfx(Snd.TAP); buzzMenu(); showToast(setRinger ? "RINGER RESPECT ON" : "RINGER RESPECT OFF"); return true; }   // v0.95
+            if (btnSetWeather.contains(x, y)) { sfx(Snd.TAP); buzzMenu(); host.showCityPrompt(wxCity == null ? "" : wxCity); return true; }   // v0.95
+            if (btnSetHidden.contains(x, y)) { settingsOpen = false; hiddenOpen = true; hiddenFromSettings = true; sfx(Snd.TAP); buzzMenu(); return true; }   // v0.95
+            if (btnSetReplay.contains(x, y)) {   // v0.95: back to the start screen, cards up
+                settingsOpen = false; saveSettings(); paused = false;
+                screen = S_LOAD; startOnboarding(true);
+                return true;
+            }
             if (btnTogTimeWorld.contains(x, y)) { setTimeWorld = !setTimeWorld; todCheckMs = 0; saveSettings(); sfx(Snd.TAP); buzzMenu(); return true; }
             if (btnSetTheme.contains(x, y)) { setTheme = (setTheme + 1) % THEMES.length; saveSettings(); sfx(Snd.TAP); buzzMenu(); showToast("THEME: " + THEME_NAMES[setTheme]); return true; }
             if (btnSetPax.contains(x, y)) { setPax = (setPax + 1) % PAX_CAPS.length; saveSettings(); sfx(Snd.TAP); buzzMenu(); showToast("PAX STYLE: " + PAX_NAMES[setPax]); return true; }
@@ -4622,6 +5108,296 @@ public class GameView extends View {
             }
             return true;
         }
+        return true;
+    }
+
+    // ---------- v0.95 APP ACTIONS SHEET ----------
+    /** One sheet for every place an app appears: the SELECT menu (from 0),
+     *  an icon cloud (1), a dock slot (2). Rows are rebuilt per context;
+     *  ADD TO DOCK with a full dock swaps the sheet into slot-picker mode. */
+    void openAppSheet(AppEntry a, int from, int dockIdx) {
+        if (a == null) return;
+        sheetApp = a; sheetFrom = from; sheetDockIdx = dockIdx; sheetPickDock = false;
+        sheetSawDown = false;
+        lpPointerDown = false; lpApp = null;
+        sfx(Snd.TAP); buzzMenu();
+    }
+    void closeAppSheet() { sheetApp = null; sheetFrom = -1; sheetDockIdx = -1; sheetPickDock = false; }
+    boolean sheetSawDown = false;
+    /** Build the (label, action) rows for the current sheet state. */
+    void sheetRows(List<String> labels, List<Integer> acts) {
+        labels.clear(); acts.clear();
+        if (sheetPickDock) {
+            for (int i = 0; i < 4; i++) {
+                AppEntry occ = dockApp(i);
+                labels.add("SLOT " + (i + 1) + ": " + (occ != null ? occ.label.toUpperCase(Locale.US) : "EMPTY"));
+                acts.add(SA_SLOT0 + i);
+            }
+            labels.add("CANCEL"); acts.add(SA_CANCEL);
+            return;
+        }
+        labels.add("OPEN"); acts.add(SA_OPEN);
+        if (sheetFrom == 2) { labels.add("CHANGE APP"); acts.add(SA_CHANGE); }
+        labels.add("APP INFO"); acts.add(SA_INFO);
+        if (sheetFrom != 2) {
+            labels.add("UNINSTALL"); acts.add(SA_UNINSTALL);
+            labels.add("ADD TO DOCK"); acts.add(SA_ADD_DOCK);
+            labels.add("HIDE APP"); acts.add(SA_HIDE);
+        } else {
+            labels.add("REMOVE FROM DOCK"); acts.add(SA_REMOVE);
+        }
+        labels.add("CANCEL"); acts.add(SA_CANCEL);
+    }
+    void drawAppSheet(Canvas cv) {
+        rectPx(cv, 0, 0, W, H, 0xB8000000);
+        List<String> labels = new ArrayList<>(); List<Integer> acts = new ArrayList<>();
+        sheetRows(labels, acts);
+        float pw = W * 0.80f, px = (W - pw) / 2f;
+        float rowH = C * 4.6f, headH = C * 6.4f;
+        float ph = headH + labels.size() * rowH + C * 1.2f;
+        float py = (H - ph) / 2f;
+        roundRectPx(cv, px - 5, py - 5, pw + 10, ph + 10, C * 1.1f, th().edge2);
+        roundRectPx(cv, px, py, pw, ph, C * 1.1f, th().panel);
+        float isz = C * 3.6f;
+        if (sheetApp.icon != null) cv.drawBitmap(sheetApp.icon, null,
+                new RectF(px + C * 1.4f, py + C * 1.3f, px + C * 1.4f + isz, py + C * 1.3f + isz), null);
+        String title = sheetPickDock ? "DOCK IS FULL - PICK A SLOT"
+                : sheetApp.label.toUpperCase(Locale.US);
+        tp.setTextSize(C * 1.5f);
+        while (tp.measureText(title) > pw - C * 6.5f && title.length() > 4) title = title.substring(0, title.length() - 1);
+        textPx(cv, title, px + C * 5.8f, py + C * 3.3f, C * 1.5f, th().accent2, Paint.Align.LEFT);
+        if (!sheetPickDock)
+            textPx(cv, sheetFrom == 2 ? "DOCK SLOT " + (sheetDockIdx + 1) : "APP ACTIONS",
+                    px + C * 5.8f, py + C * 5.5f, C * 1.0f, th().panelDim, Paint.Align.LEFT);
+        sheetRowRects.clear(); sheetRowActs.clear();
+        for (int i = 0; i < labels.size(); i++) {
+            float ry = py + headH + i * rowH;
+            RectF r = new RectF(px + C * 1.1f, ry, px + pw - C * 1.1f, ry + rowH - C * 0.8f);
+            sheetRowRects.add(r); sheetRowActs.add(acts.get(i));
+            boolean danger = acts.get(i) == SA_UNINSTALL || acts.get(i) == SA_REMOVE;
+            rectPx(cv, r.left + 3, r.top + 3, r.width(), r.height(), 0xFF101018);
+            rectPx(cv, r.left, r.top, r.width(), r.height(), setTheme == 2 ? 0xFFF3DFC0 : 0xFF1B2436);
+            rectPx(cv, r.left, r.top, 5, r.height(), danger ? th().btnWarn : th().accent);
+            textPx(cv, labels.get(i), r.left + C * 1.5f, r.top + C * 2.6f, C * 1.35f, th().panelText, Paint.Align.LEFT);
+        }
+    }
+    boolean touchAppSheet(MotionEvent e, int act) {
+        float x = e.getX(), y = e.getY();
+        if (act == MotionEvent.ACTION_DOWN) { sheetSawDown = true; return true; }
+        if (act == MotionEvent.ACTION_UP) {
+            // the finger that HELD the app open releases into this handler:
+            // ignore that first UP — only a fresh tap (DOWN seen here) acts.
+            if (!sheetSawDown) return true;
+            sheetSawDown = false;
+            for (int i = 0; i < sheetRowRects.size(); i++)
+                if (sheetRowRects.get(i).contains(x, y)) { sheetDo(sheetRowActs.get(i)); return true; }
+            closeAppSheet();   // tap outside = cancel
+            return true;
+        }
+        return true;
+    }
+    void sheetDo(int act) {
+        AppEntry a = sheetApp;
+        if (a == null) { closeAppSheet(); return; }
+        if (act >= SA_SLOT0 && act <= SA_SLOT0 + 3) {   // slot-picker choice
+            int slot = act - SA_SLOT0;
+            dockPkg[slot] = a.pkg; dockCls[slot] = a.cls; saveDock();
+            closeAppSheet();
+            sfx(Snd.TAP); buzzMenu();
+            showToast(a.label.toUpperCase(Locale.US) + " IS IN THE DOCK");
+            return;
+        }
+        switch (act) {
+            case SA_OPEN: {
+                boolean fromMenu = sheetFrom == 0;
+                closeAppSheet();
+                if (fromMenu) closeAppsMenu();
+                host.launchApp(a.pkg, a.cls);
+                break;
+            }
+            case SA_INFO:
+                closeAppSheet(); sfx(Snd.TAP); buzzMenu();
+                host.launchIntent(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        android.net.Uri.parse("package:" + a.pkg)));
+                break;
+            case SA_UNINSTALL:
+                closeAppSheet(); sfx(Snd.TAP); buzzMenu();
+                host.launchIntent(new Intent(Intent.ACTION_DELETE, android.net.Uri.parse("package:" + a.pkg)));
+                break;
+            case SA_ADD_DOCK: {
+                for (int i = 0; i < 4; i++) {
+                    if (dockPkg[i] == null) {
+                        dockPkg[i] = a.pkg; dockCls[i] = a.cls; saveDock();
+                        closeAppSheet();
+                        sfx(Snd.TAP); buzzMenu();
+                        showToast(a.label.toUpperCase(Locale.US) + " IS IN THE DOCK");
+                        return;
+                    }
+                }
+                sheetPickDock = true;   // full: the sheet becomes the slot picker
+                sfx(Snd.TAP); buzzMenu();
+                break;
+            }
+            case SA_HIDE:
+                closeAppSheet();
+                hideApp(a.pkg);
+                sfx(Snd.TAP); buzzMenu();
+                break;
+            case SA_CHANGE: {
+                int slot = sheetDockIdx;
+                closeAppSheet();
+                openAppsForPick(slot);
+                break;
+            }
+            case SA_REMOVE: {
+                int slot = sheetDockIdx;
+                if (slot >= 0 && slot < 4) { dockPkg[slot] = null; dockCls[slot] = null; saveDock(); }
+                closeAppSheet();
+                sfx(Snd.TAP); buzzMenu();
+                showToast("DOCK SLOT CLEARED");
+                break;
+            }
+            default:   // SA_CANCEL and anything else
+                closeAppSheet();
+                sfx(Snd.TAP); buzzMenu();
+                break;
+        }
+    }
+
+    // ---------- v0.95 HIDDEN APPS PANEL ----------
+    void drawHiddenPanel(Canvas cv) {
+        rectPx(cv, 0, 0, W, H, 0xC2000000);
+        float px = W * 0.05f, pw = W * 0.90f, py = H * 0.10f;
+        List<AppEntry> hid = new ArrayList<>();
+        for (AppEntry a : apps) if (isHidden(a.pkg)) hid.add(a);
+        float rowH = C * 5.6f;
+        float ph = C * 8.6f + Math.max(1, Math.min(9, hid.size())) * rowH + C * 1.6f;
+        roundRectPx(cv, px - 6, py - 6, pw + 12, ph + 12, C * 1.1f, th().edge2);
+        roundRectPx(cv, px - 3, py - 3, pw + 6, ph + 6, C * 1.1f, th().edge);
+        roundRectPx(cv, px, py, pw, ph, C * 1.1f, th().panel);
+        textPx(cv, "HIDDEN APPS", px + C * 2.2f, py + C * 4.0f, C * 2.0f, th().accent2, Paint.Align.LEFT);
+        btnHiddenClose.set(px + pw - C * 5.6f, py + C * 1.0f, px + pw - C * 1.2f, py + C * 4.6f);
+        rectPx(cv, btnHiddenClose.left, btnHiddenClose.top, btnHiddenClose.width(), btnHiddenClose.height(), th().btnWarn);
+        textPx(cv, "X", btnHiddenClose.centerX(), btnHiddenClose.top + C * 2.6f, C * 1.8f, 0xFFFFFFFF, Paint.Align.CENTER);
+        textPx(cv, "TAP AN APP TO BRING IT BACK", px + C * 2.2f, py + C * 6.6f, C * 1.05f, th().panelDim, Paint.Align.LEFT);
+        hiddenRowRects.clear(); hiddenRowApps.clear();
+        if (hid.isEmpty()) {
+            textPx(cv, "NOTHING HIDDEN", W / 2f, py + C * 11f, C * 1.4f, th().panelText, Paint.Align.CENTER);
+            return;
+        }
+        for (int i = 0; i < Math.min(9, hid.size()); i++) {
+            AppEntry a = hid.get(i);
+            float ry = py + C * 8.6f + i * rowH;
+            RectF rr = new RectF(px + C * 1.2f, ry, px + pw - C * 1.2f, ry + rowH - C * 0.7f);
+            hiddenRowRects.add(rr); hiddenRowApps.add(a);
+            rectPx(cv, rr.left, rr.top, rr.width(), rr.height(), setTheme == 2 ? 0xFFF3DFC0 : 0xFF1B2436);
+            rectPx(cv, rr.left, rr.top, 5, rr.height(), th().accent);
+            float isz = C * 3.2f;
+            if (a.icon != null) cv.drawBitmap(a.icon, null,
+                    new RectF(rr.left + C * 0.9f, rr.top + C * 0.8f, rr.left + C * 0.9f + isz, rr.top + C * 0.8f + isz), null);
+            textPx(cv, a.label.toUpperCase(Locale.US), rr.left + C * 4.8f, rr.top + C * 2.9f, C * 1.25f, th().panelText, Paint.Align.LEFT);
+            textPx(cv, "UNHIDE", rr.right - C * 1.2f, rr.top + C * 2.9f, C * 1.15f, th().accent2, Paint.Align.RIGHT);
+        }
+        if (hid.size() > 9)
+            textPx(cv, "AND " + (hid.size() - 9) + " MORE - UNHIDE SOME TO SEE THEM", W / 2f, py + ph - C * 0.4f, C * 0.95f, th().panelDim, Paint.Align.CENTER);
+    }
+    boolean touchHidden(MotionEvent e, int act) {
+        float x = e.getX(), y = e.getY();
+        if (act != MotionEvent.ACTION_UP) return true;
+        if (btnHiddenClose.contains(x, y)) { closeHiddenPanel(); sfx(Snd.TAP); buzzMenu(); return true; }
+        for (int i = 0; i < hiddenRowRects.size(); i++) {
+            if (hiddenRowRects.get(i).contains(x, y)) {
+                unhideApp(hiddenRowApps.get(i).pkg);
+                sfx(Snd.TAP); buzzMenu();
+                return true;
+            }
+        }
+        return true;
+    }
+    void closeHiddenPanel() {
+        hiddenOpen = false;
+        if (hiddenFromSettings) { hiddenFromSettings = false; settingsOpen = true; }
+    }
+
+    // ---------- v0.95 ONBOARDING (3 cards) ----------
+    void startOnboarding(boolean replay) {
+        if (introActive) stopIntro();
+        onboardActive = true; onboardReplay = replay; onboardCard = 0; startIdleT = 0f;
+    }
+    void finishOnboarding() {
+        onboardActive = false;
+        if (!onboardReplay && !onboardDone) {
+            onboardDone = true;
+            prefs.edit().putBoolean("onboard_done", true).apply();
+        }
+        onboardReplay = false;
+        startIdleT = 0f; lastTouchMs = System.currentTimeMillis();
+        sfx(Snd.TAP); buzzMenu();
+    }
+    void drawOnboarding(Canvas cv) {
+        rectPx(cv, 0, 0, W, H, 0xC8000000);
+        float px = W * 0.06f, pw = W * 0.88f, py = H * 0.16f, ph = C * 46f;
+        roundRectPx(cv, px - 5, py - 5, pw + 10, ph + 10, C * 1.2f, th().edge2);
+        roundRectPx(cv, px, py, pw, ph, C * 1.2f, th().panel);
+        btnObClose.set(px + pw - C * 5.2f, py + C * 0.9f, px + pw - C * 1.0f, py + C * 5.1f);
+        textPx(cv, "X", btnObClose.centerX(), btnObClose.top + C * 2.9f, C * 1.9f, 0xFFFF6B6B, Paint.Align.CENTER);
+        textPx(cv, "CARD " + (onboardCard + 1) + " OF 3", px + C * 2f, py + C * 3.4f, C * 1.05f, th().panelDim, Paint.Align.LEFT);
+        String title = onboardCard == 0 ? "MAKE IT YOUR HOME" : onboardCard == 1 ? "YOUR APPS SEND YOU MAIL" : "MEET THE CREW";
+        bigTitle(cv, title, COLS / 2f, (py + C * 8.2f) / C, 2.1f, th().accent2, 0xFF8A4B00);
+        float ty = py + C * 11.6f;
+        if (onboardCard == 0) {
+            obLine(cv, ty, "SUPER NEXUS BROTHERS IS A HOME"); ty += C * 2.9f;
+            obLine(cv, ty, "SCREEN, NOT JUST A GAME. YOUR APPS,"); ty += C * 2.9f;
+            obLine(cv, ty, "MAIL AND YOUR DAY LIVE IN THE WORLD."); ty += C * 2.9f;
+        } else if (onboardCard == 1) {
+            obLine(cv, ty, "TURN ON NOTIFICATIONS AND UNREAD"); ty += C * 2.9f;
+            obLine(cv, ty, "BADGES APPEAR ON THE APP CLOUDS,"); ty += C * 2.9f;
+            obLine(cv, ty, "THE DOCK AND THE MAIL SIGNPOST."); ty += C * 2.9f;
+        } else {
+            obLine(cv, ty, "TAP A HERO TO PICK THEM - EVERY"); ty += C * 2.9f;
+            obLine(cv, ty, "LEVEL WAS BUILT FOR SOMEONE."); ty += C * 3.4f;
+            for (int i = 0; i < 5; i++) {
+                float cx = W / 2f + (i - 2) * C * 7.4f;
+                obCastRects[i].set(cx - C * 3.4f, ty, cx + C * 3.4f, ty + C * 8.6f);
+                if (i == selChar) {
+                    p.setColor(0xFFFFD23F); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(3.5f);
+                    cv.drawRoundRect(new RectF(obCastRects[i]), 10, 10, p); p.setStyle(Paint.Style.FILL);
+                }
+                drawCharFigure(cv, i, cx / C, (ty + C * 6.4f) / C, 5.4f, true);
+                textPx(cv, CAST_NAMES[i], cx, ty + C * 8.3f, C * 0.92f, i == selChar ? 0xFFFFD23F : th().panelText, Paint.Align.CENTER);
+            }
+            ty += C * 10.2f;
+            textPx(cv, CAST_NAMES[selChar] + " - " + CAST_ABIL[selChar], W / 2f, ty, C * 1.02f, 0xFFFFD23F, Paint.Align.CENTER);
+            ty += C * 2.6f;
+        }
+        float by = py + ph - C * 11.6f;
+        String primary = onboardCard == 0 ? "SET AS HOME" : onboardCard == 1 ? "ENABLE NOTIFICATIONS" : "LET'S GO";
+        pixelButton(cv, btnObPrimary, W / 2f - W * 0.30f, by, W * 0.60f, C * 4.3f, primary, th().btnOk, 0xFFFFFFFF);
+        if (onboardCard < 2) pixelButton(cv, btnObNext, W / 2f - W * 0.30f, by + C * 5.4f, W * 0.60f, C * 3.6f, "NEXT", th().accent, th().inkOnAccent);
+        else btnObNext.set(0, 0, 0, 0);
+        btnObSkip.set(px + C * 1.2f, py + ph - C * 4.4f, px + C * 9f, py + ph - C * 0.8f);
+        textPx(cv, "SKIP", btnObSkip.left + C * 0.4f, btnObSkip.top + C * 2.5f, C * 1.25f, th().panelDim, Paint.Align.LEFT);
+        for (int i = 0; i < 3; i++)
+            circlePx(cv, W / 2f + (i - 1) * C * 2.2f, py + ph - C * 2.2f, C * 0.55f, i == onboardCard ? th().accent2 : 0xFF5A6272);
+    }
+    void obLine(Canvas cv, float y, String s) {
+        textPx(cv, s, W / 2f, y, C * 1.28f, th().panelText, Paint.Align.CENTER);
+    }
+    boolean touchOnboarding(MotionEvent e, int act) {
+        if (act != MotionEvent.ACTION_UP) return true;
+        float x = e.getX(), y = e.getY();
+        if (btnObClose.contains(x, y) || btnObSkip.contains(x, y)) { finishOnboarding(); return true; }
+        if (onboardCard == 2) {
+            for (int i = 0; i < 5; i++)
+                if (obCastRects[i].contains(x, y)) { selectChar(i); return true; }
+        }
+        if (btnObPrimary.contains(x, y)) {
+            if (onboardCard == 0) { host.requestHomeRole(); showToast("PICK SUPER NEXUS AS HOME"); sfx(Snd.TAP); buzzMenu(); }
+            else if (onboardCard == 1) { host.openNotifSettings(); sfx(Snd.TAP); buzzMenu(); }
+            else finishOnboarding();
+            return true;
+        }
+        if (onboardCard < 2 && btnObNext.contains(x, y)) { onboardCard++; sfx(Snd.TAP); buzzMenu(); return true; }
         return true;
     }
 
@@ -4750,7 +5526,15 @@ public class GameView extends View {
             return;
         }
         if (btnCast.contains(x, y)) { castOpen = true; sfx(Snd.TAP); buzzMenu(); return; }   // v0.9
+        if (hudClockRect.contains(x, y)) { openClockApp(); return; }   // v0.95 HUD actions
+        if (hudBattRect.contains(x, y)) { openBatterySettings(); return; }
         if (btnSettings.contains(x, y)) { settingsOpen = true; settingsFrom = 1; sfx(Snd.TAP); buzzMenu(); return; }   // v0.7
+        if (btnWxSign.contains(x, y)) {   // v0.95 weather signpost
+            sfx(Snd.TAP); buzzMenu();
+            if (wxCity == null || wxCity.isEmpty()) host.showCityPrompt("");
+            else { wxTimeMs = 0; wxAttemptMs = 0; wxTick(); showToast(wxText()); }
+            return;
+        }
         if (btnMail.contains(x, y)) { notifOpen = true; notifScroll = 0; notifScrollVel = 0; sfx(Snd.TAP); buzzMenu(); return; }   // v0.8
         if (btnCalSign.contains(x, y)) {   // v0.8 calendar signpost
             sfx(Snd.TAP); buzzMenu();
@@ -4779,13 +5563,17 @@ public class GameView extends View {
     void layoutAppsMenu() {
         apW = W * 0.92f; apX = (W - apW) / 2f;
         apY = C * 1.1f; apH = H - C * 2.2f;
-        apInnerTop = apY + C * 5.6f;                 // below the SELECT APP banner
+        // v0.95: the search bar lives between the banner subtitle and the
+        // content; the native EditText overlays btnSearchBar when open.
+        btnSearchBar.set(apX + C * 1.1f, apY + C * 5.9f, apX + apW - C * 1.1f, apY + C * 9.1f);
+        btnSearchClear.set(btnSearchBar.right - C * 3.6f, btnSearchBar.top, btnSearchBar.right, btnSearchBar.bottom);
+        apInnerTop = apY + C * 9.9f;                 // below the search bar (v0.95; was 5.6 in v0.6)
         apInnerBot = apY + apH - C * 0.7f;
         btnAppsClose.set(apX + apW - C * 4.3f, apY + C * 0.75f, apX + apW - C * 0.9f, apY + C * 4.15f);
         appCellRects.clear(); appCellApps.clear();
         float colW = apW / 3f, cellH = C * 7.6f, headH = C * 2.7f;
         float cy = 0f;
-        for (AppSection sec : appSections) {
+        for (AppSection sec : menuSections) {   // v0.95: sections, or the single RESULTS section while searching
             cy += headH;
             for (int i = 0; i < sec.items.size(); i++) {
                 float cx = apX + (i % 3) * colW, cyy = cy + (i / 3) * cellH;
@@ -4800,19 +5588,40 @@ public class GameView extends View {
         if (appScroll < 0) appScroll = 0;
     }
 
+    /** v0.95: the app whose menu cell sits under a screen point (or null). */
+    AppEntry appCellAt(float x, float y) {
+        layoutAppsMenu();
+        if (x < apX || x > apX + apW || y < apInnerTop || y > apInnerBot) return null;
+        float contentY = y - apInnerTop + appScroll;
+        for (int i = 0; i < appCellRects.size(); i++)
+            if (appCellRects.get(i).contains(x, contentY)) return appCellApps.get(i);
+        return null;
+    }
+
     void tapAppsOverlay(float x, float y) {
         layoutAppsMenu();
-        if (btnAppsClose.contains(x, y)) { appsOpen = false; appsPickSlot = -1; return; }
+        if (btnAppsClose.contains(x, y)) { closeAppsMenu(); return; }
+        // v0.95: the search bar (tap = type; the X clears the query)
+        if (!searchQuery.isEmpty() && btnSearchClear.contains(x, y)) {
+            host.hideSearchInput();
+            onSearchText("");
+            sfx(Snd.TAP); buzzMenu();
+            return;
+        }
+        if (btnSearchBar.contains(x, y)) {
+            if (searchBridgeOk) { host.showSearchInput(searchQuery); sfx(Snd.TAP); buzzMenu(); }
+            return;
+        }
         if (x < apX || x > apX + apW || y < apInnerTop || y > apInnerBot) return;
         float contentY = y - apInnerTop + appScroll;
         for (int i = 0; i < appCellRects.size(); i++) {
             if (appCellRects.get(i).contains(x, contentY)) {
                 AppEntry a = appCellApps.get(i);
-                appsOpen = false;
-                if (appsPickSlot >= 0) {   // v0.8: assign the dock slot instead of launching
-                    dockPkg[appsPickSlot] = a.pkg; dockCls[appsPickSlot] = a.cls;
+                int pick = appsPickSlot;   // capture before closeAppsMenu clears it
+                closeAppsMenu();
+                if (pick >= 0) {   // v0.8: assign the dock slot instead of launching
+                    dockPkg[pick] = a.pkg; dockCls[pick] = a.cls;
                     saveDock();
-                    appsPickSlot = -1;
                     sfx(Snd.TAP); buzzMenu();
                     showToast(a.label.toUpperCase(Locale.US) + " IS IN THE DOCK");
                 } else {
@@ -4823,13 +5632,24 @@ public class GameView extends View {
         }
     }
 
+    /** v0.95: one exit door for the SELECT menu — always takes the search
+     *  keyboard down with it. */
+    void closeAppsMenu() {
+        appsOpen = false;
+        appsPickSlot = -1;
+        try { host.hideSearchInput(); } catch (Exception ignored) {}
+    }
+
     /** Back: close overlay / dialog, level -> map (or editor in test), editor -> exit flow. */
     boolean onBack() {
+        if (onboardActive) { finishOnboarding(); return true; }   // v0.95: Back skips the whole card sequence
+        if (sheetApp != null) { closeAppSheet(); return true; }   // v0.95
+        if (hiddenOpen) { closeHiddenPanel(); return true; }      // v0.95
         if (togglesOpen) { togglesOpen = false; return true; }   // v0.8
         if (castOpen) { castOpen = false; return true; }         // v0.9
         if (notifOpen) { notifOpen = false; return true; }       // v0.8
         if (settingsOpen) { settingsOpen = false; dragSlider = -1; saveSettings(); return true; }   // v0.7
-        if (appsOpen) { appsOpen = false; appsPickSlot = -1; return true; }   // v0.8: Back also cancels a dock pick
+        if (appsOpen) { closeAppsMenu(); return true; }   // v0.8: Back also cancels a dock pick (v0.95: and drops the search keyboard)
         if (aiMode != 0 && screen == S_LEVEL) { exitAi(); return true; }   // v0.5: Back ends auto-play too
         if (screen == S_LEVEL) {
             if (clearPanel) { clearPanel = false; levelDone = false; screen = S_MAP; return true; }   // v0.7
@@ -5344,7 +6164,13 @@ public class GameView extends View {
      *  keeps playing behind the All Apps menu if it is opened from here. */
     void updateStart(float dt) {
         loadT += dt;
-        if (!startReady && loadT >= 0.9f) startReady = true;
+        if (!startReady && loadT >= 0.9f) {
+            startReady = true;
+            // v0.95: the very first launch lands on the onboarding cards,
+            // right after the shimmer — the teaser waits until they're done.
+            if (!onboardDone && !onboardActive) startOnboarding(false);
+        }
+        if (onboardActive) return;   // cards own the screen; idle/intro timers stay parked
         if (!appsOpen && !settingsOpen) {
             startIdleT += dt;
             if (!introActive && startIdleT >= 10f && setIntro) startIntro();   // v0.7: INTRO setting gates the cinematic
@@ -5352,9 +6178,13 @@ public class GameView extends View {
         if (introActive) {
             introFade = Math.min(1f, introFade + dt * 0.45f);   // ~2.2s fade-in behind the UI
             if (teaserVeil > 0) teaserVeil = Math.max(0f, teaserVeil - dt / 0.8f);   // switch cross-fade
-            teaserT += dt;
-            updateLevel(dt);   // may itself advance the rotation (clear / fails), resetting teaserT
-            if (teaserT >= 60f) advanceIntro();   // v0.6.1: ~60s per teaser level, whichever first
+            // v0.95: the cinematic's WORLD steps on the battery gate; the
+            // screen itself is drawn every frame regardless (flicker fix).
+            if (stepWorld) {
+                teaserT += stepDt;
+                updateLevel(stepDt);   // may itself advance the rotation (clear / fails), resetting teaserT
+                if (teaserT >= 60f) advanceIntro();   // v0.6.1: ~60s per teaser level, whichever first
+            }
         }
     }
 
@@ -5446,6 +6276,8 @@ public class GameView extends View {
 
     void tapStart(float x, float y) {
         if (!startReady) return;   // still in the brief LOADING shimmer
+        if (!introActive && hudClockRect.contains(x, y)) { openClockApp(); return; }   // v0.95 HUD actions (strip isn't drawn under the teaser caption)
+        if (!introActive && hudBattRect.contains(x, y)) { openBatterySettings(); return; }
         if (!introActive)   // v0.9: the cast row is the character selector (drawn in static mode)
             for (int i = 0; i < 5; i++)
                 if (startCastRects[i].contains(x, y)) { selectChar(i); return; }
@@ -5500,6 +6332,7 @@ public class GameView extends View {
             rect(cv, 0, rows - 6, COLS, 6, 0xFF7E4F30);
             rect(cv, 0, rows - 6, COLS, 1, 0xFF46C93C);
         }
+        if (!introActive) drawHudStrip(cv);   // v0.95: tappable clock + battery on the flat screens too
         // ---- title: gentle bob + a shine sweep across the lettering ----
         float bobT = (float) Math.sin(time * 1.7f) * 0.28f;
         float ty = rows * 0.20f + bobT;
@@ -5532,10 +6365,17 @@ public class GameView extends View {
                         cv.drawRoundRect(new RectF(startCastRects[i]), 14, 14, p); p.setStyle(Paint.Style.FILL);
                         text(cv, "▼", castX[i], gy - castH[i] - 1.6f, 1.4f, 0xFFFFD23F, Paint.Align.CENTER);
                     }
-                    // v0.8: Pax's cast slot is the code-drawn figure so the
-                    // PAX STYLE cap colour shows; the rest keep their art.
-                    if (i == 0) drawPaxFigure(cv, castX[i], gy - bob, castH[i], true);
-                    else drawBmp(cv, castB[i], castX[i], gy - bob, castH[i], false);
+                    // v0.95 STOPGAP (Jeff's call, 2026-12-07): Pax used to be
+                    // special-cased to the coarse code figure here so the
+                    // PAX STYLE cap tint showed — but next to the other
+                    // four's RENDERED sprites he read as a big blocky sprite
+                    // (the v0.9 phone-test complaint). He now draws from the
+                    // same rendered set as everyone else (castB[0] =
+                    // heroIdle). The cap tint pauses on this screen until
+                    // the full rendered cast set lands next build; it still
+                    // applies to his code-drawn appearances (map marker,
+                    // cards, gate cues).
+                    drawBmp(cv, castB[i], castX[i], gy - bob, castH[i], false);
                     text(cv, CAST_NAMES[i], castX[i], gy + 2.3f, 1.0f, i == selChar ? 0xFFFFD23F : 0xFFBFE9FF, Paint.Align.CENTER);
                 }
                 text(cv, CAST_NAMES[selChar] + " — " + CAST_ABIL[selChar], COLS / 2f, gy + 4.2f, 1.2f, 0xFFFFD23F, Paint.Align.CENTER);
@@ -5610,6 +6450,7 @@ public class GameView extends View {
         }
         int todT = todTint();   // v0.8: the map sky follows the real clock too
         if (todT != 0) rectPx(cv, 0, 0, W, H, todT);
+        drawHudStrip(cv);   // v0.95: tappable clock + battery, top-left
         if (widgetActive) {   // v0.8: pixel frame for the hosted widget billboard
             RectF wr = widgetRect();
             roundRectPx(cv, wr.left - 6, wr.top - 6, wr.width() + 12, wr.height() + 12, C * 0.8f, th().edge2);
@@ -5704,9 +6545,22 @@ public class GameView extends View {
 
     /** v0.8 signposts: MAIL (unread count -> notifications panel) and NEXT
      *  (the next calendar event -> permission / toast). Wooden boards on
-     *  posts along the bottom of the map, above the dock bar. */
+     *  posts along the bottom of the map, above the dock bar.
+     *  v0.95 adds the WEATHER board on its own row above them. */
     void drawSignposts(Canvas cv) {
+        wxTick();   // v0.95: refresh in the background when the cache is stale (throttled inside)
         float y = H - C * 15.0f, h = C * 3.6f;
+        // ---- WEATHER board (v0.95, centred on the row above) ----
+        float wy = H - C * 19.9f;
+        btnWxSign.set(W * 0.20f, wy, W * 0.80f, wy + h);
+        drawSignBoard(cv, btnWxSign, 0xFF1D6E5A);
+        textPx(cv, "WEATHER", btnWxSign.left + C * 1.2f, wy + C * 2.3f, C * 1.5f, 0xFFFFD23F, Paint.Align.LEFT);
+        if (wxCode >= 0) drawWxIcon(cv, btnWxSign.left + C * 6.6f, wy + C * 0.55f, wxCond(wxCode));
+        String wt = wxText();
+        tp.setTextSize(C * 1.1f);
+        while (tp.measureText(wt) > btnWxSign.width() - C * 10.4f && wt.length() > 4)
+            wt = wt.substring(0, wt.length() - 1);
+        textPx(cv, wt, btnWxSign.left + C * 9.6f, wy + C * 2.3f, C * 1.1f, 0xFFFFFFFF, Paint.Align.LEFT);
         // ---- MAIL board (left) ----
         btnMail.set(W * 0.02f, y, W * 0.49f, y + h);
         drawSignBoard(cv, btnMail, 0xFF14456B);
@@ -7014,6 +7868,9 @@ public class GameView extends View {
         String clk = new SimpleDateFormat("HH:mm", Locale.US).format(new Date());
         text(cv, "TIME", COLS * 0.76f, 2f, 1.15f, 0xFF9FB6D8, Paint.Align.LEFT);
         text(cv, clk, COLS * 0.76f, 4.05f, 1.5f, 0xFFFFFFFF, Paint.Align.LEFT);
+        // v0.95: HUD tap targets — battery block (under SCORE) + clock block
+        hudBattRect.set(COLS * 0.585f * C, C * 0.5f, COLS * 0.585f * C + C * 5.4f, C * 4.9f);
+        hudClockRect.set(COLS * 0.745f * C, C * 0.5f, COLS * 0.745f * C + C * 4.6f, C * 4.9f);
         for (int i = 0; i < 5; i++) drawHeart(cv, COLS - 8.55f + i * 1.55f, 2.6f, i < hearts);   // v0.5: up to 5 hearts (Heart Capsule)
         // v0.4 progress bar: hero position through the level, flag at the end
         float pbW = W * 0.92f, pbX = W * 0.04f, pbY = C * 5.35f, pbH = C * 0.55f;
@@ -7359,12 +8216,29 @@ public class GameView extends View {
         rectPx(cv, btnAppsClose.left, btnAppsClose.top, btnAppsClose.width(), btnAppsClose.height(), 0xFFE63946);
         rectPx(cv, btnAppsClose.left, btnAppsClose.top, btnAppsClose.width(), 4, 0xFFFF8A95);
         textPx(cv, "X", btnAppsClose.centerX(), btnAppsClose.top + C * 2.5f, C * 2f, 0xFFFFFFFF, Paint.Align.CENTER);
+        // ---- v0.95 SEARCH BAR: the text you see is the query; the native
+        // EditText overlays this exact rect while typing (activity bridge).
+        layoutAppsMenu();
+        rectPx(cv, btnSearchBar.left + 3, btnSearchBar.top + 3, btnSearchBar.width(), btnSearchBar.height(), 0xFF101018);
+        rectPx(cv, btnSearchBar.left, btnSearchBar.top, btnSearchBar.width(), btnSearchBar.height(), setTheme == 2 ? 0xFFF3DFC0 : 0xFF1B2436);
+        rectPx(cv, btnSearchBar.left, btnSearchBar.top, 5, btnSearchBar.height(), th().accent);
+        boolean searching = !searchQuery.isEmpty();
+        String q = searching ? searchQuery.toUpperCase(Locale.US) : (searchBridgeOk ? "SEARCH APPS..." : "SEARCH");
+        tp.setTextSize(C * 1.35f);
+        while (tp.measureText(q) > btnSearchBar.width() - C * 6.5f && q.length() > 4) q = q.substring(0, q.length() - 1);
+        textPx(cv, q, btnSearchBar.left + C * 1.4f, btnSearchBar.top + C * 2.25f, C * 1.35f,
+                searching ? th().panelText : th().panelDim, Paint.Align.LEFT);
+        if (searching) {
+            textPx(cv, "X", btnSearchClear.centerX(), btnSearchBar.top + C * 2.3f, C * 1.6f, 0xFFFF6B6B, Paint.Align.CENTER);
+            int n = menuSections.isEmpty() ? 0 : menuSections.get(0).items.size();
+            if (n == 0) textPx(cv, "NO APPS MATCH - TRY FEWER LETTERS", apX + apW / 2f, apInnerTop + C * 3.4f, C * 1.15f, th().panelDim, Paint.Align.CENTER);
+        }
         // ---- scrollable sectioned content ----
         cv.save();
         cv.clipRect(apX + 2, apInnerTop, apX + apW - 2, apInnerBot);
         float colW = apW / 3f, cellH = C * 7.6f, headH = C * 2.7f;
         float cy = apInnerTop - appScroll;
-        for (AppSection sec : appSections) {
+        for (AppSection sec : menuSections) {   // v0.95: sections or RESULTS
             float hy = cy;
             cy += headH;
             if (hy + headH > apInnerTop && hy < apInnerBot) {

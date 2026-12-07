@@ -512,7 +512,10 @@ the feature quietly hides and the game runs exactly as before.
   the SELECT/START pills) and the same 4 slots as a slim bar on the MAP and
   START screens, one shared state. Tap = launch. Long-press = the apps menu
   opens in PICK mode ("PICK AN APP FOR THIS SLOT") and tapping an app assigns
-  it. Persisted as `dock_i_pkg` / `dock_i_cls`. First-run defaults come from
+  it. **(Amended in v0.95: long-pressing a FILLED slot now opens that app's
+  action sheet — OPEN / CHANGE APP / APP INFO / REMOVE FROM DOCK — and
+  CHANGE APP is what opens the pick mode. A "+" slot still goes straight to
+  the picker.)** Persisted as `dock_i_pkg` / `dock_i_cls`. First-run defaults come from
   the system (default dialer, default SMS app, camera, default browser) with
   package-guess fallbacks; an unresolved slot shows "+" and opens the picker
   on tap.
@@ -666,6 +669,96 @@ custom levels for fun — customs have no required-hero concept. One-time
 migration: saved customs that still match the OLD v0.8 seeded layout are
 replaced by the new designs on first v0.9 launch; genuinely edited
 customs survive.
+
+## v0.95 — DAILY DRIVER: search, app actions, live apps, HUD actions, weather, gestures, ringer respect, onboarding + two phone-test fixes (2026-12-07)
+
+The release-plan build (Gizmo leads the product now): everything a home
+screen gets used for twenty times a day, in game language. Same rule as
+v0.8 — every integration is opt-in and fails soft.
+
+- **1. APP SEARCH** — a search bar pinned at the top of the All Apps
+  (SELECT) menu. Tapping it raises a native text field (an EditText hosted
+  by MainActivity over the painted bar — the same bridge pattern as the
+  widget host). Typing filters live: the sections collapse into one flat
+  RESULTS grid of label matches (case-insensitive substring). The bar's X
+  clears the query and restores the sections; closing the menu or launching
+  an app always takes the keyboard down. If the bridge ever fails on a
+  device, the bar just sits there inert and the menu works unfiltered.
+- **2. LONG-PRESS APP ACTIONS** — hold any app (500ms) in the All Apps menu
+  or on an icon cloud in a level and an action sheet opens: OPEN / APP INFO
+  (system app-details page) / UNINSTALL (system uninstaller) / ADD TO DOCK /
+  HIDE APP. ADD TO DOCK fills the first empty slot; with a full dock the
+  sheet turns into a slot picker. HIDE APP removes the app from the menu,
+  from search, and from cloud assignment in levels (even in old custom
+  levels); Settings → HIDDEN APPS lists them, tap to unhide. The game
+  refuses to hide itself. **Dock amendment:** long-pressing a filled dock
+  slot now opens ITS sheet (OPEN / CHANGE APP / APP INFO / REMOVE FROM
+  DOCK); CHANGE APP is the old pick mode; tap still launches.
+- **3. FRESH APPS, LIVE** — the installed-apps cache re-queries on every
+  activity resume (throttled) and instantly via a PACKAGE_ADDED /
+  PACKAGE_REMOVED broadcast receiver. After a refresh the menu and clouds
+  use the new list, dock slots whose app vanished re-resolve to the system
+  defaults or fall back to "+", and the hidden list prunes uninstalled
+  packages. A failed query keeps the old cache — the launcher never blinks.
+- **4. HUD ACTIONS** — the HUD clock and battery are buttons now: clock →
+  the stock Clock app (AlarmClock intent, deskclock-package fallbacks),
+  battery → the power-usage summary (settings fallback). Works in the
+  in-level HUD and on the new clock/battery strip on the start screen and
+  world map. The taps live in the HUD band only; the gamepad never sees
+  them.
+- **5. WEATHER SIGNPOST** — a third map signpost: WEATHER. Settings →
+  WEATHER CITY opens a text prompt for a city name (typed only — no
+  location permission, no GPS). Data comes from Open-Meteo (no API key):
+  the geocoding API resolves the city (lat/lon cached), the forecast API
+  returns the current temperature (°F) and WMO weather code, mapped to
+  CLEAR / CLOUDY / RAIN / SNOW / STORM / FOG with a tiny pixel icon on the
+  board. Fetched on a background thread when the map shows and the cache
+  is older than 30 minutes; the last good reading persists. Any failure —
+  no network, unknown city, timeout — leaves the cached reading (or the
+  set-city hint) on the board. Never a spinner, never a crash. New
+  permission: INTERNET (the only one this build adds).
+- **6. SWIPE GESTURES** — on the MAP and START screens: swipe UP opens All
+  Apps, swipe DOWN opens Quick Toggles. In a LEVEL the same gestures work
+  only when the swipe starts in the top HUD band (~top 12% of the game
+  viewport); the deck and the course never gesture. Threshold ~2.5 cells,
+  clearly vertical. A swipe that starts on a cloud, a dock slot or a
+  button is the gesture — it never also fires that tap. While a teaser /
+  attract is running, the first touch still just exits it, as before.
+- **7. RINGER RESPECT** — a Settings toggle (default ON). When the phone's
+  ringer is SILENT or VIBRATE, music doesn't start and SFX stay muted —
+  checked on resume and re-polled every ~5 seconds; the pause menu shows
+  "MUTED - PHONE ON SILENT" while gated. Flip the ringer back to NORMAL
+  and the sound returns on its own, at your slider levels. OFF restores
+  the v0.9 behaviour (sliders rule). Haptics and toasts are unaffected.
+- **8. FIRST-RUN ONBOARDING** — on the very first launch, right after the
+  loading shimmer, three game-styled cards walk the setup: 1) MAKE IT
+  YOUR HOME (SET AS HOME button + NEXT), 2) YOUR APPS SEND YOU MAIL
+  (ENABLE NOTIFICATIONS button + NEXT), 3) MEET THE CREW (tap a hero to
+  pick them; LET'S GO). SKIP and X are on every card, hardware Back skips
+  the whole sequence — the cards never trap. The teaser/intro timers stay
+  parked until the cards are done. Settings → REPLAY INTRO reopens them
+  any time.
+- **9. FIX: START-SCREEN FLICKER** (Jeff's v0.9 phone test) — root cause:
+  the v0.7 battery gate skipped whole frames during self-play
+  (`invalidate()` + return before drawing). While the start-screen teaser
+  ran, half (later three quarters) of the display's frames were never
+  drawn, and the compositor alternated presented frames with
+  stale/cleared buffers — the flicker. The gate now throttles only the
+  WORLD STEP (AI + physics at ~30fps, ~15fps in the deep-idle tier);
+  every display frame runs the full draw path — backgrounds always
+  painted, fades as overlay alpha over a complete frame. Verified by
+  inspection: no draw path for any screen can emit a blank or
+  intermediate frame.
+- **10. STOPGAP: PAX ON THE START SCREEN** (Jeff's v0.9 phone test) — Pax
+  was drawn on the start screen's cast row with the coarse 10×14
+  code-drawn figure (a v0.8 choice, so the PAX STYLE cap tint showed),
+  while the other four used their detailed rendered sprites — so he read
+  as a big blocky sprite next to them. He now draws from the same
+  rendered set (heroIdle) at the same footing as the cast. The cap tint
+  pauses on this one screen (it still applies to his code-drawn
+  appearances: map marker, cards, gate cues) until the full rendered
+  cast set — all five characters as detailed rendered sprites — is wired
+  in next build. The in-level bitmap hero is unchanged.
 
 ## v0.1 scope vs roadmap
 
