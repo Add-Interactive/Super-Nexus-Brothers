@@ -1322,3 +1322,108 @@ The 9 boss sprites in `app/res/drawable-nodpi/`:
 `king_idle.png king_walk1.png king_walk2.png king_telegraph.png
 king_charge.png king_stunned.png king_hit.png king_defeat.png
 king_roar.png`.
+
+## v1.2 — GEAR & GATES, PHASE A: THE GEAR CORE (2026-12-07)
+
+A checkpoint build (no public release — the parent publishes). Phase A
+of `GEAR_AND_GATES_DESIGN.md`: the gear system itself — state, effects,
+the inventory panel, and the builder's gear-gate object. **No gear
+sources exist yet**: nothing in the seeded levels grants a piece, so a
+fresh save's GEAR panel honestly shows eight silhouettes. Sources
+arrive in Phases B–D (door rooms, cloud vaults, sub-boss drops).
+
+**The ruling (Jeff, 2026-12-07): "Secrets should be earned."** There is
+NO debug gear-grant anywhere in this app — no long-press cheat, no
+settings lab, no test menu. Gear is acquired through play only, and
+the design's one open question is closed. `verify_gear.py` enforces it:
+`grantGear` has zero callers in Phase A and no grant UI strings exist.
+
+### The eight pieces, as built (§1.1)
+- **G0 MAGNET COIL** — loose coins within 3.5 cells of the hero's
+  centre accelerate toward it (40 cells/s², capped at 18 cells/s) and
+  fly straight. The King Gear defeat fountain is exempt for its first
+  0.35s (`burstT`) so the celebration arc reads before the vacuum.
+- **G1 SPRING SOLES** — jump velocity −27 → −28.6 (+6%), one ternary
+  in one place. Nando's double jump is untouched (his −23 kick derives
+  its geared height from the boosted first jump).
+- **G2 GLOW LANTERN** — the light-radius hook ships: `lightRadius()`
+  (5 → 11) and `glintRange()` (7 → 14) are live parameters, plus a
+  cosmetic warm glow around the hero at night/dawn/dusk. DORMANT
+  mechanically — no darkness volume exists until Phase B/C consumes
+  the radius (the L7 room, the L8 arena).
+- **G3 HEART TANK** — runs start at 4 hearts (`runStartHearts()`,
+  swapped in at level build, pause RESTART, and both death paths;
+  AI/test/demo keep literal 3s because `gearOn` is false there).
+- **G4 AEGIS PLATING** — the first HAZARD-class hit per run (spikes,
+  lava, vents, saws, the boss shockwave) is absorbed: no heart, no
+  star damage, knockback + 1.2s blink + "AEGIS PLATING!". Contact
+  damage is NEVER absorbed — hazard sites route through a
+  `heroHurtHaz` wrapper that flags the class; enemy/boss contact calls
+  plain `heroHurt`. Power Berry shrink still resolves first. A shield
+  pip sits at the left end of the HUD hearts row while armed.
+- **G5 DRIFT FEATHER** — fall-speed cap 48 → 30 and the airborne
+  air-speed cap rises to 18.5, both only while falling. The ground
+  pound overrides (pounding skips the cap; dive is set before the
+  clamp, as before).
+- **G6 FURNACE CHARM** — fire-vent immunity for ANY hero, the same
+  rule Leo has natively (one added condition at the vent hazard site).
+- **G7 SECOND-STAR ANCHOR** — one free pit-fall respawn per run at the
+  last safe spot: no heart, no star damage. NEVER inside a boss arena
+  (the check reads `bossCheckpoint`, set at the King Gear gate slam).
+  A star pip sits by the hearts while unspent.
+
+### The invariant (§1.6)
+Every effect resolves through ONE helper, `gearOn(g)`, which returns
+false whenever `aiMode != 0` (DEMO / ATTRACT / INTRO teasers) or in
+builder TEST/WATCH. Teasers show the game's true difficulty; customs
+earn nothing. Ownership persists in prefs `gear_0..7`, written by
+`grantGear` with `commit()` (gear is once-per-playthrough data).
+Per-run charges (Aegis armed, Anchor unspent) reset at the top of
+`buildForPlay`. Display code (panel, HUD pips) reads `gearOwned`
+directly; effects never do — `verify_gear.py` allowlists every
+`gearOwned[]` read in the source.
+
+### The GEAR panel (§1.5)
+Reachable from the pause menu (new GEAR row; the panel grew a row)
+and the world map (GEAR button beside CAST; the totals line now reads
+`GEAR: n/8`). v1.0 menu kit: owned pieces in their colours with glyph,
+name and EARNED tag — tap a cell for its effect card; unowned pieces
+are dark silhouettes with the ZONE hint ("SOMEWHERE IN THE PIXEL
+PLAINS..." — never the level, never the spot). The panel header says
+what the system is: "ALWAYS ON — NO EQUIPPING", and the footer:
+"EARNED: n/8 — GEAR IS EARNED, NEVER BOUGHT". No shop. Back closes
+it; it freezes the scene like the other kit panels (Safe Mode knows
+it as surface "gear").
+
+### The gear gate + Phase A props (§1.3)
+`O_GEAR_GATE` (type 26) joins the builder: BLOCKS tab, width 1–6,
+fixed 5 cells high from its base, variant = gear index (cycled like
+any variant; placement toasts the piece's name). Runtime: a closed
+gate is a full barrier (floor / head-bump / side push-out, never
+climbable) in the piece's colour with its glyph keyed into the face;
+bumping it shows "NEEDS: <PIECE>" with a soft clank, throttled.
+Owning the piece — or running in TEST/WATCH/AI — renders it open and
+ghosted (TEST adds a "TEST: OPEN" tag). It guards OPTIONAL content
+only, by authoring law. Also registered as labelled props (travel
+arrives in Phase B): `O_DOOR` (24, wooden door with a ▲ plaque),
+`O_TUBE` (25, green warp pipe), `O_SHARD` (27, a gold star
+crystal). The custom-JSON type clamp rises to `O_SHARD`; the
+format version stays 2 (v3 is Phase B's room strips). Seeded levels
+use none of the new types yet.
+
+### Verification
+- **New `verify_gear.py`**: prefs round-trip as a Python port +
+  source checks (commit() write, false-default load); the
+  no-gear-in-AI/TEST invariant by source inspection (gearOn body, all
+  10 hook sites, the gearOwned[] allowlist, hazard routing); the
+  no-debug-grant assertion; and the §1.4 gate-safety table recomputed
+  from the source's own constants — geared single 15.71 vs L12's open
+  16 (**margin 0.29**, the thinnest), double+feather 17.66 vs L6's 26,
+  geared double height 12.47 vs L9's 15 wall, 17.66 vs L15's 19, and
+  L17 unchanged (geared single 7.57 high / 15.71 long fails both the
+  9-high plat and the 23 pit; only Nando's double jump passes).
+- **`verify_gen.py` gains the same geared gate assertions** (parsed
+  constants, not assumed). All five harnesses pass: verify_gear,
+  verify_gen, verify_ai, verify_migration, verify_enemy_physics.
+- King Gear (v1.1) untouched except the Anchor's arena exclusion,
+  which is this build's hook by design. Stars/par times unchanged.

@@ -176,7 +176,12 @@ public class GameView extends View {
             O_SAW = 10, O_LAVA = 11, O_ENEMY = 12, O_DECOR = 13, O_APP = 14,
             O_FLAG = 15, O_START = 16, O_COIN = 17,
             O_STAR = 18, O_HEART = 19, O_BERRY = 20, O_GROUND = 21,
-            O_CLIMB = 22, O_CRACK = 23;
+            O_CLIMB = 22, O_CRACK = 23,
+            // v1.2 (GEAR & GATES Phase A): types 24-27 join the format; the
+            // custom-JSON parser clamp rises to O_SHARD. Doors/tubes/shards
+            // are placeable PROPS in Phase A (travel/rooms/pickups land in
+            // Phase B); the gear gate is fully live (see gearRects).
+            O_DOOR = 24, O_TUBE = 25, O_GEAR_GATE = 26, O_SHARD = 27;
     // v0.9 playable cast (index = prefs "char" / CAST_NAMES order)
     static final int CH_PAX = 0, CH_BOLT = 1, CH_NOVA = 2, CH_GEAR = 3, CH_VEX = 4;
     static final String[] CAST_ABIL = {
@@ -313,6 +318,13 @@ public class GameView extends View {
         LIB.add(li(CAT_SPECIAL, O_STAR, 0, 3, "STAR SPARK"));
         LIB.add(li(CAT_SPECIAL, O_HEART, 0, 3, "HEART CAP"));
         LIB.add(li(CAT_SPECIAL, O_BERRY, 0, 3, "POWER BERRY"));
+        // v1.2 Phase A: the gear gate (BLOCKS; variant = gear index, cycled
+        // like any variant) + door/tube/shard props (SPECIAL). Doors open
+        // and tubes ride in Phase B — in Phase A they are labelled props.
+        LIB.add(li(CAT_BLOCKS, O_GEAR_GATE, 0, 3, "GEAR GATE"));
+        LIB.add(li(CAT_SPECIAL, O_DOOR, 0, 3, "DOOR (PHASE B)"));
+        LIB.add(li(CAT_SPECIAL, O_TUBE, 0, 3, "TUBE (PHASE B)"));
+        LIB.add(li(CAT_SPECIAL, O_SHARD, 0, 2, "STAR SHARD"));
     }
     List<LibItem> libFor(int cat) {
         List<LibItem> out = new ArrayList<>();
@@ -673,7 +685,7 @@ public class GameView extends View {
     static class Solid { float x, y; boolean noClimb = false; }   // v1.1: noClimb = the boss flag wall (Nova rule, BOSS_DESIGN §1.2)
     static class Spring { float x, y; float anim = 0f; }   // y = surface it sits on; top = y-1
     static class Haz { int kind; float x, y; int w; float phase = 0f; int bossHz = 0; } // kind 0 spikes 1 vent 2 saw 3 lava; saw x = track left; bossHz (v1.1): 0 = normal, else the boss phase that wakes it
-    static class CoinP { float x, y; boolean got = false; float vx = 0f, vy = 0f; }   // v1.1: vx/vy only for the boss-defeat coin fountain (static coins keep 0)
+    static class CoinP { float x, y; boolean got = false; float vx = 0f, vy = 0f; float burstT = 0f; boolean mag = false; }   // v1.1: vx/vy only for the boss-defeat coin fountain (static coins keep 0); v1.2: burstT = the fountain's magnet-exempt window, mag = Magnet Coil is driving this coin
     static class IconSpot {
         AppEntry app; float x, y; float cloudY = 6f;   // v0.9: y = course anchor (legacy); cloudY = sky-band centre the cloud renders at
         // v0.98: parallax home — layer 0 FAR / 1 MID / 2 NEAR; anchorX is the
@@ -786,6 +798,90 @@ public class GameView extends View {
     float climbTop = 0f, climbBot = 0f, climbFaceX = 0f; int climbDir = 0;   // the face being climbed
     boolean pounding = false;      // GEARBEARD: ▼ in air — this fall is a ground pound
     float dashT = 0f, dashDir = 1f, dashCdT = 0f; boolean airDashUsed = false;   // VEX dash
+
+    // ================= v1.2 GEAR & GATES — PHASE A: GEAR CORE =================
+    /** The eight permanent gear pieces (GEAR_AND_GATES_DESIGN §1.1). All
+     *  passive, always on once earned, per-save in prefs "gear_0..7".
+     *  Phase A ships the CORE ONLY: state, effect hooks, the inventory
+     *  panel, and the gear-gate object. NOTHING in the seeded levels
+     *  grants gear yet — sources arrive in Phases B-D (door rooms,
+     *  vaults, sub-boss drops). There is NO debug grant and never will
+     *  be: Jeff's ruling (2026-12-07) — "Secrets should be earned." */
+    static final int G_MAGNET = 0, G_SOLES = 1, G_LANTERN = 2, G_TANK = 3,
+            G_AEGIS = 4, G_FEATHER = 5, G_CHARM = 6, G_ANCHOR = 7;
+    static final String[] GEAR_NAMES = {
+        "MAGNET COIL", "SPRING SOLES", "GLOW LANTERN", "HEART TANK",
+        "AEGIS PLATING", "DRIFT FEATHER", "FURNACE CHARM", "SECOND-STAR ANCHOR",
+    };
+    static final String[] GEAR_FX = {   // the inventory effect cards (§1.1, shortened)
+        "LOOSE COINS WITHIN 3.5 CELLS FLY TO YOU.",
+        "JUMPS ARE 6% STRONGER. EVERYWHERE, FOREVER.",
+        "LIGHT RADIUS 11 IN DARK PLACES. GLINTS SHOW FROM FARTHER.",
+        "EVERY RUN STARTS WITH 4 HEARTS.",
+        "THE FIRST HAZARD HIT EACH RUN COSTS NO HEART.",
+        "FALLS CAP AT GLIDE SPEED. AIR STEERING IS KINDER.",
+        "FIRE VENTS CAN'T BURN YOU. ANY HERO.",
+        "ONE PIT FALL PER RUN RESPAWNS FREE.",
+    };
+    static final String[] GEAR_HINT = {   // silhouette hints: the ZONE, never the spot (§1.5)
+        "SOMEWHERE IN THE PIXEL PLAINS...",
+        "SOMEWHERE IN THE PIXEL PLAINS...",
+        "SOMEWHERE IN THE PIXEL PLAINS...",
+        "SOMEWHERE IN THE CIRCUIT CAVERNS...",
+        "SOMEWHERE IN THE CIRCUIT CAVERNS...",
+        "SOMEWHERE IN THE SKY CIRCUIT...",
+        "SOMEWHERE IN THE GEARWORKS DEPTHS...",
+        "SOMEWHERE IN THE STAR NEXUS CASTLE...",
+    };
+    static final int[] GEAR_COL = {
+        0xFFFFD23F, 0xFF46C93C, 0xFFFFB03A, 0xFFE63946,
+        0xFF7FB2E5, 0xFF2EC4B6, 0xFFFF7A1C, 0xFFB388FF,
+    };
+    final boolean[] gearOwned = new boolean[8];
+    boolean aegisArmed = false;    // G4 charge: re-forged at every buildForPlay
+    boolean anchorUsed = false;    // G7 charge: spent for this run
+    float gearBumpT = 0f;          // "NEEDS: ..." plaque throttle for gear gates
+    /** THE ownership API (§1.6): the ONLY way effects read gear. Returns
+     *  false in builder TEST/WATCH, DEMO, ATTRACT and INTRO (aiMode != 0)
+     *  and in any testMode run — teasers show the game's true difficulty
+     *  and customs earn nothing. Display code (the panel) reads gearOwned
+     *  directly; every EFFECT goes through here. */
+    boolean gearOn(int g) { return gearOwned[g] && aiMode == 0 && !testMode; }
+    /** Earn a piece (Phases B-D call this from pickups/drops). Written
+     *  with commit(), not apply(): gear is once-per-playthrough data —
+     *  a crash after the banner must not un-earn it (§1.6). Phase A has
+     *  NO callers: nothing grants gear yet, by design. */
+    void grantGear(int g) {
+        if (gearOwned[g]) return;
+        gearOwned[g] = true;
+        prefs.edit().putBoolean("gear_" + g, true).commit();
+    }
+    int gearCount() { int n = 0; for (boolean b : gearOwned) if (b) n++; return n; }
+    /** G2 hook: the light radius darkness volumes will punch around the
+     *  hero (base 5, Lantern 11). DORMANT in Phase A — no darkness
+     *  volume exists until Phase B/C; the L7 room and the L8 arena
+     *  consume this, and the glint range below (§4.3). */
+    float lightRadius() { return gearOn(G_LANTERN) ? 11f : 5f; }
+    float glintRange() { return gearOn(G_LANTERN) ? 14f : 7f; }
+    /** G3 hook: hearts a fresh run starts with (death restarts included). */
+    int runStartHearts() { return gearOn(G_TANK) ? 4 : 3; }
+    // gear-gate runtime rects: [x0, top, x1, bottom, gearIdx] — collision
+    // only (floor / head-bump / side push-out, like climbRects but never
+    // climbable). Open state is evaluated LIVE via gearGateSolid().
+    final List<float[]> gearRects = new ArrayList<>();
+    boolean gearGateSolid(float[] r) { return !(aiMode != 0 || testMode || gearOwned[(int) r[4]]); }
+    // GEAR inventory panel (pause menu + world map)
+    boolean gearOpen = false; int gearSel = -1;
+    final RectF btnPauseGear = new RectF(), btnGearMap = new RectF(),
+            btnGearClose = new RectF();
+    final RectF[] gearCellRects = new RectF[8];
+    { for (int i = 0; i < 8; i++) gearCellRects[i] = new RectF(); }
+    static final java.util.Map<Character, Integer> GEAR_HEART_PAL_LIT = new java.util.HashMap<>();
+    static final java.util.Map<Character, Integer> GEAR_HEART_PAL_DIM = new java.util.HashMap<>();
+    static {
+        GEAR_HEART_PAL_LIT.put('R', 0xFFE63946); GEAR_HEART_PAL_LIT.put('W', 0xFFF2F5FF);
+        GEAR_HEART_PAL_DIM.put('R', 0xFF23232E); GEAR_HEART_PAL_DIM.put('W', 0xFF23232E);
+    }
     boolean guardOn() { return heroChar == CH_GEAR && padD && hOnGround; }       // GEARBEARD shell guard
     // cast-select UI (start screen selector + map CAST panel + intro card row)
     final RectF[] startCastRects = {new RectF(), new RectF(), new RectF(), new RectF(), new RectF()};
@@ -971,6 +1067,7 @@ public class GameView extends View {
         taught1 = prefs.getBoolean("taught1", false);
         selChar = Math.max(0, Math.min(4, prefs.getInt("char", 0)));   // v0.9 selected cast member
         heroChar = selChar;
+        for (int i = 0; i < 8; i++) gearOwned[i] = prefs.getBoolean("gear_" + i, false);   // v1.2 gear (Phase A)
         // v0.95 persisted state
         setRinger = prefs.getBoolean("set_ringer", true);
         onboardDone = prefs.getBoolean("onboard_done", false);
@@ -2145,7 +2242,7 @@ public class GameView extends View {
                 JSONObject j = arr.getJSONObject(i);
                 LObj o = new LObj();
                 o.type = j.getInt("type");
-                if (o.type < 0 || o.type > O_CRACK) continue;
+                if (o.type < 0 || o.type > O_SHARD) continue;   // v1.2: clamp raised (types 24-27 join the format)
                 o.variant = j.optInt("variant", 0);
                 o.x = (float) j.getDouble("x"); o.y = (float) j.getDouble("y");
                 int wMax = o.type == O_GROUND ? 160 : 14;   // ground runs are long
@@ -3192,7 +3289,7 @@ public class GameView extends View {
         for (Particle pt : parts) recycleParticle(pt);   // v0.99 audit: pooled particles survive a level rebuild
         for (Particle pt : amb) recycleParticle(pt);
         parts.clear(); clouds.clear(); deco.clear(); stars.clear(); amb.clear(); powers.clear();
-        climbRects.clear(); gates.clear();
+        climbRects.clear(); gates.clear(); gearRects.clear();   // v1.2: gearRects with the other collision rects
         // v1.1: the finale's runtime state resets with every build — the
         // checkpoint is an in-attempt mercy (§5), never a saved game.
         bossShots.clear(); bossWaves.clear();
@@ -3311,6 +3408,16 @@ public class GameView extends View {
                     }
                     break;
                 }
+                case O_GEAR_GATE: {   // v1.2 (§1.3): a w-wide, 5-high barrier from its y base; variant = gear index
+                    int gi = Math.max(0, Math.min(7, o.variant));
+                    gearRects.add(new float[]{o.x, o.y - 5f, o.x + Math.max(1, o.w), o.y, gi});
+                    break;
+                }
+                case O_DOOR: case O_TUBE: case O_SHARD: {   // v1.2 Phase A: PROPS only — travel/rooms/pickups are Phase B
+                    Prop pr = new Prop(); pr.x = o.x; pr.y = o.y;
+                    pr.type = o.type == O_DOOR ? 10 : o.type == O_TUBE ? 11 : 12;
+                    pr.ph = o.x * 1.37f; props.add(pr); break;
+                }
                 case O_FLAG: flagX = o.x; flagY = o.y; break;
                 case O_START: startX = o.x; startY = o.y; break;
                 case O_COIN: { CoinP cp = new CoinP(); cp.x = o.x; cp.y = o.y; coinPs.add(cp); break; }
@@ -3397,7 +3504,7 @@ public class GameView extends View {
      *  else the v0.4 wide seeded level (5 screens, pits + aids). */
     void buildLevel(int idx) {
         testMode = false;
-        hearts = 3;
+        hearts = runStartHearts();   // v1.2 G3 Heart Tank: 4 with the Tank, else 3
         buildForPlay(idx);
         // v0.7: per-run stats + the intro card arm ONLY on a genuine map-tap
         // entry (pendingCard). The onSizeChanged rebuild also calls
@@ -3473,6 +3580,9 @@ public class GameView extends View {
         cv.restore();
     }
     void buildForPlay(int idx) {
+        // v1.2: per-run gear charges reset with every run build — the
+        // Aegis re-forges, the Anchor re-charges (§1.1 G4/G7).
+        aegisArmed = gearOwned[G_AEGIS]; anchorUsed = false;
         // v0.9: DEMO runs (aiMode 2) use the level's designed character; real
         // play and retries use the player's selected character.
         heroChar = aiMode == 2 ? designChar(idx) : selChar;
@@ -3533,7 +3643,7 @@ public class GameView extends View {
      *  star pop-in) and keep full rate.) */
     boolean modalFrozen() {
         return paused || settingsOpen || sheetApp != null || togglesOpen || wheelOpen
-                || notifOpen || castOpen || hiddenOpen || onboardActive || appsOpen;
+                || notifOpen || castOpen || hiddenOpen || onboardActive || appsOpen || gearOpen;   // v1.2: the GEAR panel freezes too
     }
 
     int overlaySig() {
@@ -3548,6 +3658,8 @@ public class GameView extends View {
         if (wheelOpen) s |= 1 << 10;
         if (castOpen) s |= 1 << 11;
         if (onboardActive) s |= 1 << 12;
+        if (gearOpen) s |= 1 << 13;              // v1.2
+        s |= (gearSel + 1) << 14;                // v1.2: a selection change repaints at full rate once
         return s;
     }
 
@@ -3748,6 +3860,7 @@ public class GameView extends View {
         if (settingsOpen) return "settings";
         if (appsOpen) return "apps";
         if (wheelOpen) return "wheel";
+        if (gearOpen) return "gear";
         if (castOpen) return "cast";
         if (screen == S_LEVEL) return (paused || clearPanel || cardActive) ? "levelmenu" : "level";
         if (screen == S_EDIT) return "editor";
@@ -3782,7 +3895,7 @@ public class GameView extends View {
         safeMode = true;
         try {
             appsOpen = false; settingsOpen = false; paused = false; togglesOpen = false;
-            notifOpen = false; hiddenOpen = false; wheelOpen = false; castOpen = false;
+            notifOpen = false; hiddenOpen = false; wheelOpen = false; castOpen = false; gearOpen = false;
             onboardActive = false; sheetApp = null; clearPanel = false; cardActive = false;
             aiMode = 0; introActive = false; dragSlider = -1;
             try { host.hideSearchInput(); } catch (Throwable ignored) {}
@@ -4242,6 +4355,7 @@ public class GameView extends View {
         }
         updateAmbient(dt, hx, hy);
         if (invT > 0) invT -= dt;
+        if (gearBumpT > 0) gearBumpT -= dt;   // v1.2: gear-gate plaque throttle
         if (spawnFxT > 0) spawnFxT -= dt;
         // ----- v0.5 power-up timers -----
         if (starT > 0) {
@@ -4258,6 +4372,10 @@ public class GameView extends View {
         if (padR) want += 1f;
         float MAXV = starT > 0 ? 18.5f : 16f;   // Star Spark: slight speed boost
         if (heroChar == CH_NOVA) MAXV *= 1.12f;   // v0.9: Captain Nova is quicker
+        // v1.2 G5 DRIFT FEATHER: while falling, the air-speed cap rises to
+        // the Star Spark value (18.5) — air steering is kinder mid-glide.
+        // Grounded feel is untouched (this branch is airborne-falling only).
+        if (gearOn(G_FEATHER) && !hOnGround && hvy > 0f) MAXV = Math.max(MAXV, 18.5f);
         if (want != 0) {
             hvx += want * 115f * dt;
             hvx = Math.max(-MAXV, Math.min(MAXV, hvx));
@@ -4292,7 +4410,8 @@ public class GameView extends View {
         } else if (coyoteT > 0) coyoteT -= dt;   // v0.4.1: coyote 0.10 -> 0.12
         if (jumpBufT > 0 && (hOnGround || coyoteT > 0)) {
             jumpBufT = 0; coyoteT = 0;
-            hvy = -27f; hOnGround = false; jumpCutDone = false; jumpAge = 0f;
+            hvy = gearOn(G_SOLES) ? -28.6f : -27f;   // v1.2 G1 SPRING SOLES: +6% jump velocity, one number in one place
+            hOnGround = false; jumpCutDone = false; jumpAge = 0f;
             sfx(Snd.JUMP); hintJumpDone = true;   // v0.7
             for (int i = 0; i < 4; i++) spawnDust(hx + (i - 1.5f) * 0.5f, hy);
         } else if (jumpBufT > 0 && heroChar == CH_PAX && !djUsed && !hOnGround && !climbing) {
@@ -4337,7 +4456,11 @@ public class GameView extends View {
             hvy = 0;   // the dash holds its line: gravity suspended
         } else {
             hvy += (hvy < 0 ? 54f : 74f) * dt;   // v0.4.1 split gravity: gentler rise (54), snappier fall (74)
-            if (hvy > 48f) hvy = 48f;            // max fall 46 -> 48
+            // v1.2 G5 DRIFT FEATHER: falls cap at glide speed 30 (from 48).
+            // The pound/dive above set hvy directly BEFORE this clamp and
+            // pounding skips the cap — a ground pound stays a pound.
+            float fallCap = (gearOn(G_FEATHER) && !pounding) ? 30f : 48f;
+            if (hvy > fallCap) hvy = fallCap;    // max fall 46 -> 48
         }
         hy += hvy * dt;
         // v0.9 BOLT HOVER JETS: while falling with JUMP held, the fall caps
@@ -4357,6 +4480,10 @@ public class GameView extends View {
             if (hx > pl.x - 1 && hx < pl.x + pl.w + 1 && pl.y >= prevHy - 0.6f && pl.y < floor) { floor = pl.y; floorPlat = pl; }
         }
         for (float[] r : climbRects) {   // v0.9: climb-wall tops are floors too
+            if (hx > r[0] - 1 && hx < r[2] + 1 && r[1] >= prevHy - 0.6f && r[1] < floor) { floor = r[1]; floorPlat = null; }
+        }
+        for (float[] r : gearRects) {   // v1.2: a closed gear gate's top is a floor too
+            if (!gearGateSolid(r)) continue;
             if (hx > r[0] - 1 && hx < r[2] + 1 && r[1] >= prevHy - 0.6f && r[1] < floor) { floor = r[1]; floorPlat = null; }
         }
         for (Spring s : springs) {
@@ -4402,6 +4529,10 @@ public class GameView extends View {
             for (float[] r : climbRects) {   // v0.9: climb-wall undersides bump too
                 if (hx > r[0] - 1.2f && hx < r[2] + 1.2f && headY <= r[3] && headY > r[3] - 1.5f) { hvy = 3f; }
             }
+            for (float[] r : gearRects) {   // v1.2: gate undersides bump too
+                if (!gearGateSolid(r)) continue;
+                if (hx > r[0] - 1.2f && hx < r[2] + 1.2f && headY <= r[3] && headY > r[3] - 1.5f) { hvy = 3f; }
+            }
         }
         // solids side push-out (can't walk through a solid block)
         for (Solid s : solids) {
@@ -4418,6 +4549,21 @@ public class GameView extends View {
                 float pushL = hx - (r[0] - 1.3f), pushR = (r[2] + 1.3f) - hx;
                 if (pushL < pushR) { hx = r[0] - 1.3f; hvx = Math.min(0, hvx); }
                 else { hx = r[2] + 1.3f; hvx = Math.max(0, hvx); }
+            }
+        }
+        // v1.2: gear gates push out the same way; bumping a CLOSED gate
+        // names its price (§1.3) — throttled so it reads as a plaque, not
+        // spam. Open gates (owned / TEST / AI) never collide at all.
+        if (!climbing) for (float[] r : gearRects) {
+            if (!gearGateSolid(r)) continue;
+            if (hy > r[1] + 0.4f && hy - 4.4f < r[3] && hx > r[0] - 1.3f && hx < r[2] + 1.3f) {
+                float pushL = hx - (r[0] - 1.3f), pushR = (r[2] + 1.3f) - hx;
+                if (pushL < pushR) { hx = r[0] - 1.3f; hvx = Math.min(0, hvx); }
+                else { hx = r[2] + 1.3f; hvx = Math.max(0, hvx); }
+                if (gearBumpT <= 0f) {
+                    showToast("NEEDS: " + GEAR_NAMES[(int) r[4]]);
+                    sfx(Snd.BUMP); gearBumpT = 1.2f;
+                }
             }
         }
         hx = Math.max(1.5f, Math.min(worldW - 2.5f, hx));
@@ -4441,9 +4587,28 @@ public class GameView extends View {
         // ----- blocks anim, coins, hazards, enemies -----
         for (CoinP cp : coinPs) {
             if (cp.got) continue;
+            if (cp.burstT > 0f) cp.burstT -= dt;   // v1.2: the fountain's magnet-exempt window
+            // v1.2 G0 MAGNET COIL: a loose coin within 3.5 cells of the
+            // hero's centre accelerates toward it (40 cells/s^2, capped at
+            // 18 cells/s), flying straight — no gravity while magnet-driven.
+            // Fountain coins are exempt for their first 0.35s (burstT).
+            boolean homing = false;
+            if (gearOn(G_MAGNET) && cp.burstT <= 0f) {
+                float dx = hx - cp.x, dy = (hy - 2.2f) - cp.y;
+                float d2 = dx * dx + dy * dy;
+                if (d2 < 12.25f && d2 > 0.0001f) {
+                    float dd = (float) Math.sqrt(d2);
+                    cp.vx += dx / dd * 40f * dt; cp.vy += dy / dd * 40f * dt;
+                    float sp = (float) Math.sqrt(cp.vx * cp.vx + cp.vy * cp.vy);
+                    if (sp > 18f) { cp.vx *= 18f / sp; cp.vy *= 18f / sp; }
+                    homing = true; cp.mag = true;
+                }
+            }
+            if (homing) { cp.x += cp.vx * dt; cp.y += cp.vy * dt; }
+            else if (cp.mag) { cp.mag = false; cp.vx = 0f; cp.vy = 0f; }   // released outside the radius: settles as a static coin
             // v1.1: the defeat fountain's coins fly, then land and sit as
             // normal pickups. Static coins (vx == vy == 0) are untouched.
-            if (cp.vx != 0f || cp.vy != 0f) {
+            else if (cp.vx != 0f || cp.vy != 0f) {
                 cp.x += cp.vx * dt; cp.vy += 62f * dt; cp.y += cp.vy * dt;
                 if (cp.y >= groundY - 1.4f) { cp.y = groundY - 1.4f; cp.vx = 0f; cp.vy = 0f; }
             }
@@ -4614,6 +4779,23 @@ public class GameView extends View {
     /** Fell into a pit: lose a heart, respawn at the last safe ground spot with
      *  brief invincibility and a camera snap. 0 hearts = full level restart. */
     void pitFall() {
+        // v1.2 G7 SECOND-STAR ANCHOR: one free pit rescue per run — the
+        // fall never costs a heart and never touches the star bookkeeping.
+        // NEVER inside a boss arena: bossCheckpoint is set at the gate
+        // slam and cleared by every buildRuntime, so it marks the arena.
+        if (gearOn(G_ANCHOR) && !anchorUsed && !bossCheckpoint) {
+            anchorUsed = true;
+            sfx(Snd.POWER); buzz(120);
+            dropCarriedShell(lastSafeX, lastSafeY);
+            for (int i = 0; i < 10; i++) spawnSpark(lastSafeX, lastSafeY - 2.4f, 0xFFB388FF);
+            showToast("SECOND-STAR ANCHOR!");
+            hx = lastSafeX; hy = lastSafeY; prevHy = hy;
+            hvx = 0; hvy = 0; hOnGround = true; standPlat = null;
+            invT = 1.5f; spawnFxT = 0.9f;
+            camX = Math.max(0, Math.min(Math.max(0, worldW - COLS), hx - COLS * 0.40f));
+            clearPad();
+            return;
+        }
         hearts--;
         heartsLost++;   // v0.7: pit falls count against the clean-run star
         sfx(Snd.PIT);
@@ -4628,7 +4810,7 @@ public class GameView extends View {
         for (int i = 0; i < 8; i++) spawnSpark(lastSafeX, lastSafeY - 2.4f, 0xFFE63946);
         if (hearts <= 0) {
             showToast("DOWN THE PIT! TRY AGAIN");
-            hearts = 3;
+            hearts = runStartHearts();   // v1.2 G3 (gearOn keeps AI/test at 3)
             if (aiMode == AI_INTRO) advanceIntro();                                      // v0.6.1 teaser: wipeout advances the rotation
             else if (testMode && aiMode < 2) buildCustomRuntime(edObjs, curLevel, edWorldW);   // editor TEST/WATCH
             else if (bossCheckpointRespawn()) { /* v1.1 §5: back to the gate, boss reset */ }
@@ -4670,6 +4852,12 @@ public class GameView extends View {
         return true;
     }
 
+    /** v1.2: hazard-class marker — set ONLY by heroHurtHaz for the
+     *  duration of its call, so the Aegis check inside heroHurt can tell
+     *  a hazard hit (absorbable) from contact damage (never absorbed).
+     *  Single-threaded UI loop: no race. */
+    boolean hurtHazClass = false;
+    void heroHurtHaz(float fromX) { hurtHazClass = true; heroHurt(fromX); hurtHazClass = false; }
     void heroHurt(float fromX) {
         if (invT > 0 || levelDone) return;
         if (starT > 0) return;                       // Star Spark: untouchable
@@ -4684,6 +4872,21 @@ public class GameView extends View {
             for (int i = 0; i < 8; i++) spawnSpark(hx, hy - 2.4f, 0xFFFF7A1C);
             return;
         }
+        // v1.2 G4 AEGIS PLATING: the first HAZARD-class hit of the run is
+        // absorbed — no heart lost, no star damage (heartsLost untouched).
+        // Contact damage NEVER routes through this branch: contactHurt
+        // calls heroHurt with hurtHazClass == false. bigT shrink above
+        // still wins first (berry before plate).
+        if (hurtHazClass && gearOn(G_AEGIS) && aegisArmed) {
+            aegisArmed = false;
+            sfx(Snd.BUMP); buzz(90);
+            invT = 1.2f;
+            hvx = hx < fromX ? -11f : 11f;
+            hvy = -13f; hOnGround = false;
+            showToast("AEGIS PLATING!");
+            for (int i = 0; i < 8; i++) spawnSpark(hx, hy - 2.4f, 0xFF7FB2E5);
+            return;
+        }
         hearts--;
         heartsLost++;   // v0.7 star bookkeeping
         sfx(Snd.HURT);
@@ -4696,7 +4899,7 @@ public class GameView extends View {
         if (hearts <= 0) {
             if (aiMode != 0) aiFails++;
             showToast("OUCH! TRY AGAIN");
-            hearts = 3;
+            hearts = runStartHearts();   // v1.2 G3 (gearOn keeps AI/test at 3)
             if (aiMode == AI_INTRO) advanceIntro();
             else if (testMode && aiMode < 2) buildCustomRuntime(edObjs, curLevel, edWorldW);
             else if (bossCheckpointRespawn()) { /* v1.1 §5: back to the gate, boss reset */ }
@@ -5068,15 +5271,15 @@ public class GameView extends View {
         for (Haz hz : snapshot) {
             if (!bossHzLive(hz)) continue;   // v1.1: phase-gated arena hazards can't hurt before their phase
             if (hz.kind == 0) {           // spikes
-                if (hR > hz.x + 0.2f && hL < hz.x + hz.w - 0.2f && hy > hz.y - 0.95f && hy <= hz.y + 0.4f) { heroHurt(hz.x + hz.w / 2f); return; }
+                if (hR > hz.x + 0.2f && hL < hz.x + hz.w - 0.2f && hy > hz.y - 0.95f && hy <= hz.y + 0.4f) { heroHurtHaz(hz.x + hz.w / 2f); return; }
             } else if (hz.kind == 3) {    // lava
-                if (hR > hz.x + 0.2f && hL < hz.x + hz.w - 0.2f && hy > hz.y - 0.5f && hT < hz.y + 1.5f) { heroHurt(hz.x + hz.w / 2f); return; }
-            } else if (hz.kind == 1) {    // fire vent flame (v0.9: Bolt's metal body ignores vents)
-                if (heroChar != CH_BOLT && ventFlaming(hz) && hR > hz.x + 0.15f && hL < hz.x + 1.85f && hy > hz.y - 4.7f && hT < hz.y) { heroHurt(hz.x + 1f); return; }
+                if (hR > hz.x + 0.2f && hL < hz.x + hz.w - 0.2f && hy > hz.y - 0.5f && hT < hz.y + 1.5f) { heroHurtHaz(hz.x + hz.w / 2f); return; }
+            } else if (hz.kind == 1) {    // fire vent flame (v0.9: Leo's metal body ignores vents; v1.2 G6 FURNACE CHARM: any hero)
+                if (heroChar != CH_BOLT && !gearOn(G_CHARM) && ventFlaming(hz) && hR > hz.x + 0.15f && hL < hz.x + 1.85f && hy > hz.y - 4.7f && hT < hz.y) { heroHurtHaz(hz.x + 1f); return; }
             } else if (hz.kind == 2) {    // saw
                 float sx = sawCenterX(hz), sy = hz.y - 1.45f;
                 float dx = hx - sx, dy = (hy - 2.2f) - sy;
-                if (dx * dx + dy * dy < 2.7f * 2.7f) { heroHurt(sx); return; }
+                if (dx * dx + dy * dy < 2.7f * 2.7f) { heroHurtHaz(sx); return; }
             }
         }
     }
@@ -5447,7 +5650,7 @@ public class GameView extends View {
             w.x += w.dir * 14f * dt;
             if (w.x < boss.gateX + 1f || w.x > boss.wallX - 0.5f) { bossWaves.remove(i); continue; }
             if (invT <= 0 && hy > groundY - 1.2f && Math.abs((hx + 1f) - w.x) < 1.7f) {
-                heroHurt(w.x);   // direct: hazard-class, the guard never sees it
+                heroHurtHaz(w.x);   // v1.2: hazard-class (Aegis-absorbable) — the shockwave is arena furniture, not contact
                 bossWaves.remove(i);
             }
         }
@@ -5534,6 +5737,7 @@ public class GameView extends View {
             CoinP cp = new CoinP();
             cp.x = boss.cx() - 1f; cp.y = boss.top() + 3f;
             cp.vx = (i - 3.5f) * 3.2f; cp.vy = -14f - (i % 3) * 3f;
+            cp.burstT = 0.35f;   // v1.2 (§1.1 G0): the celebration arc reads before the Magnet Coil may vacuum
             coinPs.add(cp);
         }
         showToast("KING GEAR IS DOWN! THE GATE IS OPEN!");
@@ -5773,6 +5977,7 @@ public class GameView extends View {
         if (hiddenOpen) { touchHidden(e, act); return true; }       // v0.95: hidden-apps panel owns the stream
         if (wheelOpen) { touchWheel(e, act); return true; }        // v0.98: radial app wheel owns the stream
         if (castOpen) { if (act == MotionEvent.ACTION_UP) tapMap(e.getX(), e.getY()); return true; }   // v0.9 cast panel owns the stream
+        if (gearOpen) { if (act == MotionEvent.ACTION_UP) tapGearPanel(e.getX(), e.getY()); return true; }   // v1.2: the GEAR panel owns the stream (pause + map)
         if (notifOpen) { touchNotif(e, act); return true; }       // v0.8 notifications panel owns the stream
         if (settingsOpen) { touchSettings(e, act); return true; }   // v0.7: sliders/toggles own the stream
         if (screen == S_LEVEL && (paused || clearPanel || cardActive)) {
@@ -6060,7 +6265,7 @@ public class GameView extends View {
 
     void restartLevel() {
         paused = false;
-        hearts = 3;
+        hearts = runStartHearts();   // v1.2 G3
         buildForPlay(curLevel);
         levelIsCustom = lastBuildCustom;
         levelTime = 0f; levelCoins0 = coins; heartsLost = 0;
@@ -6074,15 +6279,16 @@ public class GameView extends View {
         float bw = W * 0.56f, bh = C * 3.9f, bx = (W - bw) / 2f, by = viewH * 0.24f;
         // v1.0 kit: the once-floating buttons now sit in a framed panel
         // with the PAUSED ribbon; button rects are exactly where they were.
-        drawPanelFrame(cv, bx - C * 3.4f, by - C * 2.6f, bw + C * 6.8f, C * 31.5f, "PAUSED");
+        drawPanelFrame(cv, bx - C * 3.4f, by - C * 2.6f, bw + C * 6.8f, C * 36.5f, "PAUSED");   // v1.2: frame grew for the GEAR row
         kitCursor(cv, bx - C * 1.9f, by + bh / 2f);
         pixelButton(cv, btnPauseResume, bx, by, bw, bh, "RESUME", th().btnOk, 0xFFFFFFFF);
         pixelButton(cv, btnPauseRestart, bx, by + C * 5.0f, bw, bh, "RESTART LEVEL", th().accent2, th().inkOnAccent);
         pixelButton(cv, btnPauseSettings, bx, by + C * 10.0f, bw, bh, "SETTINGS", th().accent, th().inkOnAccent);
         pixelButton(cv, btnPauseToggles, bx, by + C * 15.0f, bw, bh, "QUICK TOGGLES", th().pill, 0xFFFFFFFF);
         pixelButton(cv, btnPauseQuit, bx, by + C * 20.0f, bw, bh, "QUIT TO MAP", th().btnWarn, 0xFFFFFFFF);
+        pixelButton(cv, btnPauseGear, bx, by + C * 25.0f, bw, bh, "GEAR  " + gearCount() + "/8", 0xFFFFD23F, 0xFF20180A);   // v1.2
         if (ringerMuted)   // v0.95: say WHY it's quiet while the ringer gate is on
-            textPx(cv, "MUTED - PHONE ON SILENT", W / 2f, by + C * 25.6f, C * 1.15f, th().panelDim, Paint.Align.CENTER);
+            textPx(cv, "MUTED - PHONE ON SILENT", W / 2f, by + C * 30.6f, C * 1.15f, th().panelDim, Paint.Align.CENTER);
     }
 
     /** Level intro card: WORLD x-y, level + zone names, Pax and his hearts,
@@ -6823,6 +7029,7 @@ public class GameView extends View {
             else if (btnPauseRestart.contains(x, y)) { sfx(Snd.TAP); buzzMenu(); restartLevel(); }
             else if (btnPauseSettings.contains(x, y)) { settingsOpen = true; settingsFrom = 0; sfx(Snd.TAP); buzzMenu(); }
             else if (btnPauseToggles.contains(x, y)) { togglesOpen = true; sfx(Snd.TAP); buzzMenu(); }   // v0.8
+            else if (btnPauseGear.contains(x, y)) { gearOpen = true; gearSel = -1; sfx(Snd.TAP); buzzMenu(); }   // v1.2: pause stays up behind the panel
             else if (btnPauseQuit.contains(x, y)) { paused = false; sfx(Snd.TAP); buzzMenu(); screen = S_MAP; }
         }
     }
@@ -6929,6 +7136,7 @@ public class GameView extends View {
             return;
         }
         if (btnCast.contains(x, y)) { castOpen = true; sfx(Snd.TAP); buzzMenu(); return; }   // v0.9
+        if (btnGearMap.contains(x, y)) { gearOpen = true; gearSel = -1; sfx(Snd.TAP); buzzMenu(); return; }   // v1.2
         if (hudClockRect.contains(x, y)) { openClockApp(); return; }   // v0.95 HUD actions
         if (hudBattRect.contains(x, y)) { openBatterySettings(); return; }
         if (btnSettings.contains(x, y)) { settingsOpen = true; settingsFrom = 1; sfx(Snd.TAP); buzzMenu(); return; }   // v0.7
@@ -7055,6 +7263,7 @@ public class GameView extends View {
         if (togglesOpen) { togglesOpen = false; return true; }   // v0.8
         if (wheelOpen) { closeWheel(); return true; }            // v0.98
         if (castOpen) { castOpen = false; return true; }         // v0.9
+        if (gearOpen) { gearOpen = false; return true; }         // v1.2
         if (notifOpen) { notifOpen = false; return true; }       // v0.8
         if (settingsOpen) { settingsOpen = false; dragSlider = -1; saveSettings(); return true; }   // v0.7
         if (appsOpen) { closeAppsMenu(); return true; }   // v0.8: Back also cancels a dock pick (v0.95: and drops the search keyboard)
@@ -7145,6 +7354,10 @@ public class GameView extends View {
             case O_GROUND: return new float[]{o.x, o.y - 1.4f, o.w, 2.8f};
             case O_CLIMB: return new float[]{o.x, o.y, o.w, o.variant};
             case O_CRACK: return new float[]{o.x, o.y - 1.2f, o.w, 1.2f};
+            case O_GEAR_GATE: return new float[]{o.x, o.y - 5f, o.w, 5f};   // v1.2: fixed 5-high from its base
+            case O_DOOR: return new float[]{o.x, o.y - 5.6f, 3f, 5.6f};     // v1.2 prop (incl. the ▲ plaque)
+            case O_TUBE: return new float[]{o.x - 0.25f, o.y - 4f, 3.5f, 4f};   // v1.2 prop
+            case O_SHARD: return new float[]{o.x - 0.6f, o.y - 3.4f, 3.2f, 3.4f};   // v1.2 prop
         }
         return new float[]{o.x, o.y, 2, 2};
     }
@@ -7174,13 +7387,15 @@ public class GameView extends View {
     boolean resizable(LObj o) {
         return o.type == O_PLAT || o.type == O_MOVING || o.type == O_CONVEYOR
                 || o.type == O_SPIKES || o.type == O_LAVA || o.type == O_SLOPE || o.type == O_GROUND
-                || o.type == O_CRACK;   // v0.9
+                || o.type == O_CRACK   // v0.9
+                || o.type == O_GEAR_GATE;   // v1.2: width 1..6 (authoring law §1.3)
     }
-    int maxW(LObj o) { return o.type == O_SPIKES ? 4 : o.type == O_GROUND ? 120 : 14; }
+    int maxW(LObj o) { return o.type == O_SPIKES ? 4 : o.type == O_GROUND ? 120 : o.type == O_GEAR_GATE ? 6 : 14; }
     boolean hasVariant(LObj o) {
         return o.type == O_PLAT || o.type == O_MOVING || o.type == O_CONVEYOR
                 || o.type == O_SAW || o.type == O_DECOR || o.type == O_ENEMY
-                || o.type == O_CLIMB;   // v0.9: variant = wall height
+                || o.type == O_CLIMB   // v0.9: variant = wall height
+                || o.type == O_GEAR_GATE;   // v1.2: variant = gear index
     }
     void cycleVariant(LObj o) {
         switch (o.type) {
@@ -7190,6 +7405,7 @@ public class GameView extends View {
             case O_DECOR: o.variant = (o.variant + 1) % 4; break;
             case O_ENEMY: o.variant = (o.variant + 1) % 7; break;
             case O_CLIMB: o.variant = o.variant >= 21 ? 6 : o.variant + 3; break;   // v0.9 heights 6..21
+            case O_GEAR_GATE: o.variant = (o.variant + 1) % 8; break;   // v1.2: cycles the gear index
         }
     }
 
@@ -7205,6 +7421,10 @@ public class GameView extends View {
         edObjs.add(o);
         edSel = edObjs.size() - 1;
         markDirty();
+        // v1.2: Phase A honesty in the tray — doors/tubes are props until B
+        if (o.type == O_DOOR) showToast("DOORS OPEN IN PHASE B");
+        else if (o.type == O_TUBE) showToast("TUBES RIDE IN PHASE B");
+        else if (o.type == O_GEAR_GATE) showToast("GATE: " + GEAR_NAMES[Math.max(0, Math.min(7, o.variant))] + " — TAP VARIANT TO CHANGE");
         editorRebuild();
         float[] a = anchorOf(o);
         burst(o.x + a[0], o.y - 0.5f, 0xFF2EC4B6);
@@ -8029,7 +8249,7 @@ public class GameView extends View {
         }
         bigTitle(cv, "WORLD MAP", COLS / 2f, 4.6f, 3.4f, 0xFFFFD23F, 0xFF8A4B00);
         text(cv, "20 LEVELS - 5 ZONES - CLEAR ONE TO UNLOCK THE NEXT", COLS / 2f, 7.6f, 1.05f, 0xFFFFFFFF, Paint.Align.CENTER);
-        text(cv, "COINS: " + coins + "    STARS: " + totalStars() + "/60", COLS / 2f, 9.8f, 1.3f, 0xFFFFD23F, Paint.Align.CENTER);   // v0.7
+        text(cv, "COINS: " + coins + "    STARS: " + totalStars() + "/60    GEAR: " + gearCount() + "/8", COLS / 2f, 9.8f, 1.3f, 0xFFFFD23F, Paint.Align.CENTER);   // v0.7 (+ v1.2 gear total)
         String[] zoneNames = {"ZONE 1 - PIXEL PLAINS", "ZONE 2 - CIRCUIT CAVERNS", "ZONE 3 - SKY CIRCUIT", "ZONE 4 - GEARWORKS DEPTHS", "ZONE 5 - STAR NEXUS CASTLE"};
         for (int z = 0; z < 5; z++) {
             float zy = (nodeY[z * 4] - C * 2.6f) / C;
@@ -8086,7 +8306,9 @@ public class GameView extends View {
         pixelButton(cv, btnAppsMap, W * 0.7475f, H - C * 5.2f, W * 0.225f, C * 3.6f, "ALL APPS", th().accent2, th().inkOnAccent);
         pixelButton(cv, btnSettings, W * 0.795f, C * 0.7f, W * 0.185f, C * 3.0f, "SETTINGS", th().deckInk, 0xFFFFFFFF);   // v0.7 gear
         pixelButton(cv, btnCast, W * 0.575f, C * 0.7f, W * 0.20f, C * 3.0f, "CAST", 0xFF7A5AE0, 0xFFFFFFFF);   // v0.9
+        pixelButton(cv, btnGearMap, W * 0.355f, C * 0.7f, W * 0.20f, C * 3.0f, "GEAR", 0xFFFFD23F, 0xFF20180A);   // v1.2
         if (castOpen) drawCastPanel(cv);
+        if (gearOpen) drawGearPanel(cv);   // v1.2
         if (wheelOpen) drawWheel(cv);   // v0.98: topmost on the map
     }
 
@@ -8115,6 +8337,117 @@ public class GameView extends View {
         }
         textPx(cv, "SOME LEVELS NEED A SPECIFIC HERO —", W / 2f, py + ph - C * 2.6f, C * 1.05f, th().panelDim, Paint.Align.CENTER);
         textPx(cv, "THE TEASER MOVIES SHOW YOU WHO", W / 2f, py + ph - C * 1.2f, C * 1.05f, th().panelDim, Paint.Align.CENTER);
+    }
+
+    /** v1.2 GEAR PANEL (§1.5): the collection, in the v1.0 kit. Owned
+     *  pieces in colour with name + effect card (tap a cell); unowned as
+     *  silhouettes with the ZONE hint — never the level, never the spot.
+     *  No shop, no equip screen: the panel says so. On a fresh save all
+     *  eight are silhouettes — honest Phase A: sources arrive in B-D. */
+    void drawGearPanel(Canvas cv) {
+        rectPx(cv, 0, 0, W, H, 0xB3000000);
+        float px = W * 0.06f, pw = W * 0.88f, py = H * 0.14f, ph = C * 40f;
+        drawPanelFrame(cv, px, py, pw, ph, "GEAR");
+        pixelButton(cv, btnGearClose, px + pw - C * 5f, py + C * 0.8f, C * 4.2f, C * 3.6f, "X", th().btnWarn, 0xFFFFFFFF);
+        textPx(cv, "ALWAYS ON — NO EQUIPPING", px + pw / 2f, py + C * 5.4f, C * 1.25f, th().panelText, Paint.Align.CENTER);
+        float gx0 = px + C * 0.8f, gw = (pw - C * 1.6f) / 4f, gh = C * 11.4f;
+        for (int i = 0; i < 8; i++) {
+            float cx = gx0 + (i % 4) * gw, cy = py + C * 6.6f + (i / 4) * (gh + C * 0.7f);
+            gearCellRects[i].set(cx, cy, cx + gw - C * 0.5f, cy + gh);
+            RectF r = gearCellRects[i];
+            rectPx(cv, r.left, r.top, r.width(), r.height(), withAlpha(th().panelDim, 26));
+            if (i == gearSel) {
+                p.setColor(0xFFFFD23F); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(3.5f);
+                cv.drawRoundRect(r, C * 0.5f, C * 0.5f, p); p.setStyle(Paint.Style.FILL);
+            }
+            boolean owned = gearOwned[i];
+            int col = owned ? GEAR_COL[i] : 0xFF23232E;
+            drawGearGlyph(cv, i, r.centerX(), r.top + C * 3.1f, C * 3.6f, col, owned);
+            if (owned) {
+                textPx(cv, GEAR_NAMES[i], r.centerX(), r.top + C * 6.6f, C * 1.02f, GEAR_COL[i], Paint.Align.CENTER);
+                textPx(cv, "EARNED", r.centerX(), r.top + C * 8.6f, C * 0.95f, th().panelDim, Paint.Align.CENTER);
+            } else {
+                textPx(cv, "???", r.centerX(), r.top + C * 6.6f, C * 1.3f, 0xFF4A4A58, Paint.Align.CENTER);
+                String zone = GEAR_HINT[i].replace("SOMEWHERE IN THE ", "").replace("...", "");
+                textPx(cv, zone, r.centerX(), r.top + C * 8.6f, C * 0.82f, 0xFF4A4A58, Paint.Align.CENTER);
+            }
+        }
+        float dy = py + ph - C * 4.6f;
+        if (gearSel >= 0 && gearOwned[gearSel]) {
+            textPx(cv, GEAR_NAMES[gearSel], W / 2f, dy, C * 1.3f, GEAR_COL[gearSel], Paint.Align.CENTER);
+            textPx(cv, GEAR_FX[gearSel], W / 2f, dy + C * 1.9f, C * 1.0f, th().panelText, Paint.Align.CENTER);
+        } else if (gearSel >= 0) {
+            textPx(cv, "NOT EARNED YET", W / 2f, dy, C * 1.3f, 0xFF4A4A58, Paint.Align.CENTER);
+            textPx(cv, GEAR_HINT[gearSel], W / 2f, dy + C * 1.9f, C * 1.0f, th().panelDim, Paint.Align.CENTER);
+        } else {
+            textPx(cv, "EARNED: " + gearCount() + "/8 — GEAR IS EARNED, NEVER BOUGHT", W / 2f, dy, C * 1.15f, th().panelText, Paint.Align.CENTER);
+            textPx(cv, "TAP A PIECE FOR ITS STORY", W / 2f, dy + C * 1.9f, C * 1.0f, th().panelDim, Paint.Align.CENTER);
+        }
+    }
+
+    /** The eight kit glyphs (original pixel shapes, drawn in the piece's
+     *  colour — or silhouette ink when unowned). */
+    void drawGearGlyph(Canvas cv, int g, float cx, float cy, float s, int col, boolean lit) {
+        float x0 = cx - s / 2f, y0 = cy - s / 2f;
+        int hi = lit ? 0xFFF2F5FF : col;
+        switch (g) {
+            case G_MAGNET:   // horseshoe magnet, pale tips
+                rectPx(cv, x0, y0, s * 0.30f, s * 0.78f, col);
+                rectPx(cv, x0 + s * 0.70f, y0, s * 0.30f, s * 0.78f, col);
+                rectPx(cv, x0, y0, s, s * 0.30f, col);
+                rectPx(cv, x0, y0 + s * 0.78f, s * 0.30f, s * 0.22f, hi);
+                rectPx(cv, x0 + s * 0.70f, y0 + s * 0.78f, s * 0.30f, s * 0.22f, hi);
+                break;
+            case G_SOLES:   // spring coil over a sole
+                for (int i = 0; i < 5; i++)
+                    rectPx(cv, x0 + i * s * 0.19f, y0 + (i % 2 == 0 ? 0f : s * 0.34f), s * 0.24f, s * 0.20f, col);
+                rectPx(cv, x0, y0 + s * 0.72f, s, s * 0.16f, col);
+                rectPx(cv, x0 + s * 0.62f, y0 + s * 0.88f, s * 0.38f, s * 0.12f, hi);
+                break;
+            case G_LANTERN:   // lantern: cap, glass, warm core, base
+                rectPx(cv, cx - s * 0.16f, y0, s * 0.32f, s * 0.14f, col);
+                rectPx(cv, x0 + s * 0.14f, y0 + s * 0.20f, s * 0.72f, s * 0.12f, col);
+                rectPx(cv, x0 + s * 0.14f, y0 + s * 0.32f, s * 0.12f, s * 0.42f, col);
+                rectPx(cv, x0 + s * 0.74f, y0 + s * 0.32f, s * 0.12f, s * 0.42f, col);
+                circlePx(cv, cx, cy + s * 0.03f, s * 0.17f, lit ? 0xFFFFD23F : col);
+                rectPx(cv, x0 + s * 0.14f, y0 + s * 0.78f, s * 0.72f, s * 0.14f, col);
+                break;
+            case G_TANK: {   // heart (the shared power-up heart map, static palettes — no per-frame alloc)
+                float hu = s / 9f;
+                drawMapSprite(cv, HEART_MAP, cx - 4.5f * hu, cy - 4f * hu, hu, false, lit ? GEAR_HEART_PAL_LIT : GEAR_HEART_PAL_DIM);
+                break;
+            }
+            case G_AEGIS:   // shield: brow, taper, point
+                rectPx(cv, x0 + s * 0.08f, y0, s * 0.84f, s * 0.30f, col);
+                rectPx(cv, x0 + s * 0.08f, y0 + s * 0.30f, s * 0.84f, s * 0.30f, col);
+                rectPx(cv, x0 + s * 0.24f, y0 + s * 0.60f, s * 0.52f, s * 0.22f, col);
+                rectPx(cv, cx - s * 0.11f, y0 + s * 0.82f, s * 0.22f, s * 0.18f, col);
+                rectPx(cv, cx - s * 0.09f, y0 + s * 0.14f, s * 0.18f, s * 0.34f, hi);
+                break;
+            case G_FEATHER:   // quill on the diagonal, barbs stepping down
+                for (int i = 0; i < 5; i++)
+                    rectPx(cv, x0 + i * s * 0.17f, y0 + i * s * 0.15f, s * 0.30f, s * 0.15f, col);
+                rectPx(cv, x0 + s * 0.06f, y0 + s * 0.80f, s * 0.80f, s * 0.09f, hi);
+                break;
+            case G_CHARM:   // flame charm: outer flame, inner core
+                rectPx(cv, cx - s * 0.10f, y0, s * 0.20f, s * 0.22f, col);
+                rectPx(cv, cx - s * 0.24f, y0 + s * 0.20f, s * 0.48f, s * 0.30f, col);
+                rectPx(cv, cx - s * 0.36f, y0 + s * 0.48f, s * 0.72f, s * 0.30f, col);
+                rectPx(cv, cx - s * 0.24f, y0 + s * 0.76f, s * 0.48f, s * 0.24f, col);
+                if (lit) circlePx(cv, cx, cy + s * 0.16f, s * 0.13f, 0xFFFFD23F);
+                break;
+            case G_ANCHOR:   // the second star itself
+                drawStarShape(cv, cx, cy, s * 0.52f, col);
+                if (lit) drawStarShape(cv, cx, cy, s * 0.26f, 0xFFF6E8FF);
+                break;
+            default: break;
+        }
+    }
+
+    void tapGearPanel(float x, float y) {
+        if (btnGearClose.contains(x, y)) { gearOpen = false; sfx(Snd.TAP); buzzMenu(); return; }
+        for (int i = 0; i < 8; i++)
+            if (gearCellRects[i].contains(x, y)) { gearSel = i; sfx(Snd.TAP); buzzMenu(); return; }
     }
 
     /** v0.8 signposts: MAIL (unread count -> notifications panel) and NEXT
@@ -8471,6 +8804,12 @@ public class GameView extends View {
             if (!onCam(cam, r[0], r[2] - r[0])) continue;
             drawClimbWall(cv, r[0], r[1], r[2], r[3]);
         }
+        // v1.2: gear gates — a toothed barrier in the piece's colour;
+        // open gates (owned / TEST / WATCH / AI) draw ghosted + tagged.
+        for (float[] r : gearRects) {
+            if (!onCam(cam, r[0], r[2] - r[0])) continue;
+            drawGearGateShape(cv, r[0], r[1], r[2], r[3], (int) r[4], !gearGateSolid(r));
+        }
         // v0.9: gate face cues — the owning character's face floats at each gate
         for (Gate g : gates) {
             int ch = g.kind == GK_DOUBLE ? CH_PAX : g.kind == GK_HOVER ? CH_BOLT
@@ -8692,6 +9031,14 @@ public class GameView extends View {
             cv.scale(1.3f, 1.3f);
             cv.translate(-hx * C, -hy * C);
         }
+        // v1.2 G2 GLOW LANTERN (cosmetic half of the hook): at night, dawn
+        // and dusk the lantern throws a warm pool of light around the
+        // hero. The mechanical half — lightRadius()/glintRange() — waits
+        // for Phase B/C darkness volumes to consume it.
+        if (gearOn(G_LANTERN) && todPhase != 2) {
+            circlePx(cv, hx * C, (hy - 2.2f) * C, C * 3.4f, 0x2BFFB03A);
+            circlePx(cv, hx * C, (hy - 2.2f) * C, C * 2.2f, 0x3DFFC46B);
+        }
         drawHero(cv, hx, hy, hFace, frame);   // v0.96: ALL heroes render through drawHero (rendered cast)
         // v0.5: a carried shell rides overhead, above the cap
         if (carrying != null) drawTurtle(cv, hx - 2.2f, hy - 4.55f, 1, 1, 0f);
@@ -8738,6 +9085,7 @@ public class GameView extends View {
         if (cardActive) drawCard(cv);
         if (clearPanel) drawClear(cv);
         if (paused) drawPause(cv);
+        if (gearOpen) drawGearPanel(cv);   // v1.2: over the pause menu when opened from it
     }
 
     /** v1.1 (BOSS_DESIGN §6.1): the boss HP bar — nine gear-tooth segments
@@ -9027,6 +9375,35 @@ public class GameView extends View {
             rect(cv, x0 + (x1 - x0) / 2f - 0.14f, ry - 1.1f, 0.28f, 1.1f, 0xFF37E0C8);   // vine segment
         }
         rect(cv, x0 - 0.25f, top - 0.5f, x1 - x0 + 0.5f, 0.5f, 0xFF59637A);   // cap
+    }
+    /** v1.2 (§1.3): a gear gate — a toothed barrier in the piece's colour
+     *  with the piece's glyph keyed into its face. Closed: full colour,
+     *  teeth meshed. Open (owned / TEST / WATCH / AI): ghosted at low
+     *  alpha, teeth retracted, and in TEST a "TEST: OPEN" tag so the
+     *  sandbox reads honestly. Cell coords; shared by the world draw and
+     *  the editor's standalone preview. */
+    void drawGearGateShape(Canvas cv, float x0, float top, float x1, float bot, int gi, boolean open) {
+        int col = GEAR_COL[gi];
+        float w = x1 - x0, h = bot - top;
+        if (open) {
+            rect(cv, x0, top, w, h, withAlpha(col, 46));
+            rect(cv, x0, top, w, 0.3f, withAlpha(col, 110));
+            rect(cv, x0, bot - 0.3f, w, 0.3f, withAlpha(col, 110));
+            if (testMode && screen != S_EDIT)
+                text(cv, "TEST: OPEN", (x0 + x1) / 2f, top - 0.7f, 0.95f, 0xFFFFD23F, Paint.Align.CENTER);
+            return;
+        }
+        rect(cv, x0, top, w, h, 0xFF23232E);
+        rect(cv, x0, top, w, h, withAlpha(col, 64));
+        rect(cv, x0, top, 0.35f, h, col); rect(cv, x1 - 0.35f, top, 0.35f, h, col);
+        rect(cv, x0, top, w, 0.35f, col); rect(cv, x0, bot - 0.35f, w, 0.35f, col);
+        // teeth: blocks stepping in from both jambs, meshing at the middle
+        for (float ty = top + 0.9f; ty < bot - 0.8f; ty += 1.3f) {
+            rect(cv, x0 + 0.35f, ty, Math.min(0.8f, w * 0.3f), 0.55f, col);
+            rect(cv, x1 - 0.35f - Math.min(0.8f, w * 0.3f), ty + 0.65f, Math.min(0.8f, w * 0.3f), 0.55f, col);
+        }
+        // the keyed glyph at the centre (px-space helper over the cell rect)
+        drawGearGlyph(cv, gi, (x0 + x1) / 2f * C, (top + bot) / 2f * C, C * 2.6f, col, true);
     }
     /** v0.9: crack lines over a cracked floor panel (it still holds — until
      *  Gearbeard pounds it). */
@@ -9420,6 +9797,31 @@ public class GameView extends View {
     /** Zone-themed decorative prop standing on surface pr.y at pr.x (v0.2 set). */
     void drawProp(Canvas cv, Prop pr, int zone) {
         float x = pr.x, y = pr.y;
+        // v1.2 Phase A props (zone-independent): the DOOR (3 wide x 5
+        // high, ▲ claims it in Phase B), the warp TUBE (rides in Phase B),
+        // and the STAR SHARD (a floating crystal; pickups land in Phase B).
+        if (pr.type == 10) {   // door
+            rect(cv, x, y - 5f, 3f, 5f, 0xFF6B4226);
+            rect(cv, x + 0.25f, y - 4.75f, 2.5f, 4.5f, 0xFF8A5A2E);
+            rect(cv, x + 0.5f, y - 4.5f, 2f, 1.9f, 0xFF6B4226);
+            rect(cv, x + 0.5f, y - 2.3f, 2f, 1.9f, 0xFF6B4226);
+            rect(cv, x + 2.15f, y - 2.6f, 0.32f, 0.32f, 0xFFFFD23F);   // knob
+            rect(cv, x + 0.9f, y - 5.6f, 1.2f, 0.55f, 0xFFFFD23F);     // the ▲ plaque (claims the door in Phase B)
+            return;
+        }
+        if (pr.type == 11) {   // warp tube: green pipe, 3 wide x 4 high
+            rect(cv, x - 0.25f, y - 4f, 3.5f, 1.1f, 0xFF2F9E44);
+            rect(cv, x - 0.25f, y - 4f, 3.5f, 0.35f, 0xFF69DB7C);
+            rect(cv, x, y - 2.9f, 3f, 2.9f, 0xFF37B24D);
+            rect(cv, x + 0.3f, y - 2.9f, 0.5f, 2.9f, 0xFF69DB7C);
+            return;
+        }
+        if (pr.type == 12) {   // star shard: a gold crystal star, gently bobbing
+            float bob = (float) Math.sin(time * 2.2f + pr.ph) * 0.22f;
+            drawStarShape(cv, (x + 1f) * C, (y - 2f + bob) * C, C * 0.95f, 0xFFFFD23F);
+            drawStarShape(cv, (x + 1f) * C, (y - 2f + bob) * C, C * 0.45f, 0xFFFFF3B0);
+            return;
+        }
         if (zone == 0) {
             if (pr.type == 0) {
                 rect(cv, x, y - 1.1f, 2f, 1.1f, 0xFF2F7D3C); rect(cv, x + 0.4f, y - 1.7f, 1.2f, 0.7f, 0xFF3E9E4F);
@@ -9615,6 +10017,19 @@ public class GameView extends View {
         hudBattRect.set(COLS * 0.585f * C, C * 0.5f, COLS * 0.585f * C + C * 5.4f, C * 4.9f);
         hudClockRect.set(COLS * 0.745f * C, C * 0.5f, COLS * 0.745f * C + C * 4.6f, C * 4.9f);
         for (int i = 0; i < 5; i++) drawHeart(cv, COLS - 8.55f + i * 1.55f, 2.6f, i < hearts);   // v0.5: up to 5 hearts (Heart Capsule)
+        // v1.2 (§1.5): gear charge pips at the LEFT end of the hearts row —
+        // a shield while the Aegis is armed, a star while the Anchor is
+        // unspent. The row's right end stays exactly where hearts live.
+        if (aiMode == 0 && !testMode) {
+            float pipX = COLS - 10.6f;
+            if (gearOwned[G_AEGIS]) {
+                int sc = aegisArmed ? 0xFF7FB2E5 : 0xFF3A4356;
+                rect(cv, pipX, 1.55f, 1.15f, 0.7f, sc); rect(cv, pipX + 0.16f, 2.25f, 0.83f, 0.5f, sc); rect(cv, pipX + 0.4f, 2.75f, 0.35f, 0.4f, sc);
+                pipX -= 1.85f;
+            }
+            if (gearOwned[G_ANCHOR])
+                drawStarShape(cv, (pipX + 0.55f) * C, 2.35f * C, C * 0.58f, anchorUsed ? 0xFF3A4356 : 0xFFB388FF);
+        }
         // v0.4 progress bar: hero position through the level, flag at the end
         float pbW = W * 0.92f, pbX = W * 0.04f, pbY = C * 5.35f, pbH = C * 0.55f;
         float pbFr = Math.max(1f, C * 0.1f);   // v0.99 size audit: progress-bar frame/ticks were raw 2px/1px
@@ -9702,6 +10117,14 @@ public class GameView extends View {
                 break;
             }
             case O_CLIMB: drawClimbWall(cv, o.x, o.y, o.x + o.w, o.y + o.variant); break;
+            case O_GEAR_GATE:   // v1.2: closed form in the editor (TEST renders it open, tagged)
+                drawGearGateShape(cv, o.x, o.y - 5f, o.x + o.w, o.y, Math.max(0, Math.min(7, o.variant)), false);
+                break;
+            case O_DOOR: case O_TUBE: case O_SHARD: {   // v1.2 props
+                Prop pr = new Prop(); pr.x = o.x; pr.y = o.y;
+                pr.type = o.type == O_DOOR ? 10 : o.type == O_TUBE ? 11 : 12;
+                pr.ph = o.x; drawProp(cv, pr, zone); break;
+            }
             case O_CRACK: {
                 Plat cp = new Plat(); cp.x = o.x; cp.y = o.y; cp.w = o.w; cp.cracked = true;
                 drawPlatform(cv, cp, d);
