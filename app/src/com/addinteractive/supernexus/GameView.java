@@ -150,7 +150,75 @@ public class GameView extends View {
             O_SPRING = 5, O_MOVING = 6, O_CONVEYOR = 7, O_SPIKES = 8, O_VENT = 9,
             O_SAW = 10, O_LAVA = 11, O_ENEMY = 12, O_DECOR = 13, O_APP = 14,
             O_FLAG = 15, O_START = 16, O_COIN = 17,
-            O_STAR = 18, O_HEART = 19, O_BERRY = 20, O_GROUND = 21;
+            O_STAR = 18, O_HEART = 19, O_BERRY = 20, O_GROUND = 21,
+            O_CLIMB = 22, O_CRACK = 23;
+    // v0.9 playable cast (index = prefs "char" / CAST_NAMES order)
+    static final int CH_PAX = 0, CH_BOLT = 1, CH_NOVA = 2, CH_GEAR = 3, CH_VEX = 4;
+    static final String[] CAST_ABIL = {
+        "DOUBLE JUMP - TAP JUMP AGAIN MID-AIR",
+        "HOVER JETS - HOLD JUMP WHILE FALLING - FIREPROOF",
+        "WALL CLIMB - PRESS INTO WALLS - EXTRA SPEED",
+        "SHELL GUARD: DOWN ON GROUND - GROUND POUND: DOWN IN AIR",
+        "AIR DASH - PRESS B - DASHES THROUGH ENEMIES",
+    };
+    // v0.9 gate kinds (generator records these zones for the AI + face cues)
+    static final int GK_DOUBLE = 0, GK_HOVER = 1, GK_DASH = 2, GK_CLIMB = 3, GK_POUND = 4;
+    static final String[] GK_NAMES = {"DOUBLE JUMP", "HOVER", "DASH", "CLIMB", "POUND"};
+    // v0.9 authored level design meta: required char (-1 = any), recommended
+    // char (-1 = none), and the one-line design idea (mirrored in README).
+    static final int[] LV_REQ = {
+        -1, -1, -1, -1, -1,   CH_BOLT, -1, -1, CH_NOVA, -1,
+        -1, CH_GEAR, -1, -1, CH_VEX,  -1, CH_PAX, -1, -1, -1,
+    };
+    static final int[] LV_REC = {
+        -1, CH_PAX, CH_GEAR, CH_PAX, CH_BOLT,  -1, CH_VEX, CH_NOVA, -1, CH_BOLT,
+        CH_PAX, -1, CH_BOLT, CH_NOVA, -1,  CH_GEAR, -1, CH_VEX, CH_BOLT, -1,
+    };
+    static final String[] LV_IDEA = {
+        "Tutorial meadow: three small pits, first turtles, first power-up, one coin tier.",
+        "Brick hills: stairs+bridge and spring aids, first sky route, hopper intro.",
+        "Shell arena: a long flat turtle playground - stomp, kick, carry. Guard practice.",
+        "Plains gatehouse: mixed aids, first saw, charger patrol, layered tiers.",
+        "Glowcap Grotto: cavern intro - fire vents to time, ferry crossings, mover aid.",
+        "Copper Wire Deep: BOLT'S hover gap - a 26-wide chasm only hover jets cross.",
+        "Battery Basement: charger country, conveyor rides, spring chains.",
+        "Crystal Capacitor: saw runs under a spring-fed sky route; the sneaky line is up high.",
+        "Cloudstep Climb: NOVA'S climb shaft - a 15-high wall, then walk its roof over the pit.",
+        "Balloon Byte Bridge: mover ferries and a high sky route over long pits.",
+        "Storm Coil Spires: winged flocks, spring chains, double-tier platforms.",
+        "Aurora Airship Deck: GEARBEARD'S cracked deck - pound through to the lower route.",
+        "Brass Boiler Run: vent fields (Bolt walks them), saws, hot conveyor lines.",
+        "Piston Pit: vertical movers, stacked tiers, spring shortcuts.",
+        "Clockwork Catacombs: VEX'S dash chasm - 19 wide, nothing to land on. Dash it.",
+        "The Great Flywheel: gear-bot patrols, conveyor loops, hard mixed pits.",
+        "Starlight Ramparts: PAX'S high ledge - a floating plat at 9 high only a double jump reaches.",
+        "Comet Courtyard: gauntlet - every aid type, dense patrols, no free rides.",
+        "Nexus Throne Steps: the hardest road - wide pits, saws, chargers, thin tiers.",
+        "Final Star Gate: gauntlet run, then KING GEAR's arena - stun him, stomp him, shell him.",
+    };
+    /** The character a level was designed for: required, else recommended, else Pax. */
+    static int designChar(int idx) {
+        if (LV_REQ[idx] >= 0) return LV_REQ[idx];
+        if (LV_REC[idx] >= 0) return LV_REC[idx];
+        return CH_PAX;
+    }
+    // v0.9 authored ground plans: run lengths and the pit widths BETWEEN them.
+    // The generator walks them left to right; the final run always extends to
+    // the flag wall (270) so the tables only need to be approximately summed.
+    static final int[][] DES_RUNS = {
+        {66, 58, 60, 73}, {48, 52, 50, 54, 44}, {80, 55, 60, 50}, {45, 50, 48, 52, 45},
+        {50, 52, 48, 55, 40}, {55, 48, 42, 55, 38}, {48, 50, 46, 52, 44}, {44, 48, 44, 50, 46},
+        {52, 56, 48, 52, 40}, {46, 50, 46, 50, 44}, {44, 48, 44, 48, 46}, {50, 52, 48, 51, 42},
+        {44, 48, 44, 48, 44}, {42, 46, 44, 48, 44}, {46, 50, 44, 50, 42}, {42, 46, 42, 46, 44},
+        {48, 52, 46, 50, 40}, {40, 44, 42, 46, 44}, {40, 44, 40, 44, 42}, {38, 42, 40, 116},
+    };
+    static final int[][] DES_PITS = {
+        {4, 5, 4}, {5, 8, 9, 5}, {5, 6, 6}, {6, 8, 9, 7},
+        {6, 7, 8, 6}, {7, 12, 26, 6}, {7, 8, 10, 8}, {8, 9, 8, 10},
+        {6, 18, 7, 6}, {8, 10, 9, 10}, {9, 10, 11, 9}, {6, 32, 7, 8},
+        {8, 10, 9, 11}, {9, 10, 11, 10}, {8, 19, 9, 10}, {10, 11, 10, 11},
+        {7, 23, 9, 8}, {10, 11, 12, 11}, {11, 12, 11, 12}, {10, 12, 12},
+    };
     // Power-up kinds (runtime): 0 star spark, 1 heart capsule, 2 power berry.
     static final int PW_STAR = 0, PW_HEART = 1, PW_BERRY = 2;
     // Enemy kinds (O_ENEMY variant).
@@ -197,6 +265,8 @@ public class GameView extends View {
         LIB.add(li(CAT_LAND, O_SLOPE, 0, 8, "SLOPE"));
         LIB.add(li(CAT_BLOCKS, O_NEXUS, 0, 3, "NEXUS BLOCK"));
         LIB.add(li(CAT_BLOCKS, O_SOLID, 0, 3, "SOLID BLOCK"));
+        LIB.add(li(CAT_BLOCKS, O_CLIMB, 12, 3, "CLIMB WALL"));
+        LIB.add(li(CAT_LAND, O_CRACK, 0, 8, "CRACKED FLOOR"));
         LIB.add(li(CAT_BLOCKS, O_SPRING, 0, 3, "SPRING PAD"));
         LIB.add(li(CAT_BLOCKS, O_MOVING, 0, 8, "MOVER SIDE"));
         LIB.add(li(CAT_BLOCKS, O_MOVING, 1, 8, "MOVER UP/DN"));
@@ -422,14 +492,35 @@ public class GameView extends View {
         float x, y, w; int style; boolean chain; boolean ghost = false;
         int dyn = 0;               // 0 static, 1 moverH, 2 moverV, 3 conveyor
         float baseX, baseY, phase = 0f, prevDx = 0f, prevDy = 0f, convDir = 1f;
+        boolean cracked = false;   // v0.9: Gearbeard's pound breaks through; others walk over
+        boolean broken = false;    // v0.9: pounded through — no floor, no draw
     }
+    /** v0.9: an ability-gate zone recorded by the generator: [x0,x1] + kind.
+     *  The AI performs the matching ability inside it; a small floating face
+     *  of the character who owns the ability marks it in-world. */
+    static class Gate { float x0, x1; int kind; }
+    /** v0.9 KING GEAR (Level 20 boss). st: 0 walk, 1 telegraph, 2 charge,
+     *  3 stunned, 4 hop (drops shells on landing), 5 dead. The body is ~8
+     *  cells wide, top at groundY-7; arena walls are real solids. */
+    class Boss {
+        boolean present = false, active = false, dead = false;
+        float x = 0f, vy = 0f, dir = 1f, stT = 0f, invulnT = 0f, legPh = 0f, yOff = 0f;
+        int st = 0, hp = 3, cycles = 0;
+        float arenaX0 = 0f, arenaX1 = 0f, gateX = 0f, wallX = 0f;
+        String bubble = null; float bubbleT = 0f;
+        float top() { return groundY - 7f; }
+        float cx() { return x + 4f; }
+    }
+    final Boss boss = new Boss();
+    final List<Gate> gates = new ArrayList<>();          // v0.9: this build's gate zones
+    final List<float[]> climbRects = new ArrayList<>();  // v0.9: [x0, top, x1, bottom] climb-wall columns
     static class Prop { float x, y; int type; float ph; }
     static class Block { float x, y; float bump = 0f; boolean used = false; }
     static class Solid { float x, y; }
     static class Spring { float x, y; float anim = 0f; }   // y = surface it sits on; top = y-1
     static class Haz { int kind; float x, y; int w; float phase = 0f; } // kind 0 spikes 1 vent 2 saw 3 lava; saw x = track left
     static class CoinP { float x, y; boolean got = false; }
-    static class IconSpot { AppEntry app; float x, y; }
+    static class IconSpot { AppEntry app; float x, y; float cloudY = 6f; }   // v0.9: y = course anchor (legacy); cloudY = sky-band centre the cloud renders at
     /** Enemy runtime. kind = EK_*. state: 0 active, 1 still shell, 2 shell-slide,
      *  3 bot-pause(spikes out), 4 downed (bot timer), 5 gone, 6 charger dash,
      *  7 carried by the hero, 8 defeated (flipping off screen). subT: charger timer. */
@@ -486,6 +577,25 @@ public class GameView extends View {
                                            // resolution zeroes hvy on a ground landing
     float startX = 5, startY = 0;
     float groundY;
+    // ---------- v0.9 CHARACTER STATE ----------
+    int selChar = 0;               // the player's selected cast member (prefs "char")
+    int heroChar = 0;              // the character THIS run is played as (teasers use the level's design char)
+    boolean djUsed = false;        // PAX: double jump spent this airborne period
+    float hoverT = 2.2f;           // BOLT: hover-jet meter (seconds), refills on landing
+    static final float HOVER_MAX = 2.2f;
+    boolean climbing = false;      // NOVA: currently on a wall
+    float climbTop = 0f, climbBot = 0f, climbFaceX = 0f; int climbDir = 0;   // the face being climbed
+    boolean pounding = false;      // GEARBEARD: ▼ in air — this fall is a ground pound
+    float dashT = 0f, dashDir = 1f, dashCdT = 0f; boolean airDashUsed = false;   // VEX dash
+    boolean guardOn() { return heroChar == CH_GEAR && padD && hOnGround; }       // GEARBEARD shell guard
+    // cast-select UI (start screen selector + map CAST panel + intro card row)
+    final RectF[] startCastRects = {new RectF(), new RectF(), new RectF(), new RectF(), new RectF()};
+    final RectF[] cardCastRects = {new RectF(), new RectF(), new RectF(), new RectF(), new RectF()};
+    final RectF[] castRowRects = {new RectF(), new RectF(), new RectF(), new RectF(), new RectF()};
+    final RectF btnCast = new RectF(), btnCastClose = new RectF();
+    boolean castOpen = false;
+    float aiLastY = 0f;            // v0.9: stuck sampling tracks vertical movement too (climbing)
+    boolean aiHoverHold = false, aiPoundArm = false;   // v0.9 AI ability state
     // ---------- v0.4 side-scroller state ----------
     float worldW = COLS;                       // level width in cells (270 seeded, COLS custom)
     final List<float[]> groundSegs = new ArrayList<>();  // solid ground runs [x0,x1] at groundY
@@ -629,6 +739,8 @@ public class GameView extends View {
         setPax = prefs.getInt("set_pax", 0);
         setTimeWorld = prefs.getBoolean("set_timeworld", true);
         taught1 = prefs.getBoolean("taught1", false);
+        selChar = Math.max(0, Math.min(4, prefs.getInt("char", 0)));   // v0.9 selected cast member
+        heroChar = selChar;
         snd = new Snd();
         try { vib = (android.os.Vibrator) c.getSystemService(Context.VIBRATOR_SERVICE); }
         catch (Exception ignored) { vib = null; }
@@ -648,6 +760,21 @@ public class GameView extends View {
             deleteCustom(0);
             prefs.edit().putBoolean("wipe_level1_v05_done", true).apply();
             Log.i("SNB", "v0.5 migration: level 1 saved layout wiped (one-time, Jeff's order)");
+        }
+        // v0.9 ONE-TIME migration: the seeded layouts were redesigned from
+        // scratch (authored designs replace the procedural scatter). A saved
+        // custom file that is object-for-object the OLD (v0.8) seeded layout
+        // is an unedited copy, not a real build — delete it so the new
+        // design shows. Genuinely edited customs are untouched.
+        if (!prefs.getBoolean("designs_v09_done", false)) {
+            for (int i = 0; i < 20; i++) {
+                List<LObj> raw = parseCustom(i, false);
+                if (raw != null && customVersion(i) >= 2 && isLegacyWideSeededEquivalent(i, raw)) {
+                    deleteCustom(i);
+                    Log.i("SNB", "v0.9 migration: level " + (i + 1) + " unedited v0.8 seeded copy deleted; new design will show");
+                }
+            }
+            prefs.edit().putBoolean("designs_v09_done", true).apply();
         }
     }
 
@@ -1250,7 +1377,7 @@ public class GameView extends View {
                 JSONObject j = arr.getJSONObject(i);
                 LObj o = new LObj();
                 o.type = j.getInt("type");
-                if (o.type < 0 || o.type > O_GROUND) continue;
+                if (o.type < 0 || o.type > O_CRACK) continue;
                 o.variant = j.optInt("variant", 0);
                 o.x = (float) j.getDouble("x"); o.y = (float) j.getDouble("y");
                 int wMax = o.type == O_GROUND ? 160 : 14;   // ground runs are long
@@ -1339,6 +1466,29 @@ public class GameView extends View {
     boolean isWideSeededEquivalent(int idx, List<LObj> objs) {
         if (objs == null) return false;
         return objsMatch(wideSeededObjs(idx), objs);
+    }
+
+    /** v0.9: the OLD (v0.4-v0.8) wide seeded layout as editable objects —
+     *  used only by the one-time designs migration in the constructor. */
+    List<LObj> legacyWideSeededObjs(int idx) {
+        List<LObj> out = genWideLegacy(idx);
+        List<LObj> grounds = new ArrayList<>();
+        if (wideSegs != null) for (float[] sg : wideSegs) {
+            LObj g = new LObj(O_GROUND, sg[0], groundY);
+            g.w = Math.max(1, Math.round(sg[1] - sg[0]));
+            grounds.add(g);
+        }
+        if (wideLava != null) for (float[] lp : wideLava) {
+            LObj lv = new LObj(O_LAVA, lp[0], groundY);
+            lv.w = Math.max(1, Math.round(lp[1] - lp[0]));
+            grounds.add(lv);
+        }
+        out.addAll(0, grounds);
+        return out;
+    }
+    boolean isLegacyWideSeededEquivalent(int idx, List<LObj> objs) {
+        if (objs == null) return false;
+        return objsMatch(legacyWideSeededObjs(idx), objs);
     }
 
     /** Stored JSON version of a custom file (0 = no file / unreadable). */
@@ -1513,8 +1663,11 @@ public class GameView extends View {
 
     /** The v0.4 seeded level: 270 cells wide, content spread along a guaranteed
      *  route over the ground runs and their crossing aids. Also fills wideSegs /
-     *  wideLava for buildForPlay. */
-    List<LObj> genWide(int idx) {
+     *  wideLava for buildForPlay.
+     *  v0.9: RENAMED genWideLegacy — kept ONLY so the one-time v0.9 migration
+     *  can recognise (and delete) unedited v0.8 seeded copies in players'
+     *  custom files. New designs come from genWide() below. */
+    List<LObj> genWideLegacy(int idx) {
         LevelDef d = LEVELS[idx];
         Random r = new Random(d.seed);
         List<LObj> out = new ArrayList<>();
@@ -1668,6 +1821,494 @@ public class GameView extends View {
         return out;
     }
 
+    // ================= v0.9 AUTHORED LEVEL DESIGNS =================
+    // Reach math the designs are built on (hero physics, measured from the
+    // code): single jump rises 6.75 cells and carries ~14.8 cells at full
+    // run (16 cells/s); a spring bounce rises 16.3 and carries ~23.
+    //   PAX double jump: second jump at 85% power with a speed trade
+    //     (hvx x 0.55) -> ~11.6 cells HIGH, ~17 cells long. A height tool.
+    //   BOLT hover: fall capped at 6 cells/s for 2.2s -> ~26 cells flat,
+    //     ~31 off a +2 launch step.
+    //   VEX dash: 7 cells at 28 cells/s with gravity suspended -> ~21.8
+    //     total crossing with the jump.
+    //   NOVA climb: any height on a climb surface; run speed x1.12 (~16.6 jump).
+    //   GEARBEARD pound: breaks CRACKED FLOOR panels; guard blocks enemy contact.
+    // Gate sizes from those numbers: hover pit 26 (dash 22.8 off the step,
+    // double ~17, base ~15.8 all fall short), dash pit 19 (double ~17 and
+    // base ~14.8 fall short; Bolt's hover CAN cross it — noted cheese),
+    // climb wall 15 (double jump 11.6 falls short), double-jump ledge plat
+    // at 9.5 high (single 6.75 falls short, no climb surfaces nearby),
+    // pound pit 32 with the crack over its first 16 (base jump off the
+    // crack's end faces an 18-cell gap: 14.8 falls short — you MUST pound).
+    List<Gate> pendingGates = new ArrayList<>();
+    boolean pendingGatesFresh = false;   // set by genWide; consumed by the next buildRuntime
+    boolean pendingBoss = false;
+    float pbGateX = 0f, pbWallX = 0f, pbHomeX = 0f, pbArenaX0 = 0f, pbArenaX1 = 0f;
+    // generation scratch (single-threaded UI generation only)
+    List<LObj> dOut; List<float[]> dSegs, dPits; List<LObj> dPlats; Random dR; int dZone;
+    float segX0(int i) { return dSegs.get(i)[0]; }
+    float segX1(int i) { return dSegs.get(i)[1]; }
+    float pitX0(int i) { return dPits.get(i)[0]; }
+    float pitX1(int i) { return dPits.get(i)[1]; }
+    int dStyle() { return STYLE_POOLS[dZone][dR.nextInt(STYLE_POOLS[dZone].length)]; }
+    LObj dAdd(LObj o) { dOut.add(o); return o; }
+    void dPlat(float x, float dy, int w, int style) {   // dy = surface height ABOVE groundY
+        LObj pl = new LObj(O_PLAT, x, groundY - dy); pl.w = w; pl.variant = style; dAdd(pl); dPlats.add(pl);
+    }
+    void dPlatAbs(float x, float y, int w, int style) {
+        LObj pl = new LObj(O_PLAT, x, y); pl.w = w; pl.variant = style; dAdd(pl); dPlats.add(pl);
+    }
+    void dTier(int seg, float frac, float dy, int w) {
+        float sx = segX0(seg) + frac * Math.max(4, (segX1(seg) - segX0(seg)) - w);
+        dPlat(sx, dy, w, dStyle());
+    }
+    void dCoins(float cx, float dy, int n) {
+        for (int i = 0; i < n; i++) dAdd(new LObj(O_COIN, cx + (i - (n - 1) / 2f) * 2f, groundY - dy));
+    }
+    void dCoinsAbs(float cx, float y, int n) {
+        for (int i = 0; i < n; i++) dAdd(new LObj(O_COIN, cx + (i - (n - 1) / 2f) * 2f, y));
+    }
+    void dEnemy(float x, float surfY, int kind, float rng) {
+        LObj t = new LObj(O_ENEMY, x, surfY); t.variant = kind; t.rng = rng; dAdd(t);
+    }
+    void dEnemySeg(int seg, float frac, int kind) {
+        float x = segX0(seg) + frac * Math.max(6, segX1(seg) - segX0(seg) - 8);
+        float rng = Math.min((segX1(seg) - segX0(seg) - 8) / 2f, 13);
+        dEnemy(x, groundY, kind, rng);
+    }
+    void dHaz(int type, float x, float surfY, int w) {
+        LObj hz = new LObj(type, x, surfY); hz.w = w; dAdd(hz);
+    }
+    void dSpring(float x, float surfY) { dAdd(new LObj(O_SPRING, x, surfY)); }
+    void dBlock(float x, float surfY) { LObj b = new LObj(O_NEXUS, x, surfY - 5f); b.w = 3; dAdd(b); }
+    void dSolid(float x, float topY) { LObj s = new LObj(O_SOLID, x, topY); s.w = 3; dAdd(s); }
+    void dStack(float x, int n) { for (int i = 0; i < n; i++) dSolid(x, groundY - 3f * (i + 1)); }
+    void dMover(float x, float dy, int w, int variant) {
+        LObj mv = new LObj(O_MOVING, x, groundY - dy); mv.w = w; mv.variant = variant; dAdd(mv);
+    }
+    void dConveyor(int seg, float frac, float dy, int w, int variant) {
+        LObj cv = new LObj(O_CONVEYOR, segX0(seg) + frac * Math.max(4, segX1(seg) - segX0(seg) - w), groundY - dy);
+        cv.w = w; cv.variant = variant; dAdd(cv);
+    }
+    void dGate(int kind, float x0, float x1) {
+        Gate g = new Gate(); g.kind = kind; g.x0 = x0; g.x1 = x1; pendingGates.add(g);
+    }
+    void dFerry(int pit) {   // moving-platform ferry over a pit
+        float ps = pitX0(pit), pw = pitX1(pit) - ps;
+        LObj mv = new LObj(O_MOVING, ps + pw / 2f - 3, groundY - 3.2f); mv.w = 6; mv.variant = 0; dAdd(mv);
+    }
+    void dChain(int pit) {   // floating platform chain over a pit
+        float ps = pitX0(pit), pe = pitX1(pit), pw = pe - ps;
+        if (pw <= 9) { LObj pl = new LObj(O_PLAT, ps + 1, groundY - 4.2f); pl.w = (int) pw - 2; pl.variant = 6; dAdd(pl); dPlats.add(pl); }
+        else {
+            LObj a = new LObj(O_PLAT, ps + 0.5f, groundY - 4.2f); a.w = 4; a.variant = 6; dAdd(a); dPlats.add(a);
+            LObj b = new LObj(O_PLAT, pe - 4.5f, groundY - 4.2f); b.w = 4; b.variant = 6; dAdd(b); dPlats.add(b);
+        }
+    }
+    void dBridge(int pit) {   // staircase up + bridge over
+        float ps = pitX0(pit), pw = pitX1(pit) - ps;
+        LObj st = new LObj(O_STAIRS, ps - 6, groundY); st.w = 6; dAdd(st);
+        LObj br = new LObj(O_PLAT, ps - 2, groundY - 3.4f); br.w = (int) pw + 4; br.variant = 6; dAdd(br); dPlats.add(br);
+    }
+    void dSpringAid(int pit) { dSpring(pitX0(pit) - 3.4f, groundY); }
+    /** A spring-fed SKY ROUTE: base plat + spring -> two high plats with
+     *  coins, using the window's vertical space (tops ~15.5 above ground). */
+    void dSkyRoute(int seg, float off) {
+        float bx = segX0(seg) + off;
+        dPlat(bx, 5.5f, 8, dStyle());
+        dSpring(bx + 2.5f, groundY - 5.5f);
+        dPlat(bx + 8, 15.5f, 10, dStyle());
+        dPlat(bx + 20, 15.5f, 9, dStyle());
+        dCoins(bx + 13, 16.9f, 3);
+        dCoins(bx + 24.5f, 16.9f, 3);
+    }
+    boolean aidNear(float x0, float x1) {
+        for (LObj o : dOut) {
+            if (o.type != O_PLAT && o.type != O_MOVING && o.type != O_SPRING && o.type != O_STAIRS && o.type != O_CRACK && o.type != O_CLIMB) continue;
+            if (o.x + Math.max(o.w, 3) > x0 - 2 && o.x < x1 + 2) return true;
+        }
+        return false;
+    }
+
+    /** v0.9: the AUTHORED wide level. Ground comes from DES_RUNS/DES_PITS;
+     *  every feature below is placed on purpose (see LV_IDEA + README's
+     *  design table). Also fills wideSegs / wideLava / pendingGates. */
+    List<LObj> genWide(int idx) {
+        LevelDef d = LEVELS[idx];
+        dR = new Random(d.seed);
+        dZone = idx / 4;
+        dOut = new ArrayList<>(); dPlats = new ArrayList<>();
+        dSegs = new ArrayList<>(); dPits = new ArrayList<>();
+        pendingGates = new ArrayList<>();
+        pendingGatesFresh = true;
+        pendingBoss = false;
+        float WW = COLS * 5f;
+        // ---- ground plan ----
+        int[] runs = DES_RUNS[idx], pits = DES_PITS[idx];
+        float x = 0;
+        for (int i = 0; i < runs.length; i++) {
+            float x1 = (i == runs.length - 1) ? WW : Math.min(WW, x + runs[i]);
+            dSegs.add(new float[]{x, x1});
+            if (i == runs.length - 1 || x1 >= WW) break;
+            float pw = pits[Math.min(i, pits.length - 1)];
+            dPits.add(new float[]{x1, x1 + pw});
+            x = x1 + pw;
+            if (x >= WW - 14) { float[] last = dSegs.get(dSegs.size() - 1); last[1] = WW; break; }
+        }
+        wideSegs = dSegs;
+        wideLava = new ArrayList<>();
+        for (int i = 0; i < dPits.size(); i++) {
+            float pw = dPits.get(i)[1] - dPits.get(i)[0];
+            if (dZone >= 1 && pw >= 8 && i % 2 == 0) wideLava.add(dPits.get(i));
+        }
+        // ---- authored features per level ----
+        authorLevel(idx);
+        // ---- auto-aids: any remaining 8-12 wide pit gets a deterministic aid ----
+        for (int i = 0; i < dPits.size(); i++) {
+            float pw = dPits.get(i)[1] - dPits.get(i)[0];
+            if (pw <= 7.5f || pw > 12.5f) continue;
+            boolean gated = false;
+            for (Gate g : pendingGates) if (g.x1 > dPits.get(i)[0] - 2 && g.x0 < dPits.get(i)[1] + 2) gated = true;
+            if (gated || aidNear(dPits.get(i)[0], dPits.get(i)[1])) continue;
+            int aid = (idx * 3 + i) % 4;
+            if (aid == 0) dChain(i); else if (aid == 1) dFerry(i);
+            else if (aid == 2) dSpringAid(i); else dBridge(i);
+        }
+        // ---- coin lines on authored route plats (deterministic 55%) ----
+        for (LObj pl : dPlats) {
+            if (pl.y < groundY - 1f && dR.nextFloat() < 0.55f)
+                for (int ci = 0; ci < 3; ci++) dAdd(new LObj(O_COIN, pl.x + pl.w / 2f - 2 + ci * 2, pl.y - 1.4f));
+        }
+        // ---- coin arcs over pits ----
+        for (float[] pt : dPits)
+            for (int ci = 0; ci < 3; ci++) dAdd(new LObj(O_COIN, (pt[0] + pt[1]) / 2f - 2 + ci * 2, groundY - 3.6f));
+        // ---- power-ups: 4-5 per level, exactly ONE heart (v0.5 rule) ----
+        {
+            int nPw = 4 + (idx % 2);
+            int[] kinds = {O_STAR, O_BERRY, O_HEART, O_BERRY, O_STAR};
+            for (int i = 0; i < nPw; i++) {
+                float tx = WW * (0.16f + 0.68f * (nPw == 1 ? 0 : i / (float) (nPw - 1)));
+                float px = tx, py = groundY; float best = 1e9f;
+                for (LObj pl : dPlats) {
+                    float cxp = pl.x + pl.w / 2f;
+                    if (Math.abs(cxp - tx) < best) { best = Math.abs(cxp - tx); px = cxp; py = pl.y; }
+                }
+                if (best > 9f) {
+                    py = groundY; px = tx;
+                    if (!overSeg(dSegs, px)) for (float[] sg : dSegs) if (sg[0] > tx) { px = sg[0] + 3; break; }
+                }
+                LObj pw = new LObj(kinds[i], px, py); pw.w = 3; dAdd(pw);
+            }
+        }
+        // ---- Nexus blocks: two per segment at bump height ----
+        for (int s = 0; s < dSegs.size(); s++) {
+            dBlock(segX0(s) + 5 + dR.nextFloat() * Math.max(2, segX1(s) - segX0(s) - 12), groundY);
+            if (segX1(s) - segX0(s) > 34) dBlock(segX0(s) + (segX1(s) - segX0(s)) * 0.62f, groundY);
+        }
+        // ---- decor on the runs ----
+        for (float[] sg : dSegs) {
+            int n = 1 + dR.nextInt(2);
+            for (int i = 0; i < n; i++) {
+                LObj pr = new LObj(O_DECOR, sg[0] + 2 + dR.nextFloat() * Math.max(2, sg[1] - sg[0] - 5), groundY);
+                pr.variant = dR.nextInt(4); pr.w = 2; dAdd(pr);
+            }
+        }
+        // ---- app icons: THE SKY. O_APP objects keep an even x spread; the
+        // runtime renders them as clouds in the sky band (see buildRuntime).
+        if (!apps.isEmpty()) {
+            int start = (idx * 7) % apps.size();
+            int count = Math.min(apps.size(), 26);
+            for (int i = 0; i < count; i++) {
+                AppEntry a = apps.get((start + i) % apps.size());
+                LObj s = new LObj(O_APP, 16 + (WW - 32) * (count == 1 ? 0 : i / (float) (count - 1)), groundY);
+                s.pkg = a.pkg; s.cls = a.cls;
+                dAdd(s);
+            }
+        }
+        dAdd(new LObj(O_START, 5, groundY));
+        dAdd(new LObj(O_FLAG, WW - 5.5f, groundY));
+        return dOut;
+    }
+
+    void dClimb(float x, int h) {
+        LObj c = new LObj(O_CLIMB, x, groundY - h); c.w = 3; c.variant = h; dAdd(c);
+    }
+
+    /** The authored feature script for each level. Segment/pit indices refer
+     *  to DES_RUNS/DES_PITS order. Every route is verified off-device by
+     *  hidden_files/verify_ai.py against the movement budgets. */
+    void authorLevel(int idx) {
+        switch (idx) {
+            case 0:   // L1 First Steps Field — tutorial
+                dTier(0, 0.45f, 5.1f, 10);
+                dTier(1, 0.3f, 5.1f, 9);
+                dTier(2, 0.5f, 5.1f, 10);
+                dEnemySeg(0, 0.62f, EK_WALKER);
+                dEnemySeg(2, 0.4f, EK_WALKER);
+                dEnemySeg(3, 0.5f, EK_WALKER);
+                break;
+            case 1:   // L2 Breezy Brick Hills
+                dBridge(1);
+                dSpringAid(2);
+                dSkyRoute(2, 6);
+                dTier(0, 0.4f, 5.1f, 9);
+                dTier(3, 0.35f, 5.1f, 10);
+                dEnemySeg(0, 0.55f, EK_WALKER);
+                dEnemySeg(1, 0.5f, EK_HOPPER);
+                dEnemySeg(3, 0.6f, EK_WALKER);
+                dEnemySeg(4, 0.4f, EK_WALKER);
+                break;
+            case 2:   // L3 Turtle Trot Trail — shell arena on the long first run
+                dEnemySeg(0, 0.3f, EK_WALKER);
+                dEnemySeg(0, 0.55f, EK_WALKER);
+                dEnemySeg(0, 0.8f, EK_WALKER);
+                dTier(0, 0.42f, 5.1f, 10);
+                dTier(1, 0.4f, 5.1f, 9);
+                dTier(2, 0.45f, 5.1f, 10);
+                dEnemySeg(1, 0.5f, EK_WALKER);
+                dEnemySeg(2, 0.45f, EK_SPEEDER);
+                dEnemySeg(3, 0.5f, EK_WALKER);
+                break;
+            case 3:   // L4 Plains Gatehouse
+                dSkyRoute(0, 5);
+                dChain(2);
+                dTier(1, 0.4f, 5.1f, 9);
+                dTier(3, 0.4f, 5.1f, 10);
+                dHaz(O_SAW, segX0(2) + 18, groundY, 2);
+                dEnemySeg(0, 0.7f, EK_WALKER);
+                dEnemySeg(1, 0.5f, EK_WALKER);
+                dEnemySeg(2, 0.3f, EK_HOPPER);
+                dEnemySeg(3, 0.55f, EK_CHARGER);
+                dEnemySeg(4, 0.45f, EK_WALKER);
+                break;
+            case 4:   // L5 Glowcap Grotto
+                dHaz(O_VENT, segX0(1) + 14, groundY, 2);
+                dHaz(O_VENT, segX0(1) + 30, groundY, 2);
+                dFerry(2);
+                dTier(0, 0.4f, 5.1f, 10);
+                dTier(2, 0.35f, 5.1f, 9);
+                dMover(segX0(2) + 30, 10.2f, 7, 1);
+                dEnemySeg(0, 0.55f, EK_WALKER);
+                dEnemySeg(1, 0.75f, EK_WALKER);
+                dEnemySeg(2, 0.5f, EK_HOPPER);
+                dEnemySeg(3, 0.5f, EK_BOT);
+                dEnemySeg(4, 0.4f, EK_WALKER);
+                break;
+            case 5:   // L6 Copper Wire Deep — BOLT hover gate (pit 2, 26 wide)
+                dFerry(1);   // the practice crossing: a ferry, so the idea lands before the gate
+                dHaz(O_VENT, segX0(1) + 12, groundY, 2);
+                dHaz(O_VENT, segX0(1) + 26, groundY, 2);
+                dPlat(segX1(2) - 5, 2f, 5, dStyle());          // +2 launch step at the gate's edge
+                dGate(GK_HOVER, pitX0(2) - 4, pitX1(2) + 2);
+                dCoins((pitX0(2) + pitX1(2)) / 2f, 6.5f, 5);   // the hover line of coins
+                dTier(0, 0.4f, 5.1f, 10);
+                dTier(3, 0.4f, 5.1f, 10);
+                dEnemySeg(0, 0.55f, EK_WALKER);
+                dEnemySeg(1, 0.3f, EK_WALKER);
+                dEnemySeg(3, 0.5f, EK_BOT);
+                dEnemySeg(3, 0.8f, EK_WALKER);
+                dEnemySeg(4, 0.4f, EK_WALKER);
+                break;
+            case 6:   // L7 Battery Basement
+                dChain(2);
+                dConveyor(2, 0.15f, 5.1f, 12, 0);
+                dSpring(segX1(0) - 8, groundY);
+                dPlat(segX1(0) - 16, 10.2f, 8, dStyle());
+                dTier(1, 0.4f, 5.1f, 9);
+                dTier(3, 0.4f, 5.1f, 10);
+                dEnemySeg(0, 0.5f, EK_WALKER);
+                dEnemySeg(1, 0.5f, EK_CHARGER);
+                dEnemySeg(2, 0.6f, EK_WALKER);
+                dEnemySeg(3, 0.45f, EK_SPEEDER);
+                dEnemySeg(4, 0.45f, EK_WALKER);
+                break;
+            case 7:   // L8 Crystal Capacitor
+                dSkyRoute(2, 5);
+                dHaz(O_SAW, segX0(1) + 16, groundY, 2);
+                dHaz(O_SAW, segX0(3) + 20, groundY, 2);
+                dTier(0, 0.4f, 5.1f, 9);
+                dTier(1, 0.55f, 10.2f, 8);
+                dTier(4, 0.4f, 5.1f, 10);
+                dEnemySeg(0, 0.55f, EK_WALKER);
+                dEnemySeg(1, 0.35f, EK_HOPPER);
+                dEnemySeg(2, 0.5f, EK_WALKER);
+                dEnemySeg(3, 0.55f, EK_SPIKY);
+                dEnemySeg(4, 0.5f, EK_BOT);
+                break;
+            case 8:   // L9 Cloudstep Climb — NOVA climb gate (wall on seg 1, roof over pit 1)
+                dClimb(segX0(0) + 30, 8);                       // practice wall (coins on top)
+                dCoins(segX0(0) + 31.5f, 9.6f, 3);
+                dClimb(segX0(1) + 42, 15);                      // THE WALL: 15 high, jump is 6.75, double is 11.6
+                dPlatAbs(segX0(1) + 42, groundY - 15f, 32, dStyle());   // its roof, over the 18-pit to seg 2
+                dGate(GK_CLIMB, segX0(1) + 40, pitX1(1) + 2);
+                dTier(0, 0.55f, 5.1f, 9);
+                dTier(2, 0.4f, 5.1f, 10);
+                dTier(3, 0.4f, 5.1f, 9);
+                dEnemySeg(0, 0.7f, EK_WALKER);
+                dEnemySeg(2, 0.5f, EK_HOPPER);
+                dEnemySeg(3, 0.5f, EK_WALKER);
+                dEnemySeg(4, 0.4f, EK_WALKER);
+                break;
+            case 9:   // L10 Balloon Byte Bridge
+                dFerry(1);
+                dFerry(3);
+                dSkyRoute(2, 5);
+                dTier(0, 0.4f, 5.1f, 9);
+                dTier(4, 0.4f, 5.1f, 10);
+                dEnemy((pitX0(2) + pitX1(2)) / 2f - 2.2f, groundY - 6.5f, EK_WINGED, 6);
+                dEnemySeg(0, 0.55f, EK_WALKER);
+                dEnemySeg(1, 0.5f, EK_HOPPER);
+                dEnemySeg(3, 0.5f, EK_WALKER);
+                dEnemySeg(4, 0.5f, EK_SPEEDER);
+                break;
+            case 10:   // L11 Storm Coil Spires
+                dSpringAid(0);
+                dTier(1, 0.25f, 5.1f, 8);
+                dTier(1, 0.6f, 10.2f, 8);
+                dTier(3, 0.3f, 5.1f, 9);
+                dTier(3, 0.65f, 10.2f, 8);
+                dEnemy((pitX0(1) + pitX1(1)) / 2f - 2.2f, groundY - 6.5f, EK_WINGED, 7);
+                dEnemy((pitX0(3) + pitX1(3)) / 2f - 2.2f, groundY - 6.5f, EK_WINGED, 6);
+                dEnemySeg(0, 0.55f, EK_WALKER);
+                dEnemySeg(1, 0.45f, EK_WALKER);
+                dEnemySeg(2, 0.5f, EK_CHARGER);
+                dEnemySeg(3, 0.5f, EK_HOPPER);
+                dEnemySeg(4, 0.45f, EK_WALKER);
+                break;
+            case 11:   // L12 Aurora Airship Deck — GEARBEARD pound gate (pit 1, 32 wide)
+                {
+                    LObj crack = new LObj(O_CRACK, pitX0(1), groundY); crack.w = 16; dAdd(crack);
+                    dPlatAbs(pitX0(1), groundY + 3.5f, 15, dStyle());        // the lower route, UNDER the crack only
+                    dSpring(pitX0(1) + 12.5f, groundY + 3.5f);               // bounce out the far side
+                    dCoinsAbs(pitX0(1) + 7, groundY + 2f, 3);
+                    dGate(GK_POUND, pitX0(1) - 2, pitX1(1) + 2);
+                }
+                dTier(0, 0.4f, 5.1f, 10);
+                dTier(2, 0.4f, 5.1f, 9);
+                dHaz(O_VENT, segX0(2) + 22, groundY, 2);
+                dEnemySeg(0, 0.55f, EK_WALKER);
+                dEnemySeg(2, 0.6f, EK_WALKER);
+                dEnemySeg(3, 0.5f, EK_BOT);
+                dEnemySeg(4, 0.35f, EK_WALKER);
+                break;
+            case 12:   // L13 Brass Boiler Run
+                dHaz(O_VENT, segX0(1) + 10, groundY, 2);
+                dHaz(O_VENT, segX0(1) + 22, groundY, 2);
+                dHaz(O_VENT, segX0(1) + 34, groundY, 2);
+                dHaz(O_SAW, segX0(2) + 18, groundY, 2);
+                dConveyor(3, 0.2f, 5.1f, 12, 0);
+                dTier(0, 0.4f, 5.1f, 9);
+                dTier(4, 0.4f, 5.1f, 10);
+                dEnemySeg(0, 0.55f, EK_WALKER);
+                dEnemySeg(1, 0.8f, EK_WALKER);
+                dEnemySeg(2, 0.5f, EK_BOT);
+                dEnemySeg(3, 0.55f, EK_CHARGER);
+                dEnemySeg(4, 0.5f, EK_WALKER);
+                break;
+            case 13:   // L14 Piston Pit
+                dMover(segX0(1) + 12, 8f, 7, 1);
+                dMover(segX0(3) + 20, 8f, 7, 1);
+                dTier(0, 0.4f, 5.1f, 9);
+                dTier(2, 0.3f, 5.1f, 10);
+                dTier(2, 0.62f, 10.2f, 8);
+                dSpring(segX1(2) - 10, groundY);
+                dPlat(segX1(2) - 20, 15.5f, 9, dStyle());
+                dCoins(segX1(2) - 15.5f, 16.9f, 3);
+                dEnemySeg(0, 0.55f, EK_WALKER);
+                dEnemySeg(1, 0.5f, EK_HOPPER);
+                dEnemySeg(2, 0.45f, EK_WALKER);
+                dEnemySeg(3, 0.5f, EK_BOT);
+                dEnemySeg(4, 0.5f, EK_SPEEDER);
+                break;
+            case 14:   // L15 Clockwork Catacombs — VEX dash gate (pit 1, 19 wide)
+                dGate(GK_DASH, pitX0(1) - 2, pitX1(1) + 2);
+                dEnemy((pitX0(1) + pitX1(1)) / 2f - 2.2f, groundY - 6.5f, EK_WINGED, 5);
+                dCoins((pitX0(1) + pitX1(1)) / 2f, 3f, 4);
+                dTier(0, 0.4f, 5.1f, 10);
+                dTier(3, 0.4f, 5.1f, 9);
+                dEnemySeg(0, 0.55f, EK_WALKER);
+                dEnemySeg(2, 0.5f, EK_CHARGER);
+                dEnemySeg(3, 0.55f, EK_SPIKY);
+                dEnemySeg(4, 0.45f, EK_BOT);
+                break;
+            case 15:   // L16 The Great Flywheel
+                dConveyor(1, 0.2f, 5.1f, 12, 0);
+                dSkyRoute(3, 5);
+                dHaz(O_SAW, segX0(2) + 16, groundY, 2);
+                dTier(0, 0.4f, 5.1f, 9);
+                dTier(4, 0.4f, 5.1f, 10);
+                dEnemySeg(0, 0.55f, EK_BOT);
+                dEnemySeg(1, 0.5f, EK_WALKER);
+                dEnemySeg(2, 0.55f, EK_BOT);
+                dEnemySeg(3, 0.4f, EK_CHARGER);
+                dEnemySeg(4, 0.5f, EK_WALKER);
+                break;
+            case 16:   // L17 Starlight Ramparts — PAX double-jump gate (pit 1, 23 wide, plat at 9 high)
+                dPlat(pitX0(1) + 3, 9f, 14, dStyle());
+                dGate(GK_DOUBLE, pitX0(1) - 2, pitX1(1) + 2);
+                dTier(0, 0.4f, 5.1f, 10);
+                dTier(2, 0.45f, 5.1f, 9);
+                dTier(3, 0.4f, 5.1f, 10);
+                dEnemySeg(0, 0.55f, EK_WALKER);
+                dEnemySeg(2, 0.5f, EK_HOPPER);
+                dEnemySeg(3, 0.55f, EK_WALKER);
+                dEnemySeg(4, 0.45f, EK_BOT);
+                break;
+            case 17:   // L18 Comet Courtyard — gauntlet, every aid type on purpose
+                dFerry(0);
+                dChain(1);
+                dBridge(2);
+                dSpringAid(3);
+                dHaz(O_SAW, segX0(2) + 14, groundY, 2);
+                dHaz(O_VENT, segX0(3) + 20, groundY, 2);
+                dTier(1, 0.4f, 5.1f, 9);
+                dTier(4, 0.4f, 5.1f, 10);
+                dEnemySeg(0, 0.6f, EK_CHARGER);
+                dEnemySeg(1, 0.5f, EK_WALKER);
+                dEnemySeg(2, 0.55f, EK_SPIKY);
+                dEnemySeg(3, 0.5f, EK_BOT);
+                dEnemySeg(4, 0.5f, EK_SPEEDER);
+                break;
+            case 18:   // L19 Nexus Throne Steps — the hardest road
+                dTier(0, 0.4f, 5.1f, 7);
+                dTier(1, 0.35f, 5.1f, 7);
+                dTier(2, 0.45f, 10.2f, 7);
+                dTier(3, 0.4f, 5.1f, 7);
+                dTier(4, 0.4f, 5.1f, 8);
+                dHaz(O_SAW, segX0(2) + 12, groundY, 2);
+                dHaz(O_SAW, segX0(4) + 24, groundY, 1);
+                dEnemySeg(0, 0.55f, EK_CHARGER);
+                dEnemySeg(1, 0.5f, EK_WALKER);
+                dEnemySeg(2, 0.5f, EK_SPIKY);
+                dEnemySeg(3, 0.55f, EK_CHARGER);
+                dEnemySeg(4, 0.5f, EK_BOT);
+                break;
+            case 19:   // L20 Final Star Gate — gauntlet, then KING GEAR
+                dChain(0);
+                dFerry(1);
+                dBridge(2);
+                dSkyRoute(1, 5);
+                dTier(0, 0.45f, 5.1f, 9);
+                dTier(2, 0.4f, 5.1f, 9);
+                dEnemySeg(0, 0.6f, EK_CHARGER);
+                dEnemySeg(1, 0.5f, EK_SPIKY);
+                dEnemySeg(2, 0.55f, EK_BOT);
+                {
+                    float a0 = segX0(3);
+                    pendingBoss = true;
+                    pbGateX = a0 + 62; pbArenaX0 = a0 + 74; pbArenaX1 = a0 + 92;
+                    pbHomeX = a0 + 86; pbWallX = a0 + 102;
+                    dSolid(a0 + 67, groundY - 3);                 // perch step 1 (3 high)
+                    dSolid(a0 + 70, groundY - 3);
+                    dSolid(a0 + 70, groundY - 6);                 // perch step 2 (6 high)
+                    dPlatAbs(a0 + 73, groundY - 8.5f, 8, dStyle());   // the perch (boss top is -7: safe)
+                    dStack(pbWallX, 3);                           // the flag wall — opens when he falls
+                    dCoins(a0 + 30, 5.1f, 4);
+                }
+                break;
+        }
+    }
+
     boolean overSeg(List<float[]> segs, float x) {
         for (float[] sg : segs) if (x >= sg[0] && x <= sg[1]) return true;
         return false;
@@ -1695,27 +2336,31 @@ public class GameView extends View {
         return out;
     }
 
-    /** Route sanity check for wide levels (logcat only): start/finish runs solid,
-     *  every wide pit carries a crossing aid within jump reach, flag on ground. */
+    /** v0.9 route sanity (logcat only) for the authored designs: start/finish
+     *  runs solid; every pit is either a plain jump (<=7.5), covered by a
+     *  recorded ability gate, or carries a crossing aid (platform / mover /
+     *  spring / stairs / crack / climb roof / high plat). The full budget
+     *  proof lives in hidden_files/verify_ai.py. */
     void verifyRoute(List<float[]> segs, List<LObj> objs) {
         try {
             float WW = COLS * 5f;
-            if (segs.isEmpty() || segs.get(0)[0] > 0.1f || segs.get(0)[1] < 14) Log.w("SNB", "v0.4 route: start run not solid");
+            if (segs.isEmpty() || segs.get(0)[0] > 0.1f || segs.get(0)[1] < 14) Log.w("SNB", "v0.9 route: start run not solid");
             float[] last = segs.get(segs.size() - 1);
-            if (Math.abs(last[1] - WW) > 0.1f || last[1] - last[0] < 16) Log.w("SNB", "v0.4 route: finish run bad");
+            if (Math.abs(last[1] - WW) > 0.1f || last[1] - last[0] < 16) Log.w("SNB", "v0.9 route: finish run bad");
             for (int i = 1; i < segs.size(); i++) {
                 float ps = segs.get(i - 1)[1], pe = segs.get(i)[0];
                 float pw = pe - ps;
-                if (pw <= 0.5f) continue;
-                if (pw > 11.5f) { Log.w("SNB", "v0.4 route: pit too wide " + pw); continue; }
-                if (pw <= 7.5f) continue;   // plain jump
-                boolean aid = false;
-                for (LObj o : objs) {
-                    if ((o.type == O_PLAT || o.type == O_MOVING) && o.x + o.w > ps - 1 && o.x < pe + 1 && o.y > groundY - 6.5f && o.y < groundY) aid = true;
-                    if (o.type == O_SPRING && Math.abs(o.x - (ps - 3.4f)) < 2.5f) aid = true;
-                    if (o.type == O_STAIRS && o.x + o.w > ps - 1 && o.x < ps + 1) aid = true;
+                if (pw <= 7.5f) continue;   // plain jump (or no pit at all)
+                boolean ok = false;
+                for (Gate g : pendingGates) if (g.x1 > ps - 2 && g.x0 < pe + 2) ok = true;   // ability gate covers it
+                if (!ok) for (LObj o : objs) {
+                    if ((o.type == O_PLAT || o.type == O_MOVING) && o.x + o.w > ps - 1 && o.x < pe + 1 && o.y > groundY - 17f && o.y < groundY + 4f) ok = true;
+                    if (o.type == O_SPRING && o.x > ps - 8 && o.x < pe + 2) ok = true;
+                    if (o.type == O_STAIRS && o.x + o.w > ps - 1 && o.x < ps + 1) ok = true;
+                    if (o.type == O_CRACK && o.x + o.w > ps - 1 && o.x < pe) ok = true;
+                    if (o.type == O_CLIMB && o.x + 3 > ps - 20 && o.x < pe) ok = true;
                 }
-                if (!aid) Log.w("SNB", "v0.4 route: wide pit at " + ps + " w=" + pw + " has NO aid");
+                if (!ok) Log.w("SNB", "v0.9 route: pit at " + ps + " w=" + pw + " has NO aid and NO gate");
             }
         } catch (Exception ignored) {}
     }
@@ -1749,7 +2394,22 @@ public class GameView extends View {
         plats.clear(); blocks.clear(); solids.clear(); springs.clear(); hazards.clear();
         coinPs.clear(); spots.clear(); enemies.clear(); props.clear(); structs.clear();
         parts.clear(); clouds.clear(); stars.clear(); amb.clear(); powers.clear();
+        climbRects.clear(); gates.clear();
+        // v0.9: gates + the boss arrive via genWide's pending state, consumed
+        // exactly once — a custom build that follows never inherits them.
+        if (pendingGatesFresh) {
+            gates.addAll(pendingGates);
+            boss.present = pendingBoss;
+            if (pendingBoss) {
+                boss.active = false; boss.dead = false; boss.hp = 3; boss.st = 0; boss.stT = 0f;
+                boss.x = pbHomeX; boss.gateX = pbGateX; boss.wallX = pbWallX;
+                boss.arenaX0 = pbArenaX0; boss.arenaX1 = pbArenaX1;
+            }
+            pendingGatesFresh = false; pendingBoss = false;
+        } else boss.present = false;
         carrying = null; starT = 0f; bigT = 0f; fallVy = 0f; fallPrevFeet = startY;
+        djUsed = false; hoverT = HOVER_MAX; climbing = false; pounding = false;
+        dashT = 0f; dashCdT = 0f; airDashUsed = false;
         worldW = ww;
         groundSegs.clear();
         if (segs != null) groundSegs.addAll(segs); else groundSegs.add(new float[]{0, ww});
@@ -1783,6 +2443,16 @@ public class GameView extends View {
                 }
                 case O_NEXUS: { Block b = new Block(); b.x = o.x; b.y = o.y; blocks.add(b); break; }
                 case O_SOLID: { Solid s = new Solid(); s.x = o.x; s.y = o.y; solids.add(s); break; }
+                case O_CLIMB: {   // v0.9: climb-wall column [x, x+w] from top y down h=variant cells
+                    climbRects.add(new float[]{o.x, o.y, o.x + Math.max(2, o.w), o.y + Math.max(3, o.variant)});
+                    break;
+                }
+                case O_CRACK: {   // v0.9: cracked floor panel — a platform with a secret
+                    Plat pl = new Plat();
+                    pl.x = o.x; pl.y = o.y; pl.w = o.w; pl.style = 1; pl.cracked = true;
+                    plats.add(pl);
+                    break;
+                }
                 case O_SPRING: { Spring s = new Spring(); s.x = o.x; s.y = o.y; springs.add(s); break; }
                 case O_SPIKES: case O_VENT: case O_LAVA: {
                     // v0.5: a ground-level LAVA object in a wide build is a PIT
@@ -1808,7 +2478,11 @@ public class GameView extends View {
                 case O_DECOR: { Prop pr = new Prop(); pr.x = o.x; pr.y = o.y; pr.type = o.variant; pr.ph = o.x * 1.37f; props.add(pr); break; }
                 case O_APP: {
                     AppEntry a = o.pkg == null ? null : appByPkg(o.pkg);
-                    if (a != null) { IconSpot s = new IconSpot(); s.app = a; s.x = o.x; s.y = o.y; spots.add(s); }
+                    if (a != null) {
+                        IconSpot s = new IconSpot(); s.app = a; s.x = o.x; s.y = o.y;
+                        s.cloudY = cloudYFor(o.x);   // v0.9: icons live in the sky now
+                        spots.add(s);
+                    }
                     break;
                 }
                 case O_FLAG: flagX = o.x; flagY = o.y; break;
@@ -1827,6 +2501,17 @@ public class GameView extends View {
     }
 
     void hTargetClear() { /* tap-to-walk removed in v0.3 */ }
+
+    /** v0.9: the sky band for icon clouds — top ~16-28% of the game viewport,
+     *  deterministic per x so a cloud never jumps between rebuilds. */
+    float cloudYFor(float x) {
+        double h = Math.sin(x * 12.9898) * 43758.5453;
+        h = h - Math.floor(h);
+        return rows * 0.16f + (float) h * rows * 0.12f;
+    }
+    /** A cloud's live centre x: slow drift +-1 cell around its anchor. */
+    float cloudX(IconSpot s) { return s.x + (float) Math.sin(time * 0.3f + s.x * 0.7f) * 1f; }
+    float cloudBob(IconSpot s) { return (float) Math.sin(time * 1.3f + s.x * 1.7f) * 0.3f; }
 
     Enemy makeEnemy(LObj o, int idx) {
         LevelDef d = LEVELS[idx];
@@ -1945,6 +2630,9 @@ public class GameView extends View {
         cv.restore();
     }
     void buildForPlay(int idx) {
+        // v0.9: DEMO runs (aiMode 2) use the level's designed character; real
+        // play and retries use the player's selected character.
+        heroChar = aiMode == 2 ? designChar(idx) : selChar;
         List<LObj> custom = loadCustomOrSeeded(idx);
         lastBuildCustom = custom != null;   // v0.7: customs earn no stars
         if (custom != null) { buildCustomRuntime(custom, idx, customWorldW(idx)); return; }
@@ -2002,7 +2690,7 @@ public class GameView extends View {
             // so it pauses in menus too, as specced).
             boolean frozen = appsOpen || paused || settingsOpen || cardActive || clearPanel || togglesOpen;
             if (!frozen) updateLevel(dt);
-            if (cardActive) { cardT -= dt; if (cardT <= 0) cardActive = false; }
+            if (cardActive) { cardT -= dt; if (cardT <= 0 && !cardBlocked()) cardActive = false; }   // v0.9: a blocked card waits for the right hero
             if (clearPanel) clearT += dt;
             // v0.6.1: attract switches teaser levels every ~60s too (a clear or
             // 3 fails inside updateLevel may already have advanced it).
@@ -2278,8 +2966,14 @@ public class GameView extends View {
             for (float[] sg : groundSegs) if (cx >= sg[0] - 0.4f && cx <= sg[1] + 0.4f) { efL = sg[0]; efR = sg[1]; break; }
         }
         for (Plat pl : plats) {
+            if (pl.broken) continue;   // v0.9: pounded-through cracks hold nobody
             if (cx > pl.x - 1 && cx < pl.x + pl.w + 1 && pl.y >= prevFeet - lip && pl.y < floor) {
                 floor = pl.y; efL = pl.x; efR = pl.x + pl.w; efPlat = pl;
+            }
+        }
+        for (float[] r : climbRects) {   // v0.9: enemies can stand on climb-wall tops too
+            if (cx > r[0] - 1 && cx < r[2] + 1 && r[1] >= prevFeet - lip && r[1] < floor) {
+                floor = r[1]; efL = r[0]; efR = r[2]; efPlat = null;
             }
         }
         for (Solid s : solids) {
@@ -2356,6 +3050,7 @@ public class GameView extends View {
         if (padL) want -= 1f;
         if (padR) want += 1f;
         float MAXV = starT > 0 ? 18.5f : 16f;   // Star Spark: slight speed boost
+        if (heroChar == CH_NOVA) MAXV *= 1.12f;   // v0.9: Captain Nova is quicker
         if (want != 0) {
             hvx += want * 115f * dt;
             hvx = Math.max(-MAXV, Math.min(MAXV, hvx));
@@ -2371,6 +3066,12 @@ public class GameView extends View {
             hy += standPlat.prevDy;
             if (standPlat.dyn == 3) hx += standPlat.convDir * 5.5f * dt;   // conveyor push
         }
+        // v0.9 VEX DASH: while the dash timer runs, velocity is the dash
+        if (dashT > 0) {
+            dashT -= dt;
+            hvx = dashDir * 30f;
+            if (dashT <= 0 && hOnGround) dashCdT = 0.6f;   // ground-dash cooldown
+        }
         hx += hvx * dt;
         if (hx < 1.5f) { hx = 1.5f; hvx = Math.max(0, hvx); }
         if (hx > worldW - 2.5f) { hx = worldW - 2.5f; hvx = Math.min(0, hvx); }
@@ -2378,12 +3079,23 @@ public class GameView extends View {
         // ----- jumping: buffering + coyote -----
         jumpAge += dt;
         if (jumpBufT > 0) jumpBufT -= dt;
-        if (hOnGround) coyoteT = 0.12f; else if (coyoteT > 0) coyoteT -= dt;   // v0.4.1: coyote 0.10 -> 0.12
+        if (dashCdT > 0) dashCdT -= dt;   // v0.9 Vex dash cooldown
+        if (hOnGround) {   // v0.9: touching ground refills every ability
+            coyoteT = 0.12f; djUsed = false; airDashUsed = false; hoverT = HOVER_MAX;
+        } else if (coyoteT > 0) coyoteT -= dt;   // v0.4.1: coyote 0.10 -> 0.12
         if (jumpBufT > 0 && (hOnGround || coyoteT > 0)) {
             jumpBufT = 0; coyoteT = 0;
             hvy = -27f; hOnGround = false; jumpCutDone = false; jumpAge = 0f;
             sfx(Snd.JUMP); hintJumpDone = true;   // v0.7
             for (int i = 0; i < 4; i++) spawnDust(hx + (i - 1.5f) * 0.5f, hy);
+        } else if (jumpBufT > 0 && heroChar == CH_PAX && !djUsed && !hOnGround && !climbing) {
+            // v0.9 PAX DOUBLE JUMP: 85% power, but the flutter-kick trades
+            // horizontal speed for height (hvx x 0.55) — a height tool:
+            // ~11.6 cells high, ~17 cells long (single jump: 6.75 / ~14.8).
+            jumpBufT = 0; djUsed = true;
+            hvy = -23f; hvx *= 0.55f; jumpCutDone = false; jumpAge = 0f;
+            sfx(Snd.JUMP); buzz(25);
+            for (int i = 0; i < 6; i++) spawnSpark(hx + (i - 2.5f) * 0.6f, hy - 0.4f, 0xFF7FE9FF);
         }
         // Variable height — BUT v0.4.1: never cut in the first 0.09s of the
         // jump. A quick tap can deliver ACTION_DOWN+UP between two frames, so
@@ -2391,18 +3103,54 @@ public class GameView extends View {
         // clamped the rise -27 -> -10 in the same frame (~0.8-cell hop) and
         // jumping felt broken. The guard guarantees a real minimum hop.
         if (!jumpHeld && !jumpCutDone && jumpAge > 0.09f && hvy < -10f) { hvy = -10f; jumpCutDone = true; }
-        if ((padD || padBDown) && !hOnGround) hvy = Math.max(hvy, 34f);                   // fast-fall / dive (D-pad down or B)
-        // ----- gravity + floor (ground only exists over a ground segment in v0.4) -----
+        // v0.9 GEARBEARD: ▼ in the air turns the fall into a GROUND POUND
+        if (heroChar == CH_GEAR && padD && !hOnGround && !climbing) pounding = true;
+        if (pounding && !hOnGround) hvy = Math.max(hvy, 44f);
+        else if ((padD || padBDown) && !hOnGround) hvy = Math.max(hvy, 34f);                   // fast-fall / dive (D-pad down or B)
+        // v0.9 NOVA: wall-climb state (enter / wall-jump / climb move)
+        updateClimbState(want);
         prevHy = hy;
-        hvy += (hvy < 0 ? 54f : 74f) * dt;   // v0.4.1 split gravity: gentler rise (54), snappier fall (74)
-        if (hvy > 48f) hvy = 48f;            // max fall 46 -> 48
+        if (climbing && jumpBufT > 0) {   // wall jump away from the face
+            jumpBufT = 0; climbing = false;
+            hvy = -24f; hvx = -climbDir * 13f; hFace = climbDir < 0;
+            jumpCutDone = false; jumpAge = 0f;
+            sfx(Snd.JUMP);
+        }
+        if (climbing) {
+            hvy = 0;
+            hx = climbFaceX - climbDir * 1.35f; hvx = 0;   // pinned to the face
+            if (want == -climbDir) { climbing = false; hvx = -climbDir * 4f; }   // press away: step off
+            else {
+                hy += (padD ? 9f : -7f) * dt;   // ▼ slides down; anything else climbs
+                if (hy <= climbTop + 1.1f) {   // mount the top
+                    hy = climbTop; hx += climbDir * 2.2f; climbing = false; hOnGround = true;
+                } else if (hy >= climbBot) { hy = climbBot; climbing = false; }
+            }
+        } else if (dashT > 0) {
+            hvy = 0;   // the dash holds its line: gravity suspended
+        } else {
+            hvy += (hvy < 0 ? 54f : 74f) * dt;   // v0.4.1 split gravity: gentler rise (54), snappier fall (74)
+            if (hvy > 48f) hvy = 48f;            // max fall 46 -> 48
+        }
         hy += hvy * dt;
+        // v0.9 BOLT HOVER JETS: while falling with JUMP held, the fall caps
+        // at 6 cells/s until the meter (2.2s, refilled on landing) runs out
+        if (heroChar == CH_BOLT && !hOnGround && !climbing && jumpHeld && hvy > 6f && hoverT > 0f) {
+            hy = prevHy + 6f * dt;
+            hvy = 6f;
+            hoverT -= dt;
+            if ((int) (time * 14) % 2 == 0) spawnSpark(hx + (Math.random() < 0.5 ? -0.9f : 0.9f), hy + 0.3f, 0xFFFF9F1C);
+        }
         // v0.5 stomp-fix capture: the impact velocity + previous feet position,
         // sampled BEFORE the floor resolution below can zero hvy on landing.
         fallVy = hvy; fallPrevFeet = prevHy;
         float floor = overGround(hx) ? groundY : 1e9f; Plat floorPlat = null; Spring floorSpring = null;
         for (Plat pl : plats) {
+            if (pl.broken) continue;   // v0.9: a pounded-through crack is gone
             if (hx > pl.x - 1 && hx < pl.x + pl.w + 1 && pl.y >= prevHy - 0.6f && pl.y < floor) { floor = pl.y; floorPlat = pl; }
+        }
+        for (float[] r : climbRects) {   // v0.9: climb-wall tops are floors too
+            if (hx > r[0] - 1 && hx < r[2] + 1 && r[1] >= prevHy - 0.6f && r[1] < floor) { floor = r[1]; floorPlat = null; }
         }
         for (Spring s : springs) {
             float top = s.y - 1f;
@@ -2412,13 +3160,26 @@ public class GameView extends View {
             if (hx > s.x - 1 && hx < s.x + 4 && s.y >= prevHy - 0.6f && s.y < floor) { floor = s.y; floorPlat = null; }
         }
         if (hy >= floor) {
-            if (floorSpring != null && hvy > 4) {
+            if (floorPlat != null && floorPlat.cracked && pounding && !floorPlat.broken) {
+                // v0.9 POUND-THROUGH: the cracked panel gives way — no landing
+                floorPlat.broken = true;
+                pounding = false;
+                hOnGround = false; standPlat = null; hvy = 6f;
+                sfx(Snd.BUMP); buzz(70);
+                for (int i = 0; i < 10; i++) spawnSpark(hx + (i - 4.5f) * 0.7f, floor, 0xFFA56B47);
+                showToast("CRACKED THROUGH!");
+            } else if (floorSpring != null && hvy > 4) {
                 // SPRING: bounce high, no landing
                 hvy = -42f; hy = floor; hOnGround = false; floorSpring.anim = 1f;
                 sfx(Snd.SPRING);   // v0.7 boing
                 for (int i = 0; i < 6; i++) spawnSpark(hx + (i - 2.5f) * 0.6f, floor - 1, 0xFF7CFC98);
             } else {
                 if (!hOnGround && hvy > 18) for (int i = 0; i < 5; i++) spawnDust(hx + (i - 2) * 0.5f, floor);
+                if (pounding) {   // v0.9: a pound that lands on honest ground
+                    pounding = false;
+                    sfx(Snd.BUMP); buzz(50);
+                    for (int i = 0; i < 8; i++) spawnDust(hx + (i - 3.5f) * 0.6f, floor);
+                }
                 hy = floor; hvy = 0; hOnGround = true; standPlat = floorPlat;
             }
         } else if (hy < floor - 0.05f) { hOnGround = false; standPlat = null; }
@@ -2431,6 +3192,9 @@ public class GameView extends View {
             for (Solid s : solids) {
                 if (hx > s.x - 1.2f && hx < s.x + 4.2f && headY <= s.y + 3.2f && headY > s.y - 1.2f) { hvy = 3f; }
             }
+            for (float[] r : climbRects) {   // v0.9: climb-wall undersides bump too
+                if (hx > r[0] - 1.2f && hx < r[2] + 1.2f && headY <= r[3] && headY > r[3] - 1.5f) { hvy = 3f; }
+            }
         }
         // solids side push-out (can't walk through a solid block)
         for (Solid s : solids) {
@@ -2438,6 +3202,15 @@ public class GameView extends View {
                 float pushL = hx - (s.x - 1.3f), pushR = (s.x + 4.3f) - hx;
                 if (pushL < pushR) { hx = s.x - 1.3f; hvx = Math.min(0, hvx); }
                 else { hx = s.x + 4.3f; hvx = Math.max(0, hvx); }
+            }
+        }
+        // v0.9: climb-wall columns push out the same way (skipped while
+        // climbing — the climber is pinned to the face on purpose)
+        if (!climbing) for (float[] r : climbRects) {
+            if (hy > r[1] + 0.4f && hy - 4.4f < r[3] && hx > r[0] - 1.3f && hx < r[2] + 1.3f) {
+                float pushL = hx - (r[0] - 1.3f), pushR = (r[2] + 1.3f) - hx;
+                if (pushL < pushR) { hx = r[0] - 1.3f; hvx = Math.min(0, hvx); }
+                else { hx = r[2] + 1.3f; hvx = Math.max(0, hvx); }
             }
         }
         hx = Math.max(1.5f, Math.min(worldW - 2.5f, hx));
@@ -2483,6 +3256,8 @@ public class GameView extends View {
         }
         checkHazards();
         checkEnemyContacts();
+        // ----- v0.9 KING GEAR (Level 20, seeded layout only) -----
+        if (boss.present && !boss.dead) { bossTriggerCheck(); updateBoss(dt); checkBossContact(); }
         // ----- goal flag -----
         if (!levelDone && Math.abs(hx - (flagX + 1f)) < 1.9f && Math.abs(hy - flagY) < 1.4f) {
             levelDone = true; doneT = 0f;
@@ -2537,6 +3312,75 @@ public class GameView extends View {
         jumpHeld = true;
     }
     void releaseJump() { jumpHeld = false; }
+
+    // ================= v0.9 ABILITIES =================
+    /** A climbable face the hero is pressed against, or null. Faces: climb-wall
+     *  columns, solid blocks, Nexus blocks. Returns {top, bottom, faceX}. */
+    float[] climbFaceAt(int dir) {
+        float sideX = hx + dir * 1.35f;
+        for (float[] r : climbRects) {
+            float fx = dir > 0 ? r[0] : r[2];
+            if (Math.abs(sideX - fx) < 0.65f && hy > r[1] + 0.4f && hy - 4.6f < r[3]) return new float[]{r[1], r[3], fx};
+        }
+        for (Solid s : solids) {
+            float fx = dir > 0 ? s.x : s.x + 3f;
+            if (Math.abs(sideX - fx) < 0.65f && hy > s.y + 0.4f && hy - 4.6f < s.y + 3f) return new float[]{s.y, s.y + 3f, fx};
+        }
+        for (Block b : blocks) {
+            float fx = dir > 0 ? b.x : b.x + 3f;
+            if (Math.abs(sideX - fx) < 0.65f && hy > b.y + 0.4f && hy - 4.6f < b.y + 3f) return new float[]{b.y, b.y + 3f, fx};
+        }
+        return null;
+    }
+    /** NOVA climb entry: pressing toward a face (grounded or airborne) grabs it. */
+    void updateClimbState(float want) {
+        if (heroChar != CH_NOVA) { climbing = false; return; }
+        if (climbing) return;   // exit conditions live in the climb move itself
+        if (want == 0 || dashT > 0) return;
+        int dir = want > 0 ? 1 : -1;
+        float[] f = climbFaceAt(dir);
+        if (f != null) {
+            climbing = true; climbDir = dir;
+            climbTop = f[0]; climbBot = f[1]; climbFaceX = f[2];
+            hOnGround = false; hvy = 0; standPlat = null;
+        }
+    }
+    /** VEX dash: 0.25s at 30 cells/s in the facing (or held) direction,
+     *  gravity suspended, enemies passed through. One air dash per jump;
+     *  ground dashes cool down for 0.6s. */
+    void startDash() {
+        if (dashT > 0 || dashCdT > 0) return;
+        if (!hOnGround && airDashUsed) return;
+        dashT = 0.25f;
+        dashDir = (padL && !padR) ? -1 : (padR && !padL) ? 1 : (hFace ? 1 : -1);
+        if (!hOnGround) airDashUsed = true;
+        climbing = false;
+        hFace = dashDir > 0;
+        sfx(Snd.TAP); buzz(30);
+        for (int i = 0; i < 5; i++) spawnSpark(hx, hy - 2.2f, 0xFF7FE9FF);
+    }
+    /** The B button, one shared implementation for touch and the AI:
+     *  a shell in reach claims the press (pick up / throw); for Vex the
+     *  press is the AIR DASH; for everyone else B is the dive/fast-fall. */
+    boolean pressB() {
+        if (tryShellB()) return true;
+        if (heroChar == CH_VEX) { startDash(); return true; }
+        padBDown = true;
+        return false;
+    }
+    /** Enemy CONTACT damage with Gearbeard's SHELL GUARD applied: holding
+     *  ▼ on the ground blocks it outright (hazards and pits still hurt —
+     *  they call heroHurt directly). */
+    void contactHurt(float fromX, Enemy e) {
+        if (guardOn()) {
+            sfx(Snd.BUMP); buzz(30);
+            if (e != null) { e.bubble = "CLANG!"; e.bubbleT = 0.7f; }
+            for (int i = 0; i < 4; i++) spawnSpark(hx, hy - 2.2f, 0xFFFFD23F);
+            invT = Math.max(invT, 0.35f);
+            return;
+        }
+        heroHurt(fromX);
+    }
 
     /** True when cell-x is over a solid ground segment (not a pit). */
     boolean overGround(float x) {
@@ -2640,9 +3484,9 @@ public class GameView extends View {
         aiSampleT += dt;
         if (aiSampleT >= 0.5f) {
             aiSampleT = 0f;
-            if (hOnGround && Math.abs(hx - aiLastX) < 0.4f) aiStuckT += 0.5f;
+            if (hOnGround && Math.abs(hx - aiLastX) < 0.4f && Math.abs(hy - aiLastY) < 0.4f) aiStuckT += 0.5f;
             else aiStuckT = 0f;
-            aiLastX = hx;
+            aiLastX = hx; aiLastY = hy;
         }
         if (aiThinkT > 0) return;
         aiThinkT = 0.1f;
@@ -2685,11 +3529,68 @@ public class GameView extends View {
         return true;
     }
 
+    /** The gate zone the hero is approaching or inside (ahead = lookahead). */
+    Gate gateNear(float ahead) {
+        for (Gate g : gates) if (hx > g.x0 - ahead && hx < g.x1) return g;
+        return null;
+    }
+    /** v0.9: the AI fights KING GEAR simply — stomp him while he's stunned,
+     *  kick his own dropped shells at him while he walks, dodge the charge. */
+    void aiBossDrive() {
+        boolean goR = false, goL = false, jump = false, full = true;
+        float bcx = boss.cx();
+        if (!hOnGround) {
+            if (boss.st == 3) {   // falling onto a stunned boss: steer onto him
+                float d = bcx - hx;
+                if (Math.abs(d) > 1.2f) { goR = d > 0; goL = d < 0; }
+            }
+            padL = goL; padR = goR && !goL; padD = false;
+            if (aiHoldFull && hvy > 3f) releaseJump();
+            return;
+        }
+        if (boss.st == 3) {   // STUNNED: get above him and come down on the crown
+            float d = bcx - hx;
+            if (Math.abs(d) > 2.4f) { goR = d > 0; goL = d < 0; }
+            if (Math.abs(d) < 6f) jump = true;
+        } else {
+            Enemy shell = null;
+            for (Enemy e : enemies) if (e.state == 1 && Math.abs(e.surfY - groundY) < 2f) { shell = e; break; }
+            if (shell != null && boss.st != 2) {
+                float scx = shell.x + 2.2f;
+                float standX = bcx < scx ? scx - 5.4f : scx + 5.4f;   // stand on the far side: the walk-in kick flies AT him
+                float d = standX - hx;
+                if (Math.abs(d) > 1.3f) { goR = d > 0; goL = d < 0; }
+                else { goR = bcx > scx; goL = bcx < scx; }
+            } else if (boss.st == 2) {   // CHARGE: run from his line, hop late
+                float d = hx - bcx;
+                goR = d > 0; goL = d < 0;
+                if (Math.abs(d) < 7f) jump = true;
+            } else {
+                float mid = (boss.arenaX0 + boss.arenaX1) / 2f + 4f;
+                float d = mid - hx;
+                if (Math.abs(d) > 3f) { goR = d > 0; goL = d < 0; }
+                if (Math.abs(bcx - hx) < 6f) { goR = hx > bcx; goL = hx < bcx; }
+            }
+        }
+        padL = goL; padR = goR && !goL; padD = false;
+        if (jump) { pressJump(); aiHoldFull = full; }
+    }
     void aiDecide() {
+        if (boss.present && boss.active && !boss.dead) { aiBossDrive(); return; }
         boolean goR = true, goL = false, jump = false, full = true;
         float front = hx + 1.2f;
         if (hOnGround) {
             aiHoldFull = false;
+            // ----- v0.9 gate setups (the designed character performs its ability) -----
+            Gate gNow = gateNear(30f);
+            if (gNow == null || gNow.kind != GK_HOVER) aiHoverHold = false;
+            if (standPlat == null || !standPlat.cracked) aiPoundArm = false;
+            if (gNow != null) {
+                if (gNow.kind == GK_HOVER && heroChar == CH_BOLT) aiHoverHold = true;   // keep JUMP held: the jets stay lit
+                if (gNow.kind == GK_POUND && heroChar == CH_GEAR && standPlat != null && standPlat.cracked && !aiPoundArm) {
+                    jump = true; full = false; aiPoundArm = true;   // hop, then ▼ — the pound (set in the airborne branch)
+                }
+            }
             float[] seg = segAt(hx);
             // ---- on a platform over a pit: get back to solid ground ----
             if (standPlat != null && !standPlat.ghost && hy < groundY - 0.6f && !overGround(hx)) {
@@ -2754,7 +3655,15 @@ public class GameView extends View {
         } else {
             // ---- airborne: steer to the landing, manage jump height ----
             goR = true;
-            if (aiHoldFull) {
+            // ----- v0.9 gate abilities, performed mid-flight -----
+            Gate gAir = gateNear(30f);
+            if (gAir != null && gAir.kind == GK_DASH && heroChar == CH_VEX && !airDashUsed && hvy > 1f) pressB();   // dash across the chasm
+            if (gAir != null && gAir.kind == GK_DOUBLE && heroChar == CH_PAX && !djUsed && hvy > -3f) {
+                pressJump(); aiHoldFull = true;   // the second jump, right at the apex
+            }
+            if (aiHoverHold && heroChar == CH_BOLT) {
+                jumpHeld = true;   // hover: the jets stay lit while falling (release logic skipped)
+            } else if (aiHoldFull) {
                 if (hvy > 3f) releaseJump();          // past the apex: let it fall
             } else if (jumpHeld) {
                 releaseJump();                        // short hops cut early
@@ -2767,12 +3676,14 @@ public class GameView extends View {
                 }
             }
         }
-        padL = goL; padR = goR && !goL; padD = false;
+        padL = goL; padR = goR && !goL;
+        padD = aiPoundArm && heroChar == CH_GEAR && !hOnGround;   // v0.9: ▼ mid-air = Gearbeard's pound
         if (jump) { pressJump(); aiHoldFull = full; }
     }
 
     /** Start the builder WATCH: auto-play the editor's current objects. */
     void startWatch() {
+        heroChar = selChar;   // v0.9: WATCH plays the builder's selected character
         buildCustomRuntime(snapshotObjs(), editLevel, edWorldW);
         hearts = 3;
         testMode = true;
@@ -2844,8 +3755,8 @@ public class GameView extends View {
                 if (hR > hz.x + 0.2f && hL < hz.x + hz.w - 0.2f && hy > hz.y - 0.95f && hy <= hz.y + 0.4f) { heroHurt(hz.x + hz.w / 2f); return; }
             } else if (hz.kind == 3) {    // lava
                 if (hR > hz.x + 0.2f && hL < hz.x + hz.w - 0.2f && hy > hz.y - 0.5f && hT < hz.y + 1.5f) { heroHurt(hz.x + hz.w / 2f); return; }
-            } else if (hz.kind == 1) {    // fire vent flame
-                if (ventFlaming(hz) && hR > hz.x + 0.15f && hL < hz.x + 1.85f && hy > hz.y - 4.7f && hT < hz.y) { heroHurt(hz.x + 1f); return; }
+            } else if (hz.kind == 1) {    // fire vent flame (v0.9: Bolt's metal body ignores vents)
+                if (heroChar != CH_BOLT && ventFlaming(hz) && hR > hz.x + 0.15f && hL < hz.x + 1.85f && hy > hz.y - 4.7f && hT < hz.y) { heroHurt(hz.x + 1f); return; }
             } else if (hz.kind == 2) {    // saw
                 float sx = sawCenterX(hz), sy = hz.y - 1.45f;
                 float dx = hx - sx, dy = (hy - 2.2f) - sy;
@@ -2868,6 +3779,7 @@ public class GameView extends View {
      *  NEVER hurts, for every stompable kind. */
     void checkEnemyContacts() {
         if (levelDone) return;
+        if (dashT > 0) return;   // v0.9: Vex's dash passes through enemies unharmed
         if (invT > 0 && starT <= 0) return;
         List<Enemy> snapshot = new ArrayList<>(enemies);   // heroHurt may rebuild the level mid-check
         for (Enemy e : snapshot) {
@@ -2893,24 +3805,24 @@ public class GameView extends View {
                     sfx(Snd.STOMP); buzz(30); hintStompDone = true;   // v0.7
                     e.bubble = "STOP!"; e.bubbleT = 0.7f;
                     spawnDust(e.x + 2, e.surfY);
-                } else { heroHurt(e.x + 2.2f); return; }               // side contact hurts (classic)
+                } else { contactHurt(e.x + 2.2f, e); return; }               // side contact hurts (classic)
                 continue;
             }
             if (e.kind == EK_SPIKY) {
                 if (stomp) { hvy = -13f; hvx = hx < e.x + 2.2f ? -8f : 8f; e.bubble = "CLANG!"; e.bubbleT = 0.8f; spawnSpark(hx, eTop, 0xFFFFD23F); sfx(Snd.BUMP); }
-                else { heroHurt(e.x + 2.2f); return; }
+                else { contactHurt(e.x + 2.2f, e); return; }
                 continue;
             }
             if (e.kind == EK_BOT) {
                 if (e.state == 3) {                                    // paused, spikes out
                     if (stomp && bigT > 0) { defeatEnemy(e); hvy = -13f; sfx(Snd.STOMP); buzz(30); hintStompDone = true; }        // BIG stomp crushes it anyway
                     else if (stomp) { hvy = -13f; e.bubble = "CLANG!"; e.bubbleT = 0.8f; sfx(Snd.BUMP); }
-                    else { heroHurt(e.x + 2.2f); return; }
+                    else { contactHurt(e.x + 2.2f, e); return; }
                 } else if (stomp) {                                    // moving bot: stomp powers it down
                     e.state = 4; e.stateT = 3f; e.bubble = "ZZT..."; e.bubbleT = 1f; hvy = -13f; addCoins(1);
                     sfx(Snd.STOMP); buzz(30); hintStompDone = true;   // v0.7
                     for (int i = 0; i < 6; i++) spawnSpark(e.x + 2.2f, eTop, 0xFF7CFC98);
-                } else { heroHurt(e.x + 2.2f); return; }
+                } else { contactHurt(e.x + 2.2f, e); return; }
                 continue;
             }
             // turtle family (walker / speeder / hopper / winged / charger):
@@ -2920,7 +3832,7 @@ public class GameView extends View {
                 e.state = 1; e.stateT = 12f; e.bubble = "!"; e.bubbleT = 0.9f; hvy = -13f;
                 sfx(Snd.STOMP); buzz(30); hintStompDone = true;       // v0.7
                 for (int i = 0; i < 4; i++) spawnDust(e.x + 2 + (i - 1.5f), e.surfY);
-            } else { heroHurt(e.x + 2.2f); return; }
+            } else { contactHurt(e.x + 2.2f, e); return; }
         }
     }
 
@@ -2988,6 +3900,176 @@ public class GameView extends View {
                 }
             }
         }
+        // v0.9: a sliding shell is one of the two ways to hurt KING GEAR
+        if (boss.present && boss.active && !boss.dead && boss.invulnT <= 0) {
+            for (Enemy s : enemies) {
+                if (s.state != 2) continue;
+                if (Math.abs((s.x + 2.2f) - boss.cx()) > 6.4f) continue;
+                if (Math.abs(s.surfY - groundY) > 3.5f) continue;
+                s.state = 1; s.stateT = 12f;   // the shell stops dead against him
+                bossHit(true);
+                break;
+            }
+        }
+    }
+
+    // ================= v0.9 KING GEAR (boss) =================
+    /** Crossing the trigger slams a 9-high gate of solids down behind the
+     *  hero and wakes the boss. The flag wall (authored solids at wallX)
+     *  only crumbles when he falls. */
+    void bossTriggerCheck() {
+        if (boss.active || boss.dead) return;
+        if (hx > boss.gateX + 3) {
+            boss.active = true; boss.st = 0; boss.stT = 1.2f;
+            for (int i = 0; i < 3; i++) {
+                Solid s = new Solid(); s.x = boss.gateX; s.y = groundY - 3f * (i + 1); solids.add(s);
+            }
+            showToast("KING GEAR AWAKENS!");
+            sfx(Snd.FANFARE); buzz(120);
+        }
+    }
+    void bossStun() {
+        boss.st = 3; boss.stT = 3f;
+        boss.bubble = "STUNNED!"; boss.bubbleT = 1.2f;
+        sfx(Snd.BUMP); buzz(80);
+        for (int i = 0; i < 8; i++) spawnSpark(boss.cx(), boss.top(), 0xFFFFD23F);
+    }
+    void updateBoss(float dt) {
+        if (!boss.active || boss.dead) return;
+        if (boss.invulnT > 0) boss.invulnT -= dt;
+        if (boss.bubbleT > 0) boss.bubbleT -= dt;
+        float spd = 1f + (3 - boss.hp) * 0.3f;   // every hit makes him faster
+        boss.stT -= dt;
+        switch (boss.st) {
+            case 0:   // walk slowly toward the hero
+                boss.dir = hx < boss.cx() ? -1 : 1;
+                boss.x += boss.dir * 3.4f * spd * dt;
+                boss.x = Math.max(boss.arenaX0, Math.min(boss.arenaX1, boss.x));
+                boss.legPh += dt * 8;
+                if (boss.stT <= 0 && Math.abs(hx - boss.cx()) < 17) {
+                    boss.st = 1; boss.stT = 0.7f; boss.bubble = "!"; boss.bubbleT = 0.7f;
+                }
+                break;
+            case 1:   // telegraph (he shakes — jump on a perch or bait the wall)
+                if (boss.stT <= 0) { boss.st = 2; boss.dir = hx < boss.cx() ? -1 : 1; }
+                break;
+            case 2:   // CHARGE — ends in a wall, and the wall stuns him
+                boss.x += boss.dir * 24f * spd * dt;
+                boss.legPh += dt * 20;
+                if ((int) (time * 10) % 2 == 0) spawnDust(boss.x + 4, groundY);
+                if (boss.dir < 0 && boss.x <= boss.arenaX0) { boss.x = boss.arenaX0; bossStun(); }
+                else if (boss.dir > 0 && boss.x >= boss.arenaX1) { boss.x = boss.arenaX1; bossStun(); }
+                break;
+            case 3:   // stunned: stomp him or shell him — 3 hits total
+                if (boss.stT <= 0) {
+                    boss.cycles++;
+                    if (boss.cycles % 2 == 0) { boss.st = 4; boss.vy = -26f; }
+                    else { boss.st = 0; boss.stT = 1.4f / spd; }
+                }
+                break;
+            case 4:   // hop — on landing he drops two fresh shells (ammo)
+                boss.vy = Math.min(40f, boss.vy + 62f * dt);
+                boss.yOff += boss.vy * dt;
+                if (boss.yOff >= 0) { boss.yOff = 0; bossDropShells(); boss.st = 0; boss.stT = 1.4f / spd; }
+                break;
+        }
+    }
+    void bossDropShells() {
+        for (int i = 0; i < 2; i++) {
+            LObj o = new LObj(O_ENEMY, boss.x + (i == 0 ? -7 : 11), groundY);
+            o.variant = EK_WALKER;
+            Enemy e = makeEnemy(o, curLevel);
+            e.state = 1; e.stateT = 12f;   // arrives as a still shell, ready to kick
+            enemies.add(e);
+        }
+        sfx(Snd.BUMP);
+    }
+    /** A hit on the boss: only a stunned-stomp or a sliding shell counts
+     *  (the two callers). 3 hits; each one speeds the pattern up. */
+    void bossHit(boolean byShell) {
+        if (boss.invulnT > 0 || boss.dead) return;
+        boss.hp--;
+        boss.invulnT = 1.2f;
+        if (!byShell) { hvy = -16f; hOnGround = false; }
+        sfx(Snd.STOMP); buzz(60);
+        for (int i = 0; i < 10; i++) spawnSpark(boss.cx(), boss.top(), 0xFFFF9F1C);
+        if (boss.hp <= 0) bossDie();
+        else {
+            boss.st = 0; boss.stT = 1.2f; boss.yOff = 0f;
+            boss.bubble = "GRAAAH!"; boss.bubbleT = 0.9f;
+            showToast("KING GEAR: " + boss.hp + (boss.hp == 1 ? " HIT" : " HITS") + " LEFT");
+        }
+    }
+    void bossDie() {
+        boss.dead = true; boss.active = false;
+        sfx(Snd.FANFARE);
+        buzzWave(new long[]{0, 60, 70, 60, 70, 120}, new int[]{0, 200, 0, 200, 0, 240});
+        for (int i = 0; i < 30; i++)
+            spawnSpark(boss.cx() + (float) (Math.random() - 0.5) * 9, boss.top() + (float) Math.random() * 6, 0xFFFFD23F);
+        for (int i = solids.size() - 1; i >= 0; i--)
+            if (Math.abs(solids.get(i).x - boss.wallX) < 0.6f) solids.remove(i);   // the flag wall crumbles
+        showToast("KING GEAR IS DOWN! THE GATE IS OPEN!");
+    }
+    void checkBossContact() {
+        if (!boss.active || boss.dead || levelDone) return;
+        if (dashT > 0) return;                        // Vex dashes straight through him
+        if (invT > 0 && starT <= 0) return;
+        float bTop = boss.top() + boss.yOff, bFeet = groundY + boss.yOff;
+        if (hx + 1.2f < boss.x + 0.3f || hx - 1.2f > boss.x + 8f - 0.3f) return;
+        if (hy < bTop - 0.9f || hy - 4.4f > bFeet + 0.3f) return;
+        boolean stomp = fallVy > 0.5f && fallPrevFeet <= bTop + 1.7f;
+        if (starT > 0) return;                        // untouchable — but a star alone doesn't hurt HIM
+        if (stomp) {
+            if (boss.st == 3 && boss.invulnT <= 0) bossHit(false);
+            else if (boss.st == 3) { hvy = -12f; }    // stunned but still sparking: bounce off
+            else contactHurt(boss.cx(), null);        // landing on an ACTIVE King Gear hurts
+            return;
+        }
+        contactHurt(boss.cx(), null);                 // side contact (Gearbeard's guard blocks it)
+    }
+    /** KING GEAR drawn big: the Gear-Bot body at 2x with a crown, HP crown
+     *  pips, a telegraph shake and circling stars while stunned. */
+    void drawBoss(Canvas cv) {
+        float feet = groundY + boss.yOff;
+        p.setColor(0x30000000); p.setStyle(Paint.Style.FILL);
+        cv.drawOval(new RectF(boss.x * C, (feet - 0.3f) * C, (boss.x + 8.8f) * C, (feet + 0.25f) * C), p);
+        cv.save();
+        cv.translate((boss.x + 4.4f) * C, feet * C);
+        if (boss.st == 1) cv.translate((float) Math.sin(time * 40) * C * 0.09f, 0);
+        if (boss.invulnT > 0 && (int) (time * 14) % 2 == 0) cv.translate(C * 0.12f, 0);
+        cv.scale(2f, 2f);
+        Enemy view = new Enemy();
+        view.kind = EK_BOT; view.x = -2.2f; view.dir = boss.dir; view.legPh = boss.legPh;
+        view.state = boss.st == 3 ? 4 : 0;
+        drawBot(cv, view, 0);
+        cv.restore();
+        // crown (he IS the king)
+        float cxp = (boss.x + 4.4f) * C, topY = (feet - 7.9f) * C;
+        rectPx(cv, cxp - C * 1.5f, topY + C * 0.5f, C * 3f, C * 0.55f, 0xFFFFD23F);
+        for (int i = 0; i < 3; i++) rectPx(cv, cxp - C * 1.5f + i * C * 1.05f, topY, C * 0.6f, C * 0.55f, 0xFFFFD23F);
+        rectPx(cv, cxp - C * 0.3f, topY + C * 0.58f, C * 0.6f, C * 0.4f, 0xFFE63946);
+        // HP: three crown pips above, gold while he has the hit, dark once spent
+        for (int i = 0; i < 3; i++) {
+            float pxp = cxp + (i - 1) * C * 1.7f;
+            int col = i < boss.hp ? 0xFFFFD23F : 0xFF4A4038;
+            rectPx(cv, pxp - C * 0.55f, topY - C * 1.15f, C * 1.1f, C * 0.4f, col);
+            rectPx(cv, pxp - C * 0.55f, topY - C * 1.5f, C * 0.3f, C * 0.4f, col);
+            rectPx(cv, pxp + C * 0.25f, topY - C * 1.5f, C * 0.3f, C * 0.4f, col);
+        }
+        if (boss.st == 3)   // stunned: stars circle his crown
+            for (int i = 0; i < 3; i++) {
+                float a = time * 4.5f + i * 2.1f;
+                drawStarShape(cv, cxp + (float) Math.cos(a) * C * 2.6f, (feet - 8.6f) * C + (float) Math.sin(a) * C * 0.5f, C * 0.5f, 0xFFFFD23F);
+            }
+        if (!boss.active)   // dormant until the hero trips the gate
+            text(cv, "Z", boss.x + 9.6f, feet - 9.4f + (float) Math.sin(time * 2) * 0.2f, 1.2f, 0xFF9FD8FF, Paint.Align.CENTER);
+        if (boss.bubble != null && boss.bubbleT > 0) {
+            tp.setTextSize(C * 1.15f);
+            float tw = tp.measureText(boss.bubble);
+            float bx = (boss.x + 4.4f) * C, by = (feet - 10.6f) * C;
+            rectPx(cv, bx - tw / 2 - C * 0.5f, by - C * 1.5f, tw + C, C * 1.9f, 0xFFFFFFFF);
+            textPx(cv, boss.bubble, bx, by + C * 0.05f, C * 1.15f, 0xFF20242E, Paint.Align.CENTER);
+        }
     }
 
     /** Drop a carried shell at the hero's feet (damage / pit fall). */
@@ -3042,6 +4124,7 @@ public class GameView extends View {
             return true;
         }
         if (togglesOpen) { touchToggles(e, act); return true; }   // v0.8 quick toggles own the stream
+        if (castOpen) { if (act == MotionEvent.ACTION_UP) tapMap(e.getX(), e.getY()); return true; }   // v0.9 cast panel owns the stream
         if (notifOpen) { touchNotif(e, act); return true; }       // v0.8 notifications panel owns the stream
         if (settingsOpen) { touchSettings(e, act); return true; }   // v0.7: sliders/toggles own the stream
         if (screen == S_LEVEL && (paused || clearPanel || cardActive)) {
@@ -3110,9 +4193,9 @@ public class GameView extends View {
                 if (padUp.contains(x, y)) { ptrUp = id; padU = true; pressJump(); return true; }
                 if (padB.contains(x, y)) {
                     // v0.5: B picks up / throws a shell when one is in reach;
-                    // the press is consumed then — otherwise B is fast-fall.
-                    if (tryShellB()) { ptrB = id; return true; }
-                    ptrB = id; padBDown = true; return true;
+                    // v0.9: for Vex the press is the AIR DASH; otherwise dive.
+                    pressB();
+                    ptrB = id; return true;
                 }
                 if (id == 0 || downT == 0) { downX = x; downY = y; downT = System.currentTimeMillis(); dragged = false; }
                 return true;
@@ -3197,11 +4280,11 @@ public class GameView extends View {
         for (Block b : blocks) {
             if (cx >= b.x - 0.5f && cx <= b.x + 3.5f && cy >= b.y - 0.5f && cy <= b.y + 3.5f) { bumpBlock(b); return; }
         }
-        for (IconSpot s : spots) {
-            float bob = (float) Math.sin(time * 2.2f + s.x) * 0.35f;
-            if (Math.abs(cx - s.x) <= 2.6f && cy <= s.y + bob && cy >= s.y + bob - 5.6f) {
+        for (IconSpot s : spots) {   // v0.9: taps hit the CLOUD (generous target in the sky)
+            float ccx = cloudX(s), ccy = s.cloudY + cloudBob(s);
+            if (Math.abs(cx - ccx) <= 3.4f && cy >= ccy - 3.6f && cy <= ccy + 2.6f) {
                 addCoins(1);
-                spawnSpark(s.x, s.y + bob - 3, 0xFF7CFC98);
+                spawnSpark(ccx, ccy - 1, 0xFF7CFC98);
                 host.launchApp(s.app.pkg, s.app.cls);
                 return;
             }
@@ -3267,6 +4350,17 @@ public class GameView extends View {
 
     /** Level intro card: WORLD x-y, level + zone names, Pax and his hearts,
      *  over the dimmed level. ~1.6s or a tap. */
+    /** v0.9: the card can't start while a REQUIRED character isn't picked. */
+    boolean cardBlocked() {
+        return !levelIsCustom && curLevel >= 0 && curLevel < 20
+                && LV_REQ[curLevel] >= 0 && selChar != LV_REQ[curLevel];
+    }
+    void selectChar(int i) {
+        if (i == selChar) return;
+        selChar = i;
+        prefs.edit().putInt("char", i).apply();
+        sfx(Snd.TAP); buzzMenu();
+    }
     void drawCard(Canvas cv) {
         rectPx(cv, 0, 0, W, H, 0xB3000000);
         float px = W * 0.07f, pw = W * 0.86f, py = viewH * 0.20f, ph = viewH * 0.47f;
@@ -3278,9 +4372,29 @@ public class GameView extends View {
         float hu = C * 0.52f;
         for (int i = 0; i < hearts; i++)
             drawMapSprite(cv, HEART_MAP, W / 2f + (i - (hearts - 1) / 2f) * C * 5.4f - 9 * hu / 2f, py + C * 10.8f, hu, false, heartPal());
-        drawPaxFigure(cv, COLS / 2f, (py + ph) / C - 1.4f, 5.2f, true);   // v0.8: styled code Pax on the card
-        if ((int) (time * 2) % 2 == 0)
-            textPx(cv, "TAP TO START", W / 2f, py + ph - C * 1.5f, C * 1.1f, 0xFF9FD8FF, Paint.Align.CENTER);
+        // v0.9: who this level wants — and a mini cast row to fix it right here
+        int req = levelIsCustom ? -1 : LV_REQ[curLevel], rec = levelIsCustom ? -1 : LV_REC[curLevel];
+        if (req >= 0)
+            textPx(cv, "NEEDS: " + CAST_NAMES[req] + " — " + CAST_ABIL[req], W / 2f, py + C * 13.4f, C * 1.3f, cardBlocked() ? 0xFFFF6B6B : 0xFFFFD23F, Paint.Align.CENTER);
+        else if (rec >= 0)
+            textPx(cv, "RECOMMENDED: " + CAST_NAMES[rec] + " — " + CAST_ABIL[rec], W / 2f, py + C * 13.4f, C * 1.3f, 0xFF9FD8FF, Paint.Align.CENTER);
+        else
+            textPx(cv, "ANY HERO WORKS HERE", W / 2f, py + C * 13.4f, C * 1.3f, 0xFF9FD8FF, Paint.Align.CENTER);
+        float rowBase = py + ph - C * 6.4f;
+        for (int i = 0; i < 5; i++) {
+            float cx = W / 2f + (i - 2) * C * 6.6f;
+            cardCastRects[i].set(cx - C * 3f, rowBase - C * 4.6f, cx + C * 3f, rowBase + C * 1.6f);
+            if (i == selChar || i == req) {
+                p.setColor(i == selChar ? 0xFFFFD23F : 0xFFFF9F1C); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(3.5f);
+                cv.drawRoundRect(new RectF(cardCastRects[i]), 10, 10, p); p.setStyle(Paint.Style.FILL);
+            }
+            drawCharFigure(cv, i, cx / C, rowBase / C, 4.2f, true);
+            textPx(cv, CAST_NAMES[i], cx, rowBase + C * 1.35f, C * 0.95f, i == selChar ? 0xFFFFD23F : 0xFFFFFFFF, Paint.Align.CENTER);
+        }
+        if (cardBlocked())
+            textPx(cv, "PICK " + CAST_NAMES[req] + " TO START!", W / 2f, py + ph - C * 0.7f, C * 1.1f, 0xFFFF6B6B, Paint.Align.CENTER);
+        else if ((int) (time * 2) % 2 == 0)
+            textPx(cv, "TAP TO START", W / 2f, py + ph - C * 0.7f, C * 1.1f, 0xFF9FD8FF, Paint.Align.CENTER);
     }
 
     static String fmtTime(float t) {
@@ -3605,7 +4719,20 @@ public class GameView extends View {
             screen = S_MAP;
             return;
         }
-        if (cardActive) { cardActive = false; return; }
+        if (cardActive) {
+            // v0.9: the mini cast row selects; a required mismatch keeps the card up
+            for (int i = 0; i < 5; i++) {
+                if (cardCastRects[i].contains(x, y)) {
+                    selectChar(i);
+                    heroChar = selChar;
+                    if (!cardBlocked()) cardActive = false;
+                    return;
+                }
+            }
+            if (!cardBlocked()) cardActive = false;
+            else { showToast("THIS LEVEL NEEDS " + CAST_NAMES[LV_REQ[curLevel]] + "!"); sfx(Snd.BUMP); }
+            return;
+        }
         if (paused) {
             if (btnPauseResume.contains(x, y)) { paused = false; sfx(Snd.PAUSE); buzzMenu(); }
             else if (btnPauseRestart.contains(x, y)) { sfx(Snd.TAP); buzzMenu(); restartLevel(); }
@@ -3616,6 +4743,13 @@ public class GameView extends View {
     }
 
     void tapMap(float x, float y) {
+        if (castOpen) {   // v0.9: the cast panel owns map taps while open
+            if (btnCastClose.contains(x, y)) { castOpen = false; sfx(Snd.TAP); buzzMenu(); return; }
+            for (int i = 0; i < 5; i++)
+                if (castRowRects[i].contains(x, y)) { selectChar(i); castOpen = false; return; }
+            return;
+        }
+        if (btnCast.contains(x, y)) { castOpen = true; sfx(Snd.TAP); buzzMenu(); return; }   // v0.9
         if (btnSettings.contains(x, y)) { settingsOpen = true; settingsFrom = 1; sfx(Snd.TAP); buzzMenu(); return; }   // v0.7
         if (btnMail.contains(x, y)) { notifOpen = true; notifScroll = 0; notifScrollVel = 0; sfx(Snd.TAP); buzzMenu(); return; }   // v0.8
         if (btnCalSign.contains(x, y)) {   // v0.8 calendar signpost
@@ -3692,6 +4826,7 @@ public class GameView extends View {
     /** Back: close overlay / dialog, level -> map (or editor in test), editor -> exit flow. */
     boolean onBack() {
         if (togglesOpen) { togglesOpen = false; return true; }   // v0.8
+        if (castOpen) { castOpen = false; return true; }         // v0.9
         if (notifOpen) { notifOpen = false; return true; }       // v0.8
         if (settingsOpen) { settingsOpen = false; dragSlider = -1; saveSettings(); return true; }   // v0.7
         if (appsOpen) { appsOpen = false; appsPickSlot = -1; return true; }   // v0.8: Back also cancels a dock pick
@@ -3699,7 +4834,7 @@ public class GameView extends View {
         if (screen == S_LEVEL) {
             if (clearPanel) { clearPanel = false; levelDone = false; screen = S_MAP; return true; }   // v0.7
             if (paused) { paused = false; return true; }                                               // v0.7: Back resumes
-            if (cardActive) { cardActive = false; return true; }                                       // v0.7: Back skips the card
+            if (cardActive) { if (!cardBlocked()) cardActive = false; return true; }                    // v0.7: Back skips the card (v0.9: not while blocked)
             clearPad();
             if (testMode) { testMode = false; enterEditor(editLevel); }
             else openPause();                                                                              // v0.7: Back pauses a player run
@@ -3774,12 +4909,14 @@ public class GameView extends View {
             case O_LAVA: return new float[]{o.x, o.y, o.w, 1.6f};
             case O_ENEMY: return new float[]{o.x, o.y - 4f, 4.4f, 4f};
             case O_DECOR: return new float[]{o.x, o.y - 3.2f, 2, 3.2f};
-            case O_APP: return new float[]{o.x - 2.2f, o.y - 5.6f, 4.4f, 5.6f};
+            case O_APP: return new float[]{o.x - 4.2f, cloudYFor(o.x) - 2.4f, 8.4f, 5.2f};   // v0.9: the cloud is the target
             case O_COIN: return new float[]{o.x - 1.1f, o.y - 1.1f, 2.2f, 2.2f};
             case O_FLAG: return new float[]{o.x - 1f, o.y - 11.8f, 5.4f, 11.8f};
             case O_START: return new float[]{o.x - 1.6f, o.y - 5f, 3.2f, 5f};
             case O_STAR: case O_HEART: case O_BERRY: return new float[]{o.x - 1.6f, o.y - 3.6f, 3.2f, 3.6f};
             case O_GROUND: return new float[]{o.x, o.y - 1.4f, o.w, 2.8f};
+            case O_CLIMB: return new float[]{o.x, o.y, o.w, o.variant};
+            case O_CRACK: return new float[]{o.x, o.y - 1.2f, o.w, 1.2f};
         }
         return new float[]{o.x, o.y, 2, 2};
     }
@@ -3808,12 +4945,14 @@ public class GameView extends View {
     }
     boolean resizable(LObj o) {
         return o.type == O_PLAT || o.type == O_MOVING || o.type == O_CONVEYOR
-                || o.type == O_SPIKES || o.type == O_LAVA || o.type == O_SLOPE || o.type == O_GROUND;
+                || o.type == O_SPIKES || o.type == O_LAVA || o.type == O_SLOPE || o.type == O_GROUND
+                || o.type == O_CRACK;   // v0.9
     }
     int maxW(LObj o) { return o.type == O_SPIKES ? 4 : o.type == O_GROUND ? 120 : 14; }
     boolean hasVariant(LObj o) {
         return o.type == O_PLAT || o.type == O_MOVING || o.type == O_CONVEYOR
-                || o.type == O_SAW || o.type == O_DECOR || o.type == O_ENEMY;
+                || o.type == O_SAW || o.type == O_DECOR || o.type == O_ENEMY
+                || o.type == O_CLIMB;   // v0.9: variant = wall height
     }
     void cycleVariant(LObj o) {
         switch (o.type) {
@@ -3822,6 +4961,7 @@ public class GameView extends View {
             case O_SAW: o.variant = (o.variant + 1) % 2; break;
             case O_DECOR: o.variant = (o.variant + 1) % 4; break;
             case O_ENEMY: o.variant = (o.variant + 1) % 7; break;
+            case O_CLIMB: o.variant = o.variant >= 21 ? 6 : o.variant + 3; break;   // v0.9 heights 6..21
         }
     }
 
@@ -3863,6 +5003,7 @@ public class GameView extends View {
         else { screen = S_MAP; }
     }
     void testEditor() {
+        heroChar = selChar;   // v0.9: TEST plays the selected character
         buildCustomRuntime(snapshotObjs(), editLevel, edWorldW);
         hearts = 3;
         testMode = true;
@@ -4092,6 +5233,7 @@ public class GameView extends View {
         // for surface-based objects the drop point is the surface; for blocks the drop is the centre
         if (li.type == O_NEXUS || li.type == O_SOLID) o.y = snap(cy - 1.5f);
         else if (li.type == O_GROUND) o.y = groundY;   // ground runs always sit on the ground line
+        else if (li.type == O_CLIMB) o.y = snap(cy) - o.variant;   // v0.9: the drop point is the wall's FOOT
         else o.y = snap(cy);
         o.x = Math.max(-2, Math.min(edWorldW - 1, o.x));
         o.y = Math.max(3, Math.min(rows, o.y));
@@ -4219,6 +5361,7 @@ public class GameView extends View {
     /** Build a SEEDED wide level directly from genWide (never a saved custom),
      *  for the teaser showcases. Shared by the intro and the map attract. */
     void buildSeededRun(int idx) {
+        heroChar = designChar(idx);   // v0.9: teasers run the designed character
         List<LObj> wide = genWide(idx);
         verifyRoute(wideSegs, wide);
         buildRuntime(wide, idx, wideSegs, COLS * 5f, wideLava);
@@ -4303,6 +5446,9 @@ public class GameView extends View {
 
     void tapStart(float x, float y) {
         if (!startReady) return;   // still in the brief LOADING shimmer
+        if (!introActive)   // v0.9: the cast row is the character selector (drawn in static mode)
+            for (int i = 0; i < 5; i++)
+                if (startCastRects[i].contains(x, y)) { selectChar(i); return; }
         if (btnSettings.contains(x, y)) { settingsOpen = true; settingsFrom = 2; sfx(Snd.TAP); buzzMenu(); return; }   // v0.7
         if (btnStart.contains(x, y)) {
             sfx(Snd.TAP); buzzMenu();
@@ -4370,7 +5516,8 @@ public class GameView extends View {
             cv.restore();
         }
         text(cv, "A PIXEL WORLD THAT IS YOUR PHONE", COLS / 2f, rows * 0.20f + 15.6f + bobT, 1.35f, 0xFFDFF3FF, Paint.Align.CENTER);
-        // ---- cast row (static art mode only; the cinematic owns the stage otherwise) ----
+        // ---- cast row = the v0.9 CHARACTER SELECTOR (static art mode only;
+        // the cinematic owns the stage otherwise) ----
         if (!introActive) {
             if (heroIdle != null && castBolt != null && castNova != null && castGearbeard != null && castVex != null) {
                 float gy = rows - 6;
@@ -4379,12 +5526,20 @@ public class GameView extends View {
                 float[] castH = {10.5f, 8.5f, 10f, 8.2f, 10.5f};
                 for (int i = 0; i < 5; i++) {
                     float bob = (float) Math.sin(time * 2 + i * 1.3f) * 0.15f;
+                    startCastRects[i].set((castX[i] - 4.6f) * C, (gy - castH[i] - 1.2f) * C, (castX[i] + 4.6f) * C, (gy + 3.4f) * C);
+                    if (i == selChar) {   // the picked hero: gold ring + marker
+                        p.setColor(0xFFFFD23F); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(4f);
+                        cv.drawRoundRect(new RectF(startCastRects[i]), 14, 14, p); p.setStyle(Paint.Style.FILL);
+                        text(cv, "▼", castX[i], gy - castH[i] - 1.6f, 1.4f, 0xFFFFD23F, Paint.Align.CENTER);
+                    }
                     // v0.8: Pax's cast slot is the code-drawn figure so the
                     // PAX STYLE cap colour shows; the rest keep their art.
                     if (i == 0) drawPaxFigure(cv, castX[i], gy - bob, castH[i], true);
                     else drawBmp(cv, castB[i], castX[i], gy - bob, castH[i], false);
-                    text(cv, CAST_NAMES[i], castX[i], gy + 2.3f, 1.0f, 0xFFFFD23F, Paint.Align.CENTER);
+                    text(cv, CAST_NAMES[i], castX[i], gy + 2.3f, 1.0f, i == selChar ? 0xFFFFD23F : 0xFFBFE9FF, Paint.Align.CENTER);
                 }
+                text(cv, CAST_NAMES[selChar] + " — " + CAST_ABIL[selChar], COLS / 2f, gy + 4.2f, 1.2f, 0xFFFFD23F, Paint.Align.CENTER);
+                text(cv, "TAP A HERO TO CHOOSE YOUR PLAYER", COLS / 2f, gy + 5.7f, 0.95f, 0xFF9FD8FF, Paint.Align.CENTER);
             } else {
                 drawHero(cv, COLS * 0.30f, rows - 6, true, 0);
                 drawTurtle(cv, COLS * 0.62f, rows - 6, -1, 0, time);
@@ -4426,7 +5581,8 @@ public class GameView extends View {
             // v0.6.1 TEASER caption: name the world on show (top-left corner,
             // clear of the title and the START stack) — locked worlds included.
             String tcap = "TEASER - WORLD " + (curLevel / 4 + 1) + "-" + (curLevel % 4 + 1)
-                    + " - " + LEVELS[curLevel].name.toUpperCase(Locale.US);
+                    + " - " + LEVELS[curLevel].name.toUpperCase(Locale.US)
+                    + " - " + CAST_NAMES[designChar(curLevel)];   // v0.9: the teaser names its hero — that's the hint
             tp.setTextSize(C * 1.02f);
             rectPx(cv, C * 0.5f, C * 0.55f, tp.measureText(tcap) + C * 1.0f, C * 1.9f, 0xB0101420);
             textPx(cv, tcap, C * 1.0f, C * 1.85f, C * 1.02f, 0xFF9FD8FF, Paint.Align.LEFT);
@@ -4507,7 +5663,7 @@ public class GameView extends View {
                 drawStarShape(cv, nodeX[i] + (k - 1) * C * 1.15f, nodeY[i] + rad + C * 2.9f, C * 0.52f, 0xFFFFD23F);
         }
         int cur = Math.min(unlocked - 1, 19);
-        drawPaxFigure(cv, nodeX[cur] / C - 3.6f, nodeY[cur] / C + 2.1f, 5.2f, true);
+        drawCharFigure(cv, selChar, nodeX[cur] / C - 3.6f, nodeY[cur] / C + 2.1f, 5.2f, true);   // v0.9: the marker is your chosen hero
         drawSignposts(cv);
         // v0.8: the favorite DOCK bar sits above the map's button row
         layoutDockRow(dockBarRects, W / 2f, H - C * 10.6f, C * 3.3f);
@@ -4517,6 +5673,33 @@ public class GameView extends View {
         pixelButton(cv, btnDemo, W * 0.505f, H - C * 5.2f, W * 0.225f, C * 3.6f, "DEMO", 0xFF7A5AE0, 0xFFFFFFFF);
         pixelButton(cv, btnAppsMap, W * 0.7475f, H - C * 5.2f, W * 0.225f, C * 3.6f, "ALL APPS", th().accent2, th().inkOnAccent);
         pixelButton(cv, btnSettings, W * 0.795f, C * 0.7f, W * 0.185f, C * 3.0f, "SETTINGS", th().deckInk, 0xFFFFFFFF);   // v0.7 gear
+        pixelButton(cv, btnCast, W * 0.575f, C * 0.7f, W * 0.20f, C * 3.0f, "CAST", 0xFF7A5AE0, 0xFFFFFFFF);   // v0.9
+        if (castOpen) drawCastPanel(cv);
+    }
+
+    /** v0.9: the map's character-select panel — same info as the start
+     *  screen: figure, name, one-line ability. Tap a row to choose. */
+    void drawCastPanel(Canvas cv) {
+        rectPx(cv, 0, 0, W, H, 0xB3000000);
+        float px = W * 0.06f, pw = W * 0.88f, py = H * 0.16f, ph = C * 40f;
+        roundRectPx(cv, px - 4, py - 4, pw + 8, ph + 8, C * 1.2f, th().edge2);
+        roundRectPx(cv, px, py, pw, ph, C * 1.2f, th().panel);
+        textPx(cv, "CHOOSE YOUR HERO", W / 2f, py + C * 3.6f, C * 2f, th().accent2, Paint.Align.CENTER);
+        btnCastClose.set(px + pw - C * 5f, py + C * 0.8f, px + pw - C * 0.8f, py + C * 4.4f);
+        textPx(cv, "X", btnCastClose.centerX(), py + C * 3.5f, C * 1.8f, 0xFFFF6B6B, Paint.Align.CENTER);
+        for (int i = 0; i < 5; i++) {
+            float ry = py + C * 5.6f + i * C * 6.6f;
+            castRowRects[i].set(px + C * 0.8f, ry, px + pw - C * 0.8f, ry + C * 6f);
+            if (i == selChar) {
+                p.setColor(0xFFFFD23F); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(3.5f);
+                cv.drawRoundRect(new RectF(castRowRects[i]), 10, 10, p); p.setStyle(Paint.Style.FILL);
+            }
+            drawCharFigure(cv, i, (px + C * 4.6f) / C, (ry + C * 5.2f) / C, 4.6f, true);
+            textPx(cv, CAST_NAMES[i], px + C * 8.6f, ry + C * 2.6f, C * 1.6f, i == selChar ? 0xFFFFD23F : th().panelText, Paint.Align.LEFT);
+            textPx(cv, CAST_ABIL[i], px + C * 8.6f, ry + C * 4.6f, C * 1.05f, th().panelDim, Paint.Align.LEFT);
+        }
+        textPx(cv, "SOME LEVELS NEED A SPECIFIC HERO —", W / 2f, py + ph - C * 2.6f, C * 1.05f, th().panelDim, Paint.Align.CENTER);
+        textPx(cv, "THE TEASER MOVIES SHOW YOU WHO", W / 2f, py + ph - C * 1.2f, C * 1.05f, th().panelDim, Paint.Align.CENTER);
     }
 
     /** v0.8 signposts: MAIL (unread count -> notifications panel) and NEXT
@@ -4559,11 +5742,7 @@ public class GameView extends View {
      *  card, start cast — so the style shows there. (The in-level bitmap hero
      *  stays classic; recoloring bitmaps is a future art task.) */
     void drawPaxFigure(Canvas cv, float cxCells, float feetCells, float hCells, boolean faceRight) {
-        float u = (hCells * C) / 14f;   // HERO_TOP (11 rows) + legs (3 rows)
-        float xPx = cxCells * C - 10 * u / 2f, yPx = feetCells * C - 14 * u;
-        java.util.Map<Character, Integer> pal = heroPal();
-        drawMapSprite(cv, HERO_TOP, xPx, yPx, u, !faceRight, pal);
-        drawMapSprite(cv, HERO_LEGS_IDLE, xPx, yPx + 11 * u, u, !faceRight, pal);
+        drawCharSprite(cv, CH_PAX, cxCells, feetCells, hCells, faceRight, 0);
     }
 
     // ================= SPRITES =================
@@ -4574,6 +5753,120 @@ public class GameView extends View {
     static final String[] HERO_LEGS_IDLE = {"..JJ..JJ..", "..JJ..JJ..", "..BB..BB.."};
     static final String[] HERO_LEGS_A    = {".JJ....JJ.", ".JJ....JJ.", "BBB....BBB"};
     static final String[] HERO_LEGS_B    = {"...JJJJ...", "....JJ....", "...BB.BB.."};
+    // ================= v0.9 CAST SPRITES (code-drawn, HERO_TOP format) =================
+    // Bolt: grey robot, cyan visor, antenna, gold chest gear.
+    static final String[] BOLT_TOP = {
+        "....A.....", "....A.....", ".MMMMMMM..", "MMMMMMMMMM", ".MVMMMMVM.",
+        ".MMMMMMMM.", "..MMMMMM..", "KTTTTTTTT.", "KTGGGTTTT.", ".TTTTTTTT.", "..TTTTTT..",
+    };
+    static final String[] BOLT_LEGS_IDLE = {"..DD..DD..", "..DD..DD..", "..MM..MM.."};
+    static final String[] BOLT_LEGS_A    = {".DD....DD.", ".DD....DD.", "MMM....MMM"};
+    static final String[] BOLT_LEGS_B    = {"...DDDD...", "....DD....", "...MM.MM.."};
+    // Captain Nova: orange cat, captain cap + navy jacket, tail curl.
+    static final String[] NOVA_TOP = {
+        "EE......EE", "EEE....EEE", ".CCCCCCCC.", "CCCCCCCCCC", ".FFFFFFFF.",
+        ".FEFFFFEF.", ".FFWWWWFF.", "..FFFFFF..", "KJJJJJJJJ.", "KJJJJJJJT.", ".JJJJJJJT.",
+    };
+    static final String[] NOVA_LEGS_IDLE = {"..JJ..JJ..", "..JJ..JJ..", "..FF..FF.."};
+    static final String[] NOVA_LEGS_A    = {".JJ....JJ.", ".JJ....JJ.", "FFF....FFF"};
+    static final String[] NOVA_LEGS_B    = {"...JJJJ...", "....JJ....", "...FF.FF.."};
+    // Gearbeard: big old turtle — shell back, white beard, wise eyes.
+    static final String[] GEAR_TOP = {
+        "....HHHH..", "...HHHHHH.", ".SSSSSSHH.", "SSSSSSSSH.", "SSSESSSSH.",
+        "SSSSSSSS..", ".BBBBBB...", ".BBBBBB.G.", "KBBBBBB.G.", "KSSSSSS.G.", ".SSSSSS.G.",
+    };
+    static final String[] GEAR_LEGS_IDLE = {"..SS..SS..", "..SS..SS..", "..GG..GG.."};
+    static final String[] GEAR_LEGS_A    = {".SS....SS.", ".SS....SS.", "GGG....GGG"};
+    static final String[] GEAR_LEGS_B    = {"...SSSS...", "....SS....", "...GG.GG.."};
+    // Vex: dark hood, pale face, red scarf, always mid-dash.
+    static final String[] VEX_TOP = {
+        ".HHHHHHH..", "HHHHHHHHHH", "HHHHHHHHHH", ".HFFFFFH..", ".HFHFFHFH.",
+        ".HFFFFFH..", "..FFFFF...", "KSSSSSSSS.", "KDDDDDDDD.", ".DDDDDDDD.", "..DDDDDD..",
+    };
+    static final String[] VEX_LEGS_IDLE = {"..DD..DD..", "..DD..DD..", "..HH..HH.."};
+    static final String[] VEX_LEGS_A    = {".DD....DD.", ".DD....DD.", "HHH....HHH"};
+    static final String[] VEX_LEGS_B    = {"...DDDD...", "....DD....", "...HH.HH.."};
+    static final String[][] CHAR_TOPS = {HERO_TOP, BOLT_TOP, NOVA_TOP, GEAR_TOP, VEX_TOP};
+    static final String[][] CHAR_LEGS_IDLE = {HERO_LEGS_IDLE, BOLT_LEGS_IDLE, NOVA_LEGS_IDLE, GEAR_LEGS_IDLE, VEX_LEGS_IDLE};
+    static final String[][] CHAR_LEGS_A = {HERO_LEGS_A, BOLT_LEGS_A, NOVA_LEGS_A, GEAR_LEGS_A, VEX_LEGS_A};
+    static final String[][] CHAR_LEGS_B = {HERO_LEGS_B, BOLT_LEGS_B, NOVA_LEGS_B, GEAR_LEGS_B, VEX_LEGS_B};
+    java.util.Map<Character, Integer> charPal(int ch) {
+        if (ch == CH_PAX) return heroPal();
+        java.util.Map<Character, Integer> m = new java.util.HashMap<>();
+        switch (ch) {
+            case CH_BOLT:
+                m.put('M', 0xFF9AA7B8); m.put('V', 0xFF37E0C8); m.put('T', 0xFF2B6E6A);
+                m.put('G', 0xFFFFD23F); m.put('A', 0xFFE63946); m.put('K', 0xFF39424C); m.put('D', 0xFF5A6272);
+                break;
+            case CH_NOVA:
+                m.put('F', 0xFFFF9F43); m.put('E', 0xFF20242E); m.put('C', 0xFF2B3A8F);
+                m.put('W', 0xFFFFE3C2); m.put('J', 0xFF232C5E); m.put('K', 0xFF8A4B00); m.put('T', 0xFFFF9F43);
+                break;
+            case CH_GEAR:
+                m.put('S', 0xFF1FA08C); m.put('H', 0xFF7ED491); m.put('E', 0xFF20242E);
+                m.put('B', 0xFFE8EEF5); m.put('G', 0xFF14705F); m.put('K', 0xFFB8860B);
+                break;
+            default:   // VEX
+                m.put('H', 0xFF3A2B52); m.put('F', 0xFFF2E3C9); m.put('S', 0xFFE63946);
+                m.put('D', 0xFF23233A); m.put('K', 0xFF17171F);
+                break;
+        }
+        return m;
+    }
+    /** v0.9: any cast member drawn in code (top + frame legs), same box and
+     *  flip convention as drawHeroCode. frame: 0 idle, 1 walk A, 2 walk B. */
+    void drawCharSprite(Canvas cv, int ch, float cxCells, float feetCells, float hCells, boolean faceRight, int frame) {
+        float u = (hCells * C) / 14f;
+        float xPx = cxCells * C - 10 * u / 2f, yPx = feetCells * C - 14 * u;
+        java.util.Map<Character, Integer> pal = charPal(ch);
+        drawMapSprite(cv, CHAR_TOPS[ch], xPx, yPx, u, !faceRight, pal);
+        String[] legs = frame == 1 ? CHAR_LEGS_A[ch] : frame == 2 ? CHAR_LEGS_B[ch] : CHAR_LEGS_IDLE[ch];
+        drawMapSprite(cv, legs, xPx, yPx + 11 * u, u, !faceRight, pal);
+    }
+    /** v0.9: the in-level hero for a non-Pax cast member — code-drawn sprite
+     *  with the same glow/shadow/blink treatment as drawHero. */
+    void drawCharHero(Canvas cv, int ch, float cxCells, float feetCells, boolean faceRight, int frame) {
+        p.setColor(0x402EC4B6); p.setStyle(Paint.Style.FILL);
+        cv.drawOval(new RectF((cxCells - 2.6f) * C, (feetCells - 5.4f) * C, (cxCells + 2.6f) * C, (feetCells + 0.4f) * C), p);
+        p.setColor(0x4D000000);
+        cv.drawOval(new RectF((cxCells - 1.7f) * C, (feetCells - 0.35f) * C, (cxCells + 1.7f) * C, (feetCells + 0.25f) * C), p);
+        float bob = frame == 0 ? (float) Math.sin(time * 2.2f) * 0.08f : 0f;
+        int alpha = 255;
+        if (screen == S_LEVEL && invT > 0) alpha = ((int) (time * 12) % 2 == 0) ? 255 : 110;
+        bmpPaint.setAlpha(alpha);
+        // drawCharSprite uses its own paints; emulate blink via a translucent veil skip:
+        drawCharSprite(cv, ch, cxCells, feetCells - bob, 4.9f, faceRight, frame == 3 ? 2 : frame);
+        bmpPaint.setAlpha(255);
+        if (screen == S_LEVEL && spawnFxT > 0) {
+            float f = 1f - spawnFxT / 0.9f;
+            p.setColor(0xFF2EC4B6); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(Math.max(2f, C * 0.18f * (1f - f)));
+            cv.drawCircle(cxCells * C, (feetCells - 2.4f) * C, (1.5f + f * 4.5f) * C, p);
+            p.setStyle(Paint.Style.FILL);
+        }
+        // ability tells: Bolt's jets + meter, Vex's dash streaks, Gearbeard's guard shell arc
+        if (screen == S_LEVEL) {
+            if (ch == CH_BOLT && !hOnGround && jumpHeld && hoverT > 0 && hvy > 0) {
+                for (int i = 0; i < 2; i++) {
+                    float fx = cxCells + (i == 0 ? -0.9f : 0.9f);
+                    rect(cv, fx - 0.16f, feetCells + 0.1f, 0.32f, 0.8f + (float) Math.random() * 0.5f, 0xFFFF9F1C);
+                }
+                rect(cv, cxCells - 1.6f, feetCells - 5.6f, 3.2f, 0.42f, 0xFF39424C);
+                rect(cv, cxCells - 1.6f, feetCells - 5.6f, 3.2f * Math.max(0f, hoverT / HOVER_MAX), 0.42f, 0xFF37E0C8);
+            }
+            if (ch == CH_GEAR && guardOn()) {
+                p.setColor(0xFF1FA08C); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(Math.max(2f, C * 0.22f));
+                cv.drawArc(new RectF((cxCells - 2.5f) * C, (feetCells - 5.2f) * C, (cxCells + 2.5f) * C, (feetCells + 0.3f) * C), 0, 360, false, p);
+                p.setStyle(Paint.Style.FILL);
+            }
+            if (ch == CH_NOVA && climbing) {
+                rect(cv, cxCells + (hFace ? 1.9f : -2.2f), feetCells - 5.4f, 0.3f, 0.9f, 0xFFFFD23F);
+            }
+        }
+    }
+    /** Small standing figure of any cast member (map marker, cards, gate cues). */
+    void drawCharFigure(Canvas cv, int ch, float cxCells, float feetCells, float hCells, boolean faceRight) {
+        drawCharSprite(cv, ch, cxCells, feetCells, hCells, faceRight, 0);
+    }
     java.util.Map<Character, Integer> heroPal() {
         java.util.Map<Character, Integer> m = new java.util.HashMap<>();
         m.put('T', paxCapColor()); m.put('H', 0xFF5A3A22); m.put('S', 0xFFFFC79A);
@@ -4800,11 +6093,28 @@ public class GameView extends View {
         }
         // platforms (+ conveyor arrows / mover rails)
         for (Plat pl : plats) {
-            if (pl.ghost) continue;
+            if (pl.ghost || pl.broken) continue;
             if (!onCam(cam, pl.x, pl.w)) continue;
             drawPlatform(cv, pl, d);
+            if (pl.cracked) drawCracks(cv, pl);
             if (pl.dyn == 3) drawConveyorArrows(cv, pl);
             if (pl.dyn == 1 || pl.dyn == 2) drawMoverRail(cv, pl);
+        }
+        // v0.9: climb-wall columns (vines + handholds read at a glance)
+        for (float[] r : climbRects) {
+            if (!onCam(cam, r[0], r[2] - r[0])) continue;
+            drawClimbWall(cv, r[0], r[1], r[2], r[3]);
+        }
+        // v0.9: gate face cues — the owning character's face floats at each gate
+        for (Gate g : gates) {
+            int ch = g.kind == GK_DOUBLE ? CH_PAX : g.kind == GK_HOVER ? CH_BOLT
+                    : g.kind == GK_DASH ? CH_VEX : g.kind == GK_CLIMB ? CH_NOVA : CH_GEAR;
+            float gx = (g.x0 + g.x1) / 2f;
+            if (!onCam(cam, gx, 5)) continue;
+            float bob = (float) Math.sin(time * 2.4f + gx) * 0.3f;
+            p.setColor(0xB0101420); p.setStyle(Paint.Style.FILL);
+            cv.drawOval(new RectF((gx - 2.6f) * C, (groundY - 13.6f + bob) * C, (gx + 2.6f) * C, (groundY - 8.4f + bob) * C), p);
+            drawCharFigure(cv, ch, gx, groundY - 8.8f + bob, 4.4f, true);
         }
         // ground: pit shafts first, then each solid segment
         float prevEnd = 0;
@@ -4847,7 +6157,7 @@ public class GameView extends View {
         for (Block b : blocks) { if (onCam(cam, b.x, 3)) drawBlock(cv, b); }
         for (CoinP cp : coinPs) if (!cp.got && onCam(cam, cp.x, 1)) drawCoinAt(cv, cp.x, cp.y);
         for (Power pw : powers) if (!pw.got && onCam(cam, pw.x, 3)) drawPower(cv, pw);
-        for (IconSpot s : spots) { if (onCam(cam, s.x, 5)) drawIconSpot(cv, s); }
+        for (IconSpot s : spots) { if (onCam(cam, s.x - 4, 9)) drawIconSpot(cv, s); }
         if (onCam(cam, flagX, 5)) drawFlagAt(cv, flagX, flagY);
         if (edit) drawStartMarker(cv, startX, startY);
         for (Enemy e : enemies) {
@@ -4862,6 +6172,7 @@ public class GameView extends View {
                 textPx(cv, e.bubble, bx, by + C * 0.05f, C * 1.15f, 0xFF20242E, Paint.Align.CENTER);
             }
         }
+        if (boss.present && !boss.dead && onCam(cam, boss.x, 10)) drawBoss(cv);
         for (Particle pt : parts) {
             int a = Math.max(0, Math.min(255, (int) (255 * pt.life / pt.max)));
             int col = Color.argb(a, Color.red(pt.color), Color.green(pt.color), Color.blue(pt.color));
@@ -4968,9 +6279,18 @@ public class GameView extends View {
             cv.scale(1.3f, 1.3f);
             cv.translate(-hx * C, -hy * C);
         }
-        drawHero(cv, hx, hy, hFace, frame);
+        if (heroChar == CH_PAX) drawHero(cv, hx, hy, hFace, frame);
+        else drawCharHero(cv, heroChar, hx, hy, hFace, frame);
         // v0.5: a carried shell rides overhead, above the cap
         if (carrying != null) drawTurtle(cv, hx - 2.2f, hy - 4.55f, 1, 1, 0f);
+        // v0.9: dash streaks trail Vex mid-dash
+        if (dashT > 0) {
+            for (int i = 1; i <= 3; i++) {
+                float sx = hx - dashDir * i * 1.5f;
+                rect(cv, sx - 0.8f, hy - 3.6f, 1.6f, 0.35f, 0xAA7FE9FF);
+                rect(cv, sx - 0.6f, hy - 2.2f, 1.2f, 0.3f, 0x77FF2FB3);
+            }
+        }
         // v0.5: Star Spark aura ring
         if (starT > 0) {
             p.setColor(0xFFFFD23F); p.setStyle(Paint.Style.STROKE);
@@ -4995,7 +6315,7 @@ public class GameView extends View {
         if (aiMode == 3 && teaserVeil > 0)   // v0.6.1: teaser switch cross-fade (attract)
             rectPx(cv, 0, 0, W, viewH, Color.argb((int) (0xC8 * teaserVeil), 4, 6, 16));
         if (aiMode == 1) text(cv, "AUTO-PLAY WATCH - TOUCH TO STOP", COLS / 2f, 6.6f, 1.2f, 0xFF2EC4B6, Paint.Align.CENTER);
-        else if (aiMode == 3) text(cv, "TEASER - WORLD " + (curLevel / 4 + 1) + "-" + (curLevel % 4 + 1) + " - " + LEVELS[curLevel].name.toUpperCase(Locale.US) + " - TOUCH TO PLAY", COLS / 2f, 6.6f, 1.0f, 0xFF2EC4B6, Paint.Align.CENTER);
+        else if (aiMode == 3) text(cv, "TEASER - WORLD " + (curLevel / 4 + 1) + "-" + (curLevel % 4 + 1) + " - " + LEVELS[curLevel].name.toUpperCase(Locale.US) + " - " + CAST_NAMES[designChar(curLevel)] + " - TOUCH TO PLAY", COLS / 2f, 6.6f, 1.0f, 0xFF2EC4B6, Paint.Align.CENTER);
         else if (aiMode >= 2) text(cv, "DEMO - TOUCH TO PLAY", COLS / 2f, 6.6f, 1.2f, 0xFF2EC4B6, Paint.Align.CENTER);
         else if (testMode) text(cv, "TEST MODE", COLS / 2f, 6.6f, 1.2f, 0xFFFF9F1C, Paint.Align.CENTER);
         drawDeck(cv);
@@ -5235,6 +6555,29 @@ public class GameView extends View {
             rect(cv, cx, top + 0.7f, cw, s.y - top - 0.7f, d.dirtA);
         }
     }
+    /** v0.9: a climb-wall column — dark stone with a glowing vine and rungs,
+     *  so "Nova can climb this" reads instantly. */
+    void drawClimbWall(Canvas cv, float x0, float top, float x1, float bot) {
+        rect(cv, x0, top, x1 - x0, bot - top, 0xFF3A4152);
+        rect(cv, x0, top, 0.35f, bot - top, 0xFF59637A);
+        rect(cv, x1 - 0.35f, top, 0.35f, bot - top, 0xFF59637A);
+        for (float ry = top + 1.6f; ry < bot - 0.6f; ry += 2.6f) {
+            rect(cv, x0 + 0.5f, ry, x1 - x0 - 1f, 0.42f, 0xFFB8860B);   // rung
+            rect(cv, x0 + (x1 - x0) / 2f - 0.14f, ry - 1.1f, 0.28f, 1.1f, 0xFF37E0C8);   // vine segment
+        }
+        rect(cv, x0 - 0.25f, top - 0.5f, x1 - x0 + 0.5f, 0.5f, 0xFF59637A);   // cap
+    }
+    /** v0.9: crack lines over a cracked floor panel (it still holds — until
+     *  Gearbeard pounds it). */
+    void drawCracks(Canvas cv, Plat pl) {
+        int col = 0xFF2A1A10;
+        float y = pl.y + 0.55f;
+        rect(cv, pl.x + pl.w * 0.18f, y, pl.w * 0.2f, 0.22f, col);
+        rect(cv, pl.x + pl.w * 0.36f, y + 0.28f, 0.22f, 0.5f, col);
+        rect(cv, pl.x + pl.w * 0.52f, y, pl.w * 0.16f, 0.22f, col);
+        rect(cv, pl.x + pl.w * 0.66f, y + 0.28f, 0.22f, 0.45f, col);
+        rect(cv, pl.x + pl.w * 0.78f, y, pl.w * 0.12f, 0.22f, col);
+    }
     void drawSolid(Canvas cv, float x, float y) {
         rect(cv, x, y, 3, 3, 0xFF5A6272);
         rect(cv, x + 0.2f, y + 0.2f, 2.6f, 2.6f, 0xFF79839A);
@@ -5424,26 +6767,30 @@ public class GameView extends View {
             }
         }
     }
+    /** v0.9: app icons are CLOUDS in the sky band above the course — a soft
+     *  two-tone pixel puff with the icon centred on it, a gentle bob and a
+     *  slow +-1 cell drift. Clouds are NOT platforms: nothing collides with
+     *  them, and the course below stays clean. The notification badge rides
+     *  the cloud. (In the editor the same draw shows where the cloud will
+     *  float, so placement is WYSIWYG in x.) */
     void drawIconSpot(Canvas cv, IconSpot s) {
-        float bob = (float) Math.sin(time * 2.2f + s.x * 1.7f) * 0.35f;
+        float cx = cloudX(s), cy = s.cloudY + cloudBob(s);
         float size = 4.3f;
-        float ix = s.x - size / 2f, iy = s.y + bob - size - 0.55f;
-        p.setColor(0x55FFD23F); p.setStyle(Paint.Style.FILL);
-        cv.drawOval(new RectF((s.x - 2.5f) * C, (s.y - 0.5f) * C, (s.x + 2.5f) * C, (s.y + 0.3f) * C), p);
-        // v0.6 polish: a soft pulsing glow ring around the pedestal, so the
-        // app icons read as collectibles waiting to be picked up
-        float pr = 2.85f + (float) Math.sin(time * 3f + s.x * 1.3f) * 0.22f;
-        int pa = 90 + (int) (60 * (0.5f + 0.5f * (float) Math.sin(time * 3f + s.x * 1.3f)));
-        p.setColor(Color.argb(pa, 255, 210, 63)); p.setStyle(Paint.Style.STROKE);
-        p.setStrokeWidth(Math.max(1.5f, C * 0.09f));
-        cv.drawOval(new RectF((s.x - pr) * C, (s.y - 0.62f) * C, (s.x + pr) * C, (s.y + 0.42f) * C), p);
-        p.setStyle(Paint.Style.FILL);
+        // soft shadow under the puff
+        rect(cv, cx - 3.6f, cy + 1.7f, 7.2f, 0.8f, 0x22000000);
+        // the puff: two-tone pixel cloud
+        rect(cv, cx - 3.9f, cy - 0.6f, 7.8f, 2.2f, 0xFFF4F9FF);
+        rect(cv, cx - 2.6f, cy - 1.5f, 5.2f, 1.1f, 0xFFFFFFFF);
+        rect(cv, cx - 3.9f, cy + 1.15f, 7.8f, 0.5f, 0xFFC9D9EE);
+        rect(cv, cx - 1.2f, cy - 2.15f, 2.6f, 0.75f, 0xFFFFFFFF);
+        // the app icon, centred on the puff
+        float ix = cx - size / 2f, iy = cy - size / 2f - 0.25f;
         if (s.app.icon != null) {
             cv.drawBitmap(s.app.icon, null, new RectF(ix * C, iy * C, (ix + size) * C, (iy + size) * C), null);
         } else {
             rect(cv, ix, iy, size, size, th().accent);
         }
-        int nb = notifCountFor(s.app.pkg);   // v0.8: unread badge on the pedestal icon
+        int nb = notifCountFor(s.app.pkg);   // v0.8 badge, now riding the cloud
         if (nb > 0) drawBadge(cv, (ix + size) * C - C * 0.25f, iy * C + C * 0.35f, nb);
         float tw = (time * 1.4f + s.x) % 1.4f;
         if (tw < 0.7f) {
@@ -5453,8 +6800,8 @@ public class GameView extends View {
         String lbl = s.app.label.length() > 11 ? s.app.label.substring(0, 11) : s.app.label;
         tp.setTextSize(C * 0.92f);
         float lw = tp.measureText(lbl);
-        rectPx(cv, (s.x * C) - lw / 2 - 4, (iy + size + 0.25f) * C, lw + 8, C * 1.15f, 0x99000000);
-        text(cv, lbl, s.x, iy + size + 1.25f, 0.92f, 0xFFFFFFFF, Paint.Align.CENTER);
+        rectPx(cv, (cx * C) - lw / 2 - 4, (cy + 2.05f) * C, lw + 8, C * 1.15f, 0x99000000);
+        text(cv, lbl, cx, cy + 3.05f, 0.92f, 0xFFFFFFFF, Paint.Align.CENTER);
     }
 
     /** Small rotating brass gear (decorative), centre/radius in cells. */
@@ -5676,10 +7023,13 @@ public class GameView extends View {
         rectPx(cv, pbX, pbY, pbW * frac, pbH, th().accent);
         for (int sIdx = 1; sIdx < 5; sIdx++) rectPx(cv, pbX + pbW * sIdx / 5f - 1, pbY, 2, pbH, 0xFF9FB6D8);
         float dotX = pbX + pbW * frac;
-        // v0.6 polish: the progress marker is a mini Pax head (teal cap + face)
-        rectPx(cv, dotX - C * 0.34f, pbY + pbH * 0.18f, C * 0.68f, C * 0.52f, 0xFFF2C49B);
-        rectPx(cv, dotX - C * 0.42f, pbY - C * 0.30f, C * 0.84f, C * 0.34f, paxCapColor());
-        rectPx(cv, dotX - C * 0.52f, pbY + C * 0.02f, C * 1.04f, C * 0.16f, paxCapColor());
+        // v0.6 polish: the progress marker is a mini hero head — v0.9: tinted
+        // for whoever is playing (Pax keeps his styled cap colour)
+        int headCol = heroChar == CH_BOLT ? 0xFF37E0C8 : heroChar == CH_NOVA ? 0xFFF59E42
+                : heroChar == CH_GEAR ? 0xFF3E9B4F : heroChar == CH_VEX ? 0xFF5A2E8C : paxCapColor();
+        rectPx(cv, dotX - C * 0.34f, pbY + pbH * 0.18f, C * 0.68f, C * 0.52f, heroChar == CH_BOLT ? 0xFFB9C4CC : 0xFFF2C49B);
+        rectPx(cv, dotX - C * 0.42f, pbY - C * 0.30f, C * 0.84f, C * 0.34f, headCol);
+        rectPx(cv, dotX - C * 0.52f, pbY + C * 0.02f, C * 1.04f, C * 0.16f, headCol);
         rectPx(cv, pbX + pbW - C * 0.55f, pbY - C * 0.85f, C * 0.28f, C * 0.85f, 0xFFD8DEE8);
         rectPx(cv, pbX + pbW - C * 0.27f, pbY - C * 0.85f, C * 0.85f, C * 0.5f, 0xFFFFD23F);
     }
@@ -5728,7 +7078,14 @@ public class GameView extends View {
             case O_DECOR: { Prop pr = new Prop(); pr.x = o.x; pr.y = o.y; pr.type = o.variant; pr.ph = o.x; drawProp(cv, pr, zone); break; }
             case O_APP: {
                 AppEntry a = dragApp != null ? dragApp : armedApp;
-                if (a != null) { IconSpot s = new IconSpot(); s.app = a; s.x = o.x; s.y = o.y; drawIconSpot(cv, s); }
+                if (a != null) { IconSpot s = new IconSpot(); s.app = a; s.x = o.x; s.y = o.y; s.cloudY = cloudYFor(o.x); drawIconSpot(cv, s); }   // v0.9: cloud at the sky band
+                break;
+            }
+            case O_CLIMB: drawClimbWall(cv, o.x, o.y, o.x + o.w, o.y + o.variant); break;
+            case O_CRACK: {
+                Plat cp = new Plat(); cp.x = o.x; cp.y = o.y; cp.w = o.w; cp.cracked = true;
+                drawPlatform(cv, cp, d);
+                drawCracks(cv, cp);
                 break;
             }
             case O_FLAG: drawFlagAt(cv, o.x, o.y); break;

@@ -563,6 +563,110 @@ the feature quietly hides and the game runs exactly as before.
   system brightness when the write-settings grant exists (otherwise tapping
   it opens that grant screen), AIRPLANE opens its settings page.
 
+## v0.9 — CHARACTER SELECT + ABILITIES, HAND-DESIGNED LEVELS, ICON CLOUDS, FINAL BOSS (2026-12-07)
+
+### The cast is playable — all five heroes
+
+Tap a hero on the start screen's cast row (or MAP → CAST) to choose your
+player; the choice persists (`char` pref) and the map marker becomes that
+hero. Pax keeps his bitmap sprites; Bolt, Nova, Gearbeard and Vex are
+code-drawn pixel sprites in the same family. Everyone shares the hero
+physics box — what differs is ONE special ability each:
+
+| Hero | Ability | Controls | Numbers |
+|------|---------|----------|---------|
+| PAX | **Double Jump** | press A again mid-air | 2nd jump at 85% power, horizontal speed × 0.55 — a height tool: ~11.6 high / ~17 long |
+| BOLT | **Hover Jets** | hold A while falling | fall capped at 6 cells/s for up to 2.2 s (meter refills on landing); also immune to FIRE VENTS (metal body) — not spikes/lava |
+| CAPTAIN NOVA | **Wall Climb** | press toward a wall (solids, blocks, CLIMB WALL columns) | climbs at 7 cells/s, ▼ slides down at 9, jump while climbing = wall jump away; +12% run speed |
+| GEARBEARD | **Shell Guard + Ground Pound** | hold ▼ on the ground / press ▼ mid-air | guard blocks ALL enemy-contact damage (hazards/pits still hurt); the pound falls at 44+ cells/s, breaks CRACKED FLOOR panels, and pounds count as stomps |
+| VEX | **Air Dash** | press B | 0.25 s at 30 cells/s, gravity suspended, passes through enemies unharmed; one air dash per jump, 0.6 s ground cooldown. B still picks up/throws shells first when a shell is in reach — the dash only fires when no shell claims the press |
+
+### Hand-designed levels
+
+The procedural scatter is gone: every level is an AUTHORED design
+(`DES_RUNS`/`DES_PITS` ground plans + a per-level feature script in
+`authorLevel`) — tiered routes using the full window height, sky routes,
+coin arcs, a secret or high route in most levels, and a difficulty curve
+(gentle 1–4, one new mechanic each in 5–8, required heroes from 6 on,
+gauntlets at 18–20). Five levels have a **gate** — a feature only one
+hero's ability passes. A small floating face of the owning hero marks
+each gate in-world, and the intro card names NEEDS/RECOMMENDED: if a
+required hero isn't picked, the card won't start until you tap the right
+hero right there on the card.
+
+| # | Level | Needs | Rec. | The idea |
+|---|-------|-------|------|----------|
+| 1 | First Steps Field | — | — | Tutorial meadow: three small pits, first turtles, first power-up, one coin tier |
+| 2 | Breezy Brick Hills | — | Pax | Brick hills: bridge and spring aids, first sky route, hopper intro |
+| 3 | Turtle Trot Trail | — | Gearbeard | Shell arena: a long flat turtle playground — stomp, kick, carry; guard practice |
+| 4 | Plains Gatehouse | — | Pax | Mixed aids, first saw, charger patrol, layered tiers |
+| 5 | Glowcap Grotto | — | Bolt | Cavern intro: fire vents to time, ferry crossings, mover aid |
+| 6 | Copper Wire Deep | **BOLT** | — | The hover gap: a 26-wide chasm only hover jets cross |
+| 7 | Battery Basement | — | Vex | Charger country, conveyor rides, spring chains |
+| 8 | Crystal Capacitor | — | Nova | Saw runs under a spring-fed sky route; the sneaky line is up high |
+| 9 | Cloudstep Climb | **NOVA** | — | The climb shaft: a 15-high wall, then walk its roof over the pit |
+| 10 | Balloon Byte Bridge | — | Bolt | Mover ferries and a high sky route over long pits |
+| 11 | Storm Coil Spires | — | Pax | Winged flocks, spring chains, double-tier platforms |
+| 12 | Aurora Airship Deck | **GEARBEARD** | — | The cracked deck: pound through to the lower route and spring out |
+| 13 | Brass Boiler Run | — | Bolt | Vent fields (Bolt walks them), saws, hot conveyor lines |
+| 14 | Piston Pit | — | Nova | Vertical movers, stacked tiers, spring shortcuts |
+| 15 | Clockwork Catacombs | **VEX** | — | The dash chasm: 19 wide, nothing to land on — dash it |
+| 16 | The Great Flywheel | — | Gearbeard | Gear-bot patrols, conveyor loops, hard mixed pits |
+| 17 | Starlight Ramparts | **PAX** | — | The high ledge: a floating plat at 9 high only a double jump reaches |
+| 18 | Comet Courtyard | — | Vex | Gauntlet: every aid type, dense patrols, no free rides |
+| 19 | Nexus Throne Steps | — | Bolt | The hardest road: wide pits, saws, chargers, thin tiers |
+| 20 | Final Star Gate | — | — | Gauntlet run, then KING GEAR's arena |
+
+**Gate reach math** (verified in `hidden_files/verify_gen.py` /
+`verify_ai.py`): single jump ~14.8 long / 6.75 high · double jump ~17 /
+11.6 · dash total ~22.3 · hover ~26 flat / ~31 off a +2 step · climb =
+any height on a climb surface. The hover gap (26) beats dash-from-step
+(~23.5); the climb wall (15) beats double-jump height (11.6) and its pit
+(18) beats double-jump range (17); the pound gate's open second half (16)
+beats base range (14.8); the dash chasm (19) beats base and double; the
+double-jump gate is 23 wide with the landing plat at 9 high (dash is
+horizontal-only and 22.3 < 23). Known cheeses, accepted by design: Bolt's
+hover can also cross the dash chasm and the climb pit, and double/dash/
+hover can cross the pound gate's second half — the gates block the
+*designed* route for everyone else, and the intro card + teasers teach
+the intended hero.
+
+**Teasers teach**: the start-screen intro movie and map attract/demo run
+each level with its DESIGNED hero (required ?? recommended ?? Pax), and
+the teaser caption names them — "TEASER - WORLD 2-2 - BOLT" — so watching
+is the hint for who to use. Builder WATCH/TEST play your selected hero.
+
+### Icon clouds
+
+App icons no longer sit on pedestals in the course: they float as
+**clouds** in the sky band (top ~16–28% of the view), spread along the
+level, bobbing and drifting ±1 cell, with the label and the notification
+badge riding the cloud. Clouds are not platforms — nothing collides with
+them — and the tap target is generous. The builder shows the cloud glyph
+at the sky band too, so placement is WYSIWYG in x.
+
+### Final boss — KING GEAR (Level 20)
+
+Past the gauntlet, an arena: crossing the trigger slams a gate of blocks
+down behind you and King Gear wakes — a Gear-Bot at 2× size with a crown
+and 3 crown-pip HP. He walks, telegraphs (watch the shake), then CHARGES;
+the wall stuns him for 3 s. Hurt him ONLY by stomping him while stunned
+or hitting him with a sliding shell (every 2 cycles he hops and drops
+two fresh shells — that's your ammo). Each hit makes him faster. Contact
+with an unstunned King Gear hurts (Gearbeard's guard and Vex's dash
+still work). Beat him and the flag wall crumbles. The demo AI fights him
+the same simple way: stomp the stun, kick shells at the walk, dodge the
+charge.
+
+### Builder additions
+
+Two new library objects: **CLIMB WALL** (BLOCKS tab; variant cycles its
+height 6→21) and **CRACKED FLOOR** (LAND tab; resizable). Both work in
+custom levels for fun — customs have no required-hero concept. One-time
+migration: saved customs that still match the OLD v0.8 seeded layout are
+replaced by the new designs on first v0.9 launch; genuinely edited
+customs survive.
+
 ## v0.1 scope vs roadmap
 
 In v0.1: load screen, world map + progression, full level engine, reactive
