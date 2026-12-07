@@ -31,7 +31,7 @@ public class Snd {
     // ---- SFX ids ----
     public static final int JUMP = 0, COIN = 1, STOMP = 2, KICK = 3, BUMP = 4,
             SPRING = 5, POWER = 6, HEART = 7, HURT = 8, PIT = 9, FANFARE = 10,
-            TAP = 11, PAUSE = 12;
+            TAP = 11, PAUSE = 12, WHOOSH = 13;   // v1.6: the warp-tube ride (§5.1)
     /** Shell-kill combo blips: KILL0 + 0..5, pitch rises with the chain. */
     public static final int KILL0 = 20;
     private static final int NSFX = 32;
@@ -236,6 +236,22 @@ public class Snd {
         sfxBuf[PIT] = tone(820, 55, 0.55, 1, 0.55, 0, 16);
         sfxBuf[FANFARE] = seq(new int[]{60, 64, 67, 72, -1, 67, 72, 72, 76, 79, 84}, 0.095, 0, 0.45);
         sfxBuf[TAP] = tone(1250, 1250, 0.045, 1, 0.3, 0, 17);
+        // v1.6 whoosh: a filtered-noise sweep that dives as it fades —
+        // the warp tube swallowing (and spitting out) the hero.
+        {
+            int n = (int) (SR * 0.38); short[] b = new short[n];
+            long seed = 1234567L; double lp = 0;
+            for (int i = 0; i < n; i++) {
+                double t = i / (double) n;
+                seed = (seed * 1103515245L + 12345L) & 0x7fffffffL;
+                double noise = seed / (double) 0x40000000 - 1.0;
+                double k = 0.04 + 0.30 * t;   // the filter opens as the sweep falls
+                lp += k * (noise - lp);
+                double env = Math.sin(Math.PI * Math.min(1, t * 1.15)) * (1 - t * 0.55);
+                b[i] = (short) (lp * env * 0.85 * 30000);
+            }
+            sfxBuf[WHOOSH] = b;
+        }
         sfxBuf[PAUSE] = seq(new int[]{79, 74}, 0.06, 0, 0.35);
         for (int k = 0; k < 6; k++) {
             double f = 480 * Math.pow(2.0, k * 2.0 / 12.0);

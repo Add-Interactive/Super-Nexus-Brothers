@@ -1731,3 +1731,136 @@ outside tap. Both land here, plus one drive-by fix.
   (`pax_run1..6/fall/skid/flip`, `bolt_run1..6/fall/skid/hover`,
   `nova_run1..6/fall/skid/climb`, `gearbeard_run1..6/fall/skid/guard/pound`,
   `vex_run1..6/fall/skid/dash` in `app/res/drawable-nodpi/`).
+
+## v1.6 — GEAR & GATES, PHASE D: SUB-BOSSES II + WARP TUBES — THE EXPANSION COMPLETES (2026-12-07)
+
+Phase D closes GEAR_AND_GATES_DESIGN: the last two sub-bosses, the warp
+tubes, and the King Gear synergy verification. Final tallies for the
+expansion: **gear 8/8 earnable, shards 20/20 live (Crown tier
+reachable), tubes 3 in-level pairs + 3 world links, bosses 5** (King
+Gear + Brambleback + Voltclaw + Galehawk + The Forgemaster). All five
+verification harnesses pass, extended for Phase D.
+
+### GALEHAWK (L12, HP 6) — the flying boss (§2.3)
+- **Config row locked**: HP 6, body 5.5×5.3, draw 5.3, patrol 5.5,
+  dive 24, telegraph 0.8, crash stun 3.0. Rendered `gale_*` sprites
+  (WIRING §3: walk frames are the fly frames, landed taunt = idle,
+  stunned/defeat anchored on the deck — the crash slams him to it).
+- **Flight**: a sine patrol across the arena top (baseline 11 cells up,
+  ±1.5 bob); the telegraph trigger is the shared proximity rule, gated
+  to the low half of the bob so a dive always starts readable. The
+  **dive** (state 2) swoops at 24 cells/s, descending to deck level at
+  30/s. His projected shadow stays on the deck — it IS the dive
+  telegraph. Floor shells pass under him while he's airborne; only the
+  taunt, the crash and the low swoop are shellable.
+- **The deck mast** stands mid-lane. A swoop whose line crosses the
+  mast centre low **clips it: CRASH — the FLARED stun (3.0s)**. Every
+  3rd completed dive cycle he lands instead for the **TAUNT** (2.6s,
+  GOLD core, grounded — the guaranteed shell window). A deck turtle
+  walks the lane as the renewable shell supply, plus the staged perch
+  shell.
+- **WIND GUSTS**: a 9s scheduler — 1s of streamer warning (the mast-top
+  ribbons tremble in the coming direction), then a 3s gust at
+  9 cells/s², direction alternating per gust. Gusts push the HERO only
+  (never shells or enemies), past the run cap to 25 — riding one is a
+  tool. **Gearbeard's guard anchors him outright**; the mast's lee
+  shelters a grounded hero. (Adaptation, stated plainly: the design's
+  calm under-deck lane becomes the mast lee + guard anchor here — the
+  authored deck is one flat lane with no under-passage.)
+- **Drops the DRIFT FEATHER** (the standard earned chest on the arena
+  floor). Zone 3's nook shard rides his right perch — live.
+
+### THE FORGEMASTER (L16, HP 7) — the flare cycle (§2.4)
+- **Config row locked**: HP 7, walk 3.8, charge 26, telegraph 0.65,
+  stun 2.6. Rendered `forge_*` sprites (the ring ~1.0 aspect at 5.3
+  cells; core anchor = the ring hub (0.50, 0.50) every pose). His
+  phases (7→4→2 HP) drive ONLY the flare clock and the Gear Toss
+  unlock — walk/charge/stun stay the config row's, and his cycle
+  cadence is the generic one (Gear Drop hop every 2nd cycle).
+- **THE FLARE**: a heat gauge under his HP bar fills over 12s (11s in
+  phase 2, 10s in phase 3); the last 2s pulse red with warning puffs at
+  the floor seams; then the floor BURNS for 1.6s — hazard-class (Aegis
+  may absorb the one hit; the guard never blocks hazard flame) —
+  except the **two marked grates** at the arena floor's third-points,
+  the perch plats, and the air itself. **Leo and Furnace-Charm owners
+  are vent-family immune**, exactly as at a fire vent. One hit per
+  flare.
+- **Gear Toss from phase 2**, every 2.8s while walking (his own
+  cadence; King Gear's is untouched).
+- **Drops the FURNACE CHARM**. Zone 4's nook shard rides his right
+  perch — live. **Shards are now 20/20: the Crown tier (20) is
+  reachable**, verified end-to-end in `verify_gear.py` (per-zone masks
+  0b1111 ×5, the authored-source table, the tier routing).
+
+### WARP TUBES (§5) — O_TUBE is live
+- **In-level pairs** (variant = pair id, ▲-claim to ride, the swap
+  happens at the ride veil's midpoint, 1s post-arrival ▲ cooldown):
+  **L5** (skips the ferry pit), **L11** (skips the spring-aid pit),
+  **L19** (skips the mid-tier gauntlet). An unpaired tube honestly
+  says "THIS TUBE LEADS NOWHERE (YET)".
+- **World links** (variant = 8 + link): **W0 L3↔L11, W1 L6↔L15,
+  W2 L9↔L18**. Riding enters the destination level FRESH (hearts,
+  timers and boss state all normal) and the hero emerges at the far
+  end. A link is rideable only to an already-unlocked level — otherwise
+  the plaque reads **"SEALED — CLEAR MORE LEVELS"** and the ▲ is
+  consumed. **Discovery is permanent** (a pref per end,
+  `warp_<link>_<end>`): stand at a world tube's mouth and that end is
+  found; the map then draws the link's tube icon on BOTH nodes.
+- **Guardrails, harness-asserted** (`verify_gen.py`): ≥3 cells of
+  footing at every end (ground runs, or the carrying plat for the two
+  elevated ends); the same-side-of-every-hero-gate rule — every world
+  end stands on its gate's EARNED side (W1's ends are the far landings
+  past the hover and dash gates; W2's L9 end stands atop the climb
+  shaft's own roof); no course-side tube in a finale level or inside a
+  boss arena. Two documented placements deserve their words:
+  - **W0's L3 end is VEILED** under a cracked floor panel beneath the
+    shell arena's back tier — pound the panel (Gearbeard) and the tube
+    is revealed. Its L11 end waits in the cloud vault.
+  - **W2's L18 end stands inside L18's door room** — §5.4's general
+    no-rooms guardrail vs §5.3's own placement table ("its far end
+    inside its door room (§3.4)"): the specific table wins, and the
+    exception is asserted as such in the harness. Riding W2 to L18
+    enters the level and steps through the door into the room.
+- **Builder**: TUBE is placeable; the variant cycles pair 1–4 then
+  world 1–3. In customs, in-level pairs work by variant pairing
+  (nearest same-variant partner); world variants have no link table to
+  ride in a custom and behave as unpaired — stated on the placement
+  toast.
+- Tubes draw per zone (Plains green, Caverns copper, Sky white-gold,
+  Depths iron, Castle star-silver); a found world link wears a gold
+  rim. A synthesized WHOOSH (Snd id 13) plays on the claim and the
+  emergence.
+
+### King Gear synergy (§2.5) — verified, not assumed
+- His config row and phase numbers are byte-identical to v1.1
+  (asserted in both `verify_gen` and `verify_ai`).
+- **No gear in the boss damage path**: `gearOn` appears nowhere in
+  bossHit / startDying / bossDie (harness-parsed).
+- The softening is structural and shared: the Furnace Charm exempts
+  its owner from King Gear's phase-3 floor vents through the SAME
+  `checkHazards` vent branch as every vent; the Second-Star Anchor
+  stays excluded in every boss arena (`boss.present && boss.active`
+  gate on the pit respawn). An ungeared player faces him exactly as
+  specced.
+
+### Migration
+- L12/L16 were re-authored in their boss segments only (arena +
+  approach); every other call is untouched. The seeded-save migration
+  follows the Phase C pattern: `genBossesD`/`genTubes` flags reproduce
+  the exact v1.5 layout, and a stored custom equal to it is retired so
+  the Phase D layout takes over. Genuinely edited files never match
+  and survive; files with rooms are never retired.
+
+### Verification
+- All five harnesses pass: `verify_gen` (Phase D block: config rows
+  locked, arena geometry, gust/flare literals, the 11-end tube table
+  with footing + gate-side assertions), `verify_gear` (shard economy
+  20/20 + warp discovery/lock round-trips), `verify_ai` (Phase D
+  survivability + the §2.5 synergy checks), `verify_migration`,
+  `verify_enemy_physics`. King Gear / Brambleback / Voltclaw config
+  rows are locked byte-for-byte; their fight code paths are unchanged.
+- Jeff's local-git tab grows by the 14 Phase D sprites (`gale_*` ×7,
+  `forge_*` ×7 in `app/res/drawable-nodpi/`).
+- Note on size: the APK is 24,235,335 bytes — the sub-boss art set
+  (all four bosses) ships as height-512 renders; the growth is the
+  art, not the code.

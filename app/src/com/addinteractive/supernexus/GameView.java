@@ -180,8 +180,8 @@ public class GameView extends View {
             // v1.2 (GEAR & GATES Phase A): types 24-27 join the format; the
             // custom-JSON parser clamp rises to O_SHARD. Doors/tubes/shards
             // were placeable PROPS in Phase A; v1.3 Phase B makes doors,
-            // shards and chests (28) live (tubes stay props until Phase D);
-            // the gear gate is fully live (see gearRects).
+            // shards and chests (28) live; v1.6 Phase D makes tubes live
+            // too (see TubeR); the gear gate is fully live (see gearRects).
             O_DOOR = 24, O_TUBE = 25, O_GEAR_GATE = 26, O_SHARD = 27,
             O_CHEST = 28;   // v1.3 PHASE B: reward chest (variant: 0 gear / 1 shard / 2 spark / 3 coins; rng = gear idx / shard bit / coin count)
     // v0.9 playable cast (index = prefs "char" / CAST_NAMES order)
@@ -323,10 +323,11 @@ public class GameView extends View {
         // v1.2 Phase A: the gear gate (BLOCKS; variant = gear index, cycled
         // like any variant) + door/tube/shard props (SPECIAL).
         // v1.3 Phase B: doors are LIVE (variant = room id; select one and
-        // tap ROOM to build its room); tubes stay props until Phase D.
+        // tap ROOM to build its room). v1.6 Phase D: tubes are LIVE
+        // (variant = pair id 0-3, or world link 8-10).
         LIB.add(li(CAT_BLOCKS, O_GEAR_GATE, 0, 3, "GEAR GATE"));
         LIB.add(li(CAT_SPECIAL, O_DOOR, 0, 3, "DOOR"));
-        LIB.add(li(CAT_SPECIAL, O_TUBE, 0, 3, "TUBE (PHASE D)"));
+        LIB.add(li(CAT_SPECIAL, O_TUBE, 0, 3, "TUBE"));
         LIB.add(li(CAT_SPECIAL, O_SHARD, 0, 2, "STAR SHARD"));
         LIB.add(li(CAT_SPECIAL, O_CHEST, 0, 3, "CHEST"));
     }
@@ -639,11 +640,13 @@ public class GameView extends View {
      *  solids. Damage language is his CORE: gold = shells only, flared
      *  (st 3 / st 6) = shells + stomps, dark (st 7 / st 8) = nothing.
      *  v1.4 (GEAR_AND_GATES §2.0): the class is CONFIGURED, not forked —
-     *  one Boss, three configs (BOSS_CFG). King Gear is the config with
+     *  one Boss, five configs (BOSS_CFG). King Gear is the config with
      *  everything on: his phase table (bossPhase + the four tuning
      *  helpers) still keys off cfg 0 exactly as v1.1 shipped, and the
      *  sub-bosses run a single phase at their table row. Sub-only states:
-     *  11 OVERCHARGE (Voltclaw's charge-up, §2.2). */
+     *  11 OVERCHARGE (Voltclaw's charge-up, §2.2), 12 TAUNT + 13 RISE
+     *  (Galehawk's landed taunt and his climb back to the patrol line,
+     *  §2.3 — v1.6). */
     class Boss {
         boolean present = false, active = false, dead = false;
         float x = 0f, vy = 0f, dir = 1f, stT = 0f, invulnT = 0f, legPh = 0f, yOff = 0f;
@@ -664,6 +667,14 @@ public class GameView extends View {
         float bodyW = 8f, bodyH = 7f, drawH = 7.9f;
         float ocT = 14f;              // Voltclaw: seconds of scuttle between overcharges (§2.2)
         float vineT = 6f;             // Brambleback: seconds between vine pairs (§2.1)
+        // v1.6 Phase D signature state (§2.3/§2.4)
+        int galeCycles = 0;           // Galehawk: dives flown — every 3rd lands the taunt
+        float gustT = 0f;             // Galehawk: the 9s gust-scheduler clock
+        float windForce = 0f;         // Galehawk: signed gust accel on the hero (0 = calm)
+        boolean windWarn = false;     // Galehawk: the 1s streamer warning before a gust
+        float mastX = -999f;          // Galehawk: the deck mast's left edge (authored)
+        float heatT = 0f, flareT = 0f;   // Forgemaster: heat gauge fill / flare burn time
+        boolean flareHit = false;     // Forgemaster: this flare already bit (one hit per flare)
         float top() { return groundY - bodyH; }
         float cx() { return x + bodyW / 2f; }
     }
@@ -673,15 +684,17 @@ public class GameView extends View {
     // Gear — his walk/charge/tele/stun columns hold his PHASE-1 row for
     // the record; his live numbers come from the phase helpers below
     // (unchanged v1.1), never from this table. Sub-boss rows are live.
-    static final int BOSS_KG = 0, BOSS_BRAMBLE = 1, BOSS_VOLT = 2;
+    static final int BOSS_KG = 0, BOSS_BRAMBLE = 1, BOSS_VOLT = 2, BOSS_GALE = 3, BOSS_FORGE = 4;
     static final float[][] BOSS_CFG = {
         {9f, 8f,   7f,   7.9f, 3.4f, 24f, 0.7f, 3.0f},   // 0 KING GEAR (phase table governs)
         {5f, 5.5f, 5.3f, 5.3f, 3.0f, 20f, 0.8f, 3.2f},   // 1 BRAMBLEBACK (§2.1)
         {6f, 5.5f, 5.3f, 5.3f, 4.4f, 24f, 0.7f, 2.8f},   // 2 VOLTCLAW (§2.2)
+        {6f, 5.5f, 5.3f, 5.3f, 5.5f, 24f, 0.8f, 3.0f},   // 3 GALEHAWK (§2.3: patrol 5.5, dive 24, tele 0.8, crash stun 3.0)
+        {7f, 5.5f, 5.3f, 5.3f, 3.8f, 26f, 0.65f, 2.6f},   // 4 FORGEMASTER (§2.4)
     };
-    static final String[] BOSS_NAME = {"KING GEAR", "BRAMBLEBACK", "VOLTCLAW"};
-    static final String[] BOSS_SUB = {"THE CLOCKWORK TYRANT", "THE THORNBACK TORTOISE", "THE CAPACITOR CRAB"};
-    static final String[] BOSS_ROAR = {"GRAAAH!", "GRRRR!", "BZZT!"};
+    static final String[] BOSS_NAME = {"KING GEAR", "BRAMBLEBACK", "VOLTCLAW", "GALEHAWK", "THE FORGEMASTER"};
+    static final String[] BOSS_SUB = {"THE CLOCKWORK TYRANT", "THE THORNBACK TORTOISE", "THE CAPACITOR CRAB", "THE TEMPEST ENGINE", "KEEPER OF THE FLYWHEEL"};
+    static final String[] BOSS_ROAR = {"GRAAAH!", "GRRRR!", "BZZT!", "SKREEE!", "CLANG!"};
     void bossApplyCfg(int cfg) {
         boss.cfg = cfg;
         boss.maxHp = (int) BOSS_CFG[cfg][0];
@@ -698,6 +711,25 @@ public class GameView extends View {
     float bossChargeSpd() { if (boss.cfg != 0) return BOSS_CFG[boss.cfg][5]; int ph = bossPhase(); return ph == 1 ? 24f : ph == 2 ? 27f : 30f; }
     float bossTeleT() { if (boss.cfg != 0) return BOSS_CFG[boss.cfg][6]; int ph = bossPhase(); return ph == 1 ? 0.7f : ph == 2 ? 0.6f : 0.55f; }
     float bossStunT() { if (boss.cfg != 0) return BOSS_CFG[boss.cfg][7]; int ph = bossPhase(); return ph == 1 ? 3.0f : ph == 2 ? 2.7f : 2.4f; }
+    /** v1.6 (§2.4): the Forgemaster's own phase read — 3/2/2 HP bands
+     *  (7 HP: phases at 4 and 2). Drives ONLY his flare clock and his
+     *  Gear Toss unlock; his walk/charge/stun stay the config row's,
+     *  and bossPhase() still returns 1 for him everywhere else (his
+     *  cycle cadence in the stun-end branch is the generic one). */
+    int forgePhase() {
+        if (boss.cfg != BOSS_FORGE) return bossPhase();
+        return boss.hp > 4 ? 1 : boss.hp > 2 ? 2 : 3;
+    }
+    /** v1.6 (§2.4): the flare cycle length — 12s, 1.0s shorter per phase. */
+    float flareCycle() { return 12f - (forgePhase() - 1); }
+    /** v1.6 (§2.4): a safe grate's span, written into out — the marked
+     *  plates at the arena floor's third-points (gate..wall span). */
+    void forgeGrate(int i, float[] out) {
+        float f0 = boss.gateX + 3f, f1 = boss.wallX;
+        float c = f0 + (f1 - f0) * (i == 0 ? 1f / 3f : 2f / 3f);
+        out[0] = c - 2f; out[1] = c + 2f;
+    }
+    final float[] grateTmpA = new float[2], grateTmpB = new float[2];   // v1.6: shared grate scratch (single-threaded UI loop)
     /** v1.1 (BOSS_DESIGN §8.1): a lobbed gear — gravity arc, shatters on
      *  floor/wall, contact-class damage (guard blocks, dash passes). */
     /** v1.1: a lobbed gear (fireGear) — a slow arc at where the hero WAS;
@@ -815,6 +847,25 @@ public class GameView extends View {
     final List<DoorR> doors = new ArrayList<>();
     final List<ShardR> shardRs = new ArrayList<>();
     final List<ChestR> chests = new ArrayList<>();
+    /** v1.6 (GEAR_AND_GATES §5): a live warp tube. variant 0..3 = an
+     *  in-level pair id — the ride swaps the hero to the OTHER tube in
+     *  this level with the same variant (pair resolved at build; an
+     *  unpaired tube honestly leads nowhere). variant >= 8 = a world
+     *  link (link = variant - 8): destLevel is the link's other level,
+     *  rideable only once that level is unlocked; discovery (found) is
+     *  permanent per end in prefs warp_<link>_<end>. veiled = hidden
+     *  behind a breakable crack panel (W0's L3 end) until the panel
+     *  breaks. */
+    static class TubeR {
+        float x, y; int variant; boolean world, found, veiled;
+        TubeR pair; int destLevel = -1, link = -1, end = 0;
+        TubeR(float x, float y, int v, boolean veil) { this.x = x; this.y = y; variant = v; veiled = veil; }
+    }
+    final List<TubeR> tubes = new ArrayList<>();
+    /** v1.6 (§5.3): the world links — W0 L3<->L11, W1 L6<->L15, W2 L9<->L18. */
+    static final int[][] WARP_LINKS = {{2, 10}, {5, 14}, {8, 17}};
+    TubeR promptTube = null, pendingTube = null;
+    float tubeFade = 0f, tubeCdT = 0f; boolean tubeSwapped = false;   // v1.6: the ride veil + the post-arrival ▲ cooldown
     List<LObj>[] srcRooms = null;      // room sources in room-local coords, set per build
     boolean curCustom = false;         // the current build came from a custom file
     boolean inRoom = false;            // the hero is inside a room strip (§3.2)
@@ -833,6 +884,8 @@ public class GameView extends View {
     int[] shardMask = new int[5];   // STAR SHARDS per zone, 4-bit (§4.1)
     boolean genSecrets = true;         // false only while reproducing the v1.2 seeded layout (migration)
     boolean genBosses = true;          // v1.4: false only while reproducing the v1.2/v1.3 seeded layouts (migration)
+    boolean genBossesD = true;         // v1.6: false only while reproducing the v1.5 seeded layout (Phase D arenas off)
+    boolean genTubes = true;           // v1.6: false only while reproducing the v1.5 seeded layout (warp tubes off)
     float courseW = 0f;                // the course's own width — par is pinned to it (§3.2)
     final List<LObj> structs = new ArrayList<>();   // stairs/slopes kept for drawing
     static class Particle { float x, y, vx, vy, life, max, size; int color; }
@@ -990,9 +1043,11 @@ public class GameView extends View {
             case 8: return 0b0001;    // L9: vault A
             case 9: return 0b0100;    // L10: door room
             case 10: return 0b0010;   // L11: vault B
+            case 11: return 0b1000;   // L12: GALEHAWK arena nook (v1.6)
             case 12: return 0b0001;   // L13: vault A
             case 13: return 0b0100;   // L14: door room
             case 14: return 0b0010;   // L15: vault B
+            case 15: return 0b1000;   // L16: FORGEMASTER arena nook (v1.6)
             case 16: return 0b0001;   // L17: vault A
             case 17: return 0b0100;   // L18: door room
             case 18: return 0b0010;   // L19: vault B
@@ -1158,11 +1213,22 @@ public class GameView extends View {
     Bitmap[] brambleBmp = new Bitmap[7], voltBmp = new Bitmap[7];
     static final int[] BRAMBLE_RES = {R.drawable.bramble_idle, R.drawable.bramble_walk1, R.drawable.bramble_walk2, R.drawable.bramble_telegraph, R.drawable.bramble_attack, R.drawable.bramble_stunned, R.drawable.bramble_defeat};
     static final int[] VOLT_RES = {R.drawable.volt_idle, R.drawable.volt_walk1, R.drawable.volt_walk2, R.drawable.volt_telegraph, R.drawable.volt_attack, R.drawable.volt_stunned, R.drawable.volt_defeat};
+    // v1.6: Phase D's pair ride the same 7-pose map (WIRING §3): Galehawk's
+    // walk frames are his fly frames, the Forgemaster's attack is his
+    // rolling charge.
+    Bitmap[] galeBmp = new Bitmap[7], forgeBmp = new Bitmap[7];
+    static final int[] GALE_RES = {R.drawable.gale_idle, R.drawable.gale_walk1, R.drawable.gale_walk2, R.drawable.gale_telegraph, R.drawable.gale_attack, R.drawable.gale_stunned, R.drawable.gale_defeat};
+    static final int[] FORGE_RES = {R.drawable.forge_idle, R.drawable.forge_walk1, R.drawable.forge_walk2, R.drawable.forge_telegraph, R.drawable.forge_attack, R.drawable.forge_stunned, R.drawable.forge_defeat};
     // v1.4: per-pose core-glow anchors (fraction of sprite w/h, origin
     // top-left) from rendered-subboss/WIRING.md §4. Voltclaw's STUNNED
     // anchor moves — his shell cracks open on top (0.53, 0.19).
     static final float[][] BRAMBLE_CORE = {{0.60f, 0.16f}, {0.60f, 0.13f}, {0.61f, 0.19f}, {0.60f, 0.16f}, {0.58f, 0.20f}, {0.62f, 0.17f}, {0.57f, 0.12f}};
     static final float[][] VOLT_CORE = {{0.27f, 0.46f}, {0.24f, 0.47f}, {0.26f, 0.42f}, {0.28f, 0.47f}, {0.26f, 0.46f}, {0.53f, 0.19f}, {0.27f, 0.46f}};
+    // v1.6: Phase D core anchors (WIRING §4). Galehawk's wind sac rides
+    // low and forward; the Forgemaster's furnace heart is the ring hub —
+    // (0.50, 0.50) in every pose by construction.
+    static final float[][] GALE_CORE = {{0.32f, 0.60f}, {0.15f, 0.77f}, {0.27f, 0.58f}, {0.13f, 0.56f}, {0.14f, 0.75f}, {0.14f, 0.75f}, {0.31f, 0.68f}};
+    static final float[][] FORGE_CORE = {{0.50f, 0.50f}, {0.50f, 0.50f}, {0.50f, 0.50f}, {0.50f, 0.50f}, {0.50f, 0.50f}, {0.50f, 0.50f}, {0.50f, 0.50f}};
     // v1.0: the RENDERED clouds (assets-src/rendered-clouds/WIRING.md) —
     // wide is the icon cloud, puff/round/long are the decorative layers,
     // bank is the NEAR bottom framing. Null at draw time = the v0.98
@@ -1348,6 +1414,7 @@ public class GameView extends View {
         setClouds(cl);
         for (int i = 0; i < 9; i++) kingBmp[i] = decode(KING_RES[i]);   // v1.1 rendered boss
         for (int i = 0; i < 7; i++) { brambleBmp[i] = decode(BRAMBLE_RES[i]); voltBmp[i] = decode(VOLT_RES[i]); }   // v1.4 sub-bosses
+        for (int i = 0; i < 7; i++) { galeBmp[i] = decode(GALE_RES[i]); forgeBmp[i] = decode(FORGE_RES[i]); }   // v1.6 sub-bosses II
     }
 
     /** v0.99: background half of the cold start. Decodes every bitmap and
@@ -1378,8 +1445,10 @@ public class GameView extends View {
                 for (int i = 0; i < 9; i++) kings[i] = decode(KING_RES[i]);
                 final Bitmap[] brambles = new Bitmap[7], volts = new Bitmap[7];   // v1.4 sub-bosses ride the same thread
                 for (int i = 0; i < 7; i++) { brambles[i] = decode(BRAMBLE_RES[i]); volts[i] = decode(VOLT_RES[i]); }
+                final Bitmap[] gales = new Bitmap[7], forges = new Bitmap[7];   // v1.6 sub-bosses II ride the same thread
+                for (int i = 0; i < 7; i++) { gales[i] = decode(GALE_RES[i]); forges[i] = decode(FORGE_RES[i]); }
                 final List<AppEntry> freshApps = queryApps();
-                post(() -> applyDeferredInit(bg, map, heroes, ports, anims, turtle, shell, clouds, kings, brambles, volts, freshApps));
+                post(() -> applyDeferredInit(bg, map, heroes, ports, anims, turtle, shell, clouds, kings, brambles, volts, gales, forges, freshApps));
             }, "snb-init").start();
         } catch (Throwable t) {
             deferredInitDone = true;
@@ -1394,7 +1463,7 @@ public class GameView extends View {
      *  slots get their system defaults now), sections rebuilt. */
     void applyDeferredInit(Bitmap[] bg, Bitmap map, Bitmap[][] heroes, Bitmap[] ports, Bitmap[][] anims,
                            Bitmap turtle, Bitmap shell, Bitmap[] clouds, Bitmap[] kings,
-                           Bitmap[] brambles, Bitmap[] volts, List<AppEntry> freshApps) {
+                           Bitmap[] brambles, Bitmap[] volts, Bitmap[] gales, Bitmap[] forges, List<AppEntry> freshApps) {
         if (deferredInitDone) return;
         deferredInitDone = true;
         try {
@@ -1408,6 +1477,7 @@ public class GameView extends View {
             setClouds(clouds);   // v1.0
             for (int i = 0; i < 9; i++) kingBmp[i] = kings[i];   // v1.1
             for (int i = 0; i < 7; i++) { brambleBmp[i] = brambles[i]; voltBmp[i] = volts[i]; }   // v1.4
+            for (int i = 0; i < 7; i++) { galeBmp[i] = gales[i]; forgeBmp[i] = forges[i]; }   // v1.6
         } catch (Throwable ignored) {}
         try {
             if (freshApps != null) { apps.clear(); apps.addAll(freshApps); }
@@ -2616,9 +2686,9 @@ public class GameView extends View {
      *  secrets switched off) as editable objects — used only by the
      *  Phase B migration in loadCustomOrSeeded. */
     List<LObj> v12SeededObjs(int idx) {
-        genSecrets = false; genBosses = false;
+        genSecrets = false; genBosses = false; genBossesD = false; genTubes = false;
         List<LObj> out = wideSeededObjs(idx);
-        genSecrets = true; genBosses = true;
+        genSecrets = true; genBosses = true; genBossesD = true; genTubes = true;
         return out;
     }
     boolean isV12SeededEquivalent(int idx, List<LObj> objs) {
@@ -2630,14 +2700,28 @@ public class GameView extends View {
      *  sub-boss arenas off) as editable objects — used only by the Phase C
      *  migration in loadCustomOrSeeded. */
     List<LObj> v13SeededObjs(int idx) {
-        genBosses = false;
+        genBosses = false; genBossesD = false; genTubes = false;
         List<LObj> out = wideSeededObjs(idx);
-        genBosses = true;
+        genBosses = true; genBossesD = true; genTubes = true;
         return out;
     }
     boolean isV13SeededEquivalent(int idx, List<LObj> objs) {
         if (objs == null) return false;
         return objsMatch(v13SeededObjs(idx), objs);
+    }
+
+    /** v1.6: the v1.5 wide seeded layout (Phase C arenas on, Phase D
+     *  arenas + warp tubes off) as editable objects — used only by the
+     *  Phase D migration in loadCustomOrSeeded. */
+    List<LObj> v15SeededObjs(int idx) {
+        genBossesD = false; genTubes = false;
+        List<LObj> out = wideSeededObjs(idx);
+        genBossesD = true; genTubes = true;
+        return out;
+    }
+    boolean isV15SeededEquivalent(int idx, List<LObj> objs) {
+        if (objs == null) return false;
+        return objsMatch(v15SeededObjs(idx), objs);
     }
 
     /** Stored JSON version of a custom file (0 = no file / unreadable). */
@@ -2695,6 +2779,18 @@ public class GameView extends View {
         if (customVersion(idx) >= 2 && !customHasRooms(idx) && isV13SeededEquivalent(idx, raw)) {
             Log.i("SNB", "migration: level " + (idx + 1)
                     + " custom file matches the v1.3 seeded layout - deleting stale file, Phase C layout will be used");
+            deleteCustom(idx);
+            return null;
+        }
+        // v1.6 Phase D migration: a v1.5-era file that is just the v1.5
+        // seeded layout (an unedited builder save from before the Phase D
+        // arenas and warp tubes existed) is retired the same way, so
+        // GALEHAWK and THE FORGEMASTER move into L12/L16 and the tubes
+        // appear. Only levels whose layout actually changed can match;
+        // files with rooms are never seeded copies.
+        if (customVersion(idx) >= 2 && !customHasRooms(idx) && isV15SeededEquivalent(idx, raw)) {
+            Log.i("SNB", "migration: level " + (idx + 1)
+                    + " custom file matches the v1.5 seeded layout - deleting stale file, Phase D layout will be used");
             deleteCustom(idx);
             return null;
         }
@@ -3017,7 +3113,8 @@ public class GameView extends View {
     List<Gate> pendingGates = new ArrayList<>();
     boolean pendingGatesFresh = false;   // set by genWide; consumed by the next buildRuntime
     boolean pendingBoss = false;
-    int pbCfg = 0;   // v1.4: which BOSS_CFG row the pending arena builds
+    int pbCfg = 0;
+    float pbMastX = -999f;   // v1.6: Galehawk's deck mast (§2.3), set alongside dBossArena on L12   // v1.4: which BOSS_CFG row the pending arena builds
     float pbGateX = 0f, pbWallX = 0f, pbHomeX = 0f, pbArenaX0 = 0f, pbArenaX1 = 0f;
 
     /** v1.4 (§2.0): mark a level as boss-bearing with its config. The
@@ -3125,7 +3222,7 @@ public class GameView extends View {
         dSegs = new ArrayList<>(); dPits = new ArrayList<>();
         pendingGates = new ArrayList<>();
         pendingGatesFresh = true;
-        pendingBoss = false; pbCfg = 0;
+        pendingBoss = false; pbCfg = 0; pbMastX = -999f;
         float WW = COLS * 5f;
         // ---- ground plan ----
         int[] runs = DES_RUNS[idx], pits = DES_PITS[idx];
@@ -3256,7 +3353,46 @@ public class GameView extends View {
             float a0 = segX0(3);
             LObj sh = new LObj(O_SHARD, a0 + 73, groundY - 6.8f); sh.rng = 3; dAdd(sh);
         }
+        if (genBossesD && (idx == 11 || idx == 15)) {   // v1.6 (§4.1): zones 3-4
+            // nooks — bit 3 on each Phase D arena's right perch (L12:
+            // a0+30..a0+37, L16: a0+28..a0+35, both at -6.8).
+            float a0 = segX0(3);
+            LObj sh = new LObj(O_SHARD, a0 + (idx == 11 ? 33 : 31), groundY - 6.8f); sh.rng = 3; dAdd(sh);
+        }
+        if (genTubes) authorTubes(idx);   // v1.6 (§5): the seeded warp tubes
     }
+    /** v1.6 (§5): the seeded warp tubes. In-level pairs (variant = pair
+     *  id) in L5/L11/L19; the three world links (variant = 8 + link):
+     *  W0 L3<->L11, W1 L6<->L15, W2 L9<->L18. Every end stands on >=3
+     *  cells of footing, no end sits past a finale segment or inside an
+     *  arena, and the gate-side rule (a tube never crosses a hero gate
+     *  within its own level) is harness-asserted in verify_gen. W2's far
+     *  end is the one exception the design's own table makes: it stands
+     *  inside L18's door room (authorRoom case 17). */
+    void authorTubes(int idx) {
+        switch (idx) {
+            case 2: {   // W0 end A (L3): under the shell arena's back tier,
+                // veiled by a cracked floor panel — pound it off (§5.3)
+                dPlatAbs(64, groundY - 5.1f, 12, dStyle());
+                LObj cr = new LObj(O_CRACK, 63, groundY); cr.w = 8; dAdd(cr);
+                LObj tb = new LObj(O_TUBE, 68, groundY); tb.variant = 8; tb.rng = 1; dAdd(tb);
+                break;
+            }
+            case 4:   // L5 pair: skips the ferry pit (both ends on seg ground, same side of every gate — L5 has none)
+                dTube(150, groundY, 0); dTube(178, groundY, 0); break;
+            case 5:   // W1 end A (L6): the far landing past the hover gate
+                dTube(196, groundY, 9); break;
+            case 8:   // W2 end A (L9): atop the climb shaft's roof plat
+                dTube(104, groundY - 15f, 10); break;
+            case 10:   // L11 pair (skips the spring-aid pit) + W0 end B in the cloud vault
+                dTube(36, groundY, 0); dTube(58, groundY, 0); dTube(82, groundY - 21f, 8); break;
+            case 14:   // W1 end B (L15): the far landing past the dash gate
+                dTube(130, groundY, 9); break;
+            case 18:   // L19 pair: skips the mid-tier gauntlet
+                dTube(30, groundY, 0); dTube(196, groundY, 0); break;
+        }
+    }
+    void dTube(float x, float y, int variant) { LObj t = new LObj(O_TUBE, x, y); t.variant = variant; dAdd(t); }
     /** One cloud vault (§4.1): a spring-fed climb — spring -> dy 11.5 ->
      *  dy 16.5 -> the vault plat at dy 21 with the shard. Every step is
      *  plain-jumpable (the any-hero TIGHT line); the designed hero and
@@ -3342,6 +3478,11 @@ public class GameView extends View {
                 rShell(0);
                 rPlat(18, 6f, 7, 2); rPlat(30, 9f, 7, 2); rPlat(40, 6f, 7, 2);
                 rCoins(33, 11f, 3);
+                if (genTubes) {   // v1.6 (§5.3): W2's far end stands in this
+                    // room's prize corner — the design table's own exception
+                    // to its no-rooms guardrail (see authorTubes)
+                    LObj tb = new LObj(O_TUBE, 46, groundY); tb.variant = 10; rAdd(tb);
+                }
                 break;
             }
             default: return null;
@@ -3544,7 +3685,26 @@ public class GameView extends View {
                 dHaz(O_VENT, segX0(2) + 22, groundY, 2);
                 dEnemySeg(0, 0.55f, EK_WALKER);
                 dEnemySeg(2, 0.6f, EK_WALKER);
-                dEnemySeg(3, 0.5f, EK_BOT);
+                if (genBossesD) {
+                    // v1.6 (§2.3): GALEHAWK's airship-deck arena takes seg 3
+                    // (the Poundworks Gate hero gate stays in seg 2; seg 4's
+                    // walker stays). The mast stands mid-lane: his dives
+                    // are baited across it, and the crash is the punish
+                    // window. travel = gate..wall = 44 (lane 24, §2.0).
+                    float a0 = segX0(3);
+                    dBossArena(BOSS_GALE, a0 + 4, a0 + 10, a0 + 34, a0 + 28, a0 + 48);
+                    pbMastX = a0 + 23;
+                    dSolid(a0 + 23, groundY - 3); dSolid(a0 + 23, groundY - 6);   // THE MAST (3 wide, 6 high)
+                    dSolid(a0 + 8, groundY - 3); dSolid(a0 + 10, groundY - 3); dSolid(a0 + 10, groundY - 6);
+                    dSolid(a0 + 46, groundY - 3); dSolid(a0 + 43, groundY - 3); dSolid(a0 + 43, groundY - 6);
+                    dPlatAbs(a0 + 13, groundY - 6.8f, 7, dStyle());
+                    dPlatAbs(a0 + 30, groundY - 6.8f, 7, dStyle());
+                    dStack(pbWallX, 3);
+                    dSpring(a0 + 61, groundY);   // the corridor's return spring, past the final pit
+                    dCoinsAbs(a0 + 16.5f, groundY - 8.8f, 3); dCoinsAbs(a0 + 33.5f, groundY - 8.8f, 3);
+                } else {
+                    dEnemySeg(3, 0.5f, EK_BOT);   // the v1.5 layout (migration reproduction only)
+                }
                 dEnemySeg(4, 0.35f, EK_WALKER);
                 break;
             case 12:   // L13 Brass Boiler Run
@@ -3589,14 +3749,32 @@ public class GameView extends View {
                 break;
             case 15:   // L16 The Great Flywheel
                 dConveyor(1, 0.2f, 5.1f, 12, 0);
-                dSkyRoute(3, 5);
+                if (!genBossesD) dSkyRoute(3, 5);   // v1.6: the sky route yields to the arena (migration keeps it)
                 dHaz(O_SAW, segX0(2) + 16, groundY, 2);
                 dTier(0, 0.4f, 5.1f, 9);
                 dTier(4, 0.4f, 5.1f, 10);
                 dEnemySeg(0, 0.55f, EK_BOT);
                 dEnemySeg(1, 0.5f, EK_WALKER);
                 dEnemySeg(2, 0.55f, EK_BOT);
-                dEnemySeg(3, 0.4f, EK_CHARGER);
+                if (genBossesD) {
+                    // v1.6 (§2.4): THE FORGEMASTER's foundry arena takes
+                    // seg 3. The flare's safe grates are computed from the
+                    // gate..wall span at runtime (forgeGrate) — the perch
+                    // plats and the two grates are the only floor that
+                    // never burns. Arena span gate..wall = 39 (seg 3 is
+                    // shorter here; the lane is the same 24, §2.0).
+                    float a0 = segX0(3);
+                    dBossArena(BOSS_FORGE, a0 + 4, a0 + 10, a0 + 34, a0 + 28, a0 + 43);
+                    dSolid(a0 + 6, groundY - 3); dSolid(a0 + 8, groundY - 3); dSolid(a0 + 8, groundY - 6);
+                    dSolid(a0 + 37, groundY - 3); dSolid(a0 + 40, groundY - 3); dSolid(a0 + 37, groundY - 6);
+                    dPlatAbs(a0 + 11, groundY - 6.8f, 7, dStyle());
+                    dPlatAbs(a0 + 28, groundY - 6.8f, 7, dStyle());
+                    dStack(pbWallX, 3);
+                    dSpring(a0 + 59, groundY);   // the corridor's return spring, past the final pit
+                    dCoinsAbs(a0 + 14.5f, groundY - 8.8f, 3); dCoinsAbs(a0 + 31.5f, groundY - 8.8f, 3);
+                } else {
+                    dEnemySeg(3, 0.4f, EK_CHARGER);   // the v1.5 layout (migration reproduction only)
+                }
                 dEnemySeg(4, 0.5f, EK_WALKER);
                 break;
             case 16:   // L17 Starlight Ramparts — PAX double-jump gate (pit 1, 23 wide, plat at 9 high)
@@ -3777,7 +3955,7 @@ public class GameView extends View {
         for (Particle pt : amb) recycleParticle(pt);
         parts.clear(); clouds.clear(); deco.clear(); stars.clear(); amb.clear(); powers.clear();
         climbRects.clear(); gates.clear(); gearRects.clear();   // v1.2: gearRects with the other collision rects
-        doors.clear(); shardRs.clear(); chests.clear();   // v1.3 Phase B runtime
+        doors.clear(); shardRs.clear(); chests.clear(); tubes.clear();   // v1.3 Phase B runtime (v1.6: tubes ride the same reset)
         inRoom = false; roomId = -1; roomDark = false; arenaWave = 0; arenaT = 0f;
         roomLock.clear(); pendingDoor = null; doorFade = 0f;
         roomStashTaken = false; roomSparkTaken = false;
@@ -3800,6 +3978,9 @@ public class GameView extends View {
                 boss.cycles = 0; boss.teleN = 0; boss.chargesLeft = 0;
                 boss.tossT = 1.5f; boss.tossN = 0; boss.minionT = 0f; boss.bubble = null; boss.bubbleT = 0f;
                 boss.ocT = 14f; boss.vineT = 6f;   // v1.4: sub-boss signature clocks (§2.1/§2.2)
+                boss.mastX = pbMastX;   // v1.6: Galehawk's deck mast (§2.3)
+                boss.galeCycles = 0; boss.gustT = 0f; boss.windForce = 0f; boss.windWarn = false;
+                boss.heatT = 0f; boss.flareT = 0f; boss.flareHit = false;   // v1.6: the Forgemaster's flare clock (§2.4)
                 if (boss.cfg == BOSS_VOLT) boss.tossT = 2f;   // first Shard Toss lands early
                 if (boss.cfg == 0) {
                 float a0 = boss.gateX - 54f;   // segX0(3): the arena authoring origin
@@ -3826,6 +4007,10 @@ public class GameView extends View {
                     if (boss.cfg == BOSS_VOLT) {
                         Enemy perchL = makeEnemy(bossShellObj(boss.arenaX0 + 4.5f, groundY - 6.8f), idx);
                         perchL.state = 1; perchL.stateT = 12f; enemies.add(perchL);
+                    }
+                    if (boss.cfg == BOSS_GALE) {   // v1.6 (§2.3): the deck turtle — the renewable shell supply walks the lane
+                        Enemy deckTurtle = makeEnemy(bossShellObj(boss.arenaX0 + 6f, groundY), idx);
+                        deckTurtle.state = 0; enemies.add(deckTurtle);
                     }
                 }
             }
@@ -3931,9 +4116,8 @@ public class GameView extends View {
                     dr.roomId = Math.max(0, Math.min(3, o.variant)); dr.exit = false;
                     doors.add(dr); break;
                 }
-                case O_TUBE: {   // tubes stay props until Phase D (§5)
-                    Prop pr = new Prop(); pr.x = o.x; pr.y = o.y; pr.type = 11;
-                    pr.ph = o.x * 1.37f; props.add(pr); break;
+                case O_TUBE: {   // v1.6 (§5): tubes are LIVE — a runtime TubeR
+                    tubes.add(makeTubeR(o.x, o.y, o.variant, o.rng > 0.5f)); break;
                 }
                 case O_SHARD: addShardR(o.x, o.y, (int) o.rng, idx); break;   // v1.3 (§4)
                 case O_CHEST: addChestR(o.x, o.y, o.variant, (int) o.rng); break;   // v1.3 (§3.3)
@@ -3942,6 +4126,7 @@ public class GameView extends View {
                 case O_COIN: { CoinP cp = new CoinP(); cp.x = o.x; cp.y = o.y; coinPs.add(cp); break; }
             }
         }
+        pairTubes();   // v1.6 (§5): resolve in-level pair partners now that every tube exists
         for (int i = 0; i < 14; i++) clouds.add(new float[]{ r.nextFloat() * worldW, 6 + r.nextFloat() * 8, 6 + r.nextFloat() * 6, 0.25f + r.nextFloat() * 0.4f });
         // v0.98: decorative clouds seeded per level + layer, spread over
         // each layer's whole travel so every stretch of sky has all three
@@ -3971,7 +4156,7 @@ public class GameView extends View {
     void hTargetClear() { /* tap-to-walk removed in v0.3 */ }
 
     // ================= v1.3 PHASE B: SPACES (§3/§4) =================
-    int roomBaseDoors = 0, roomBaseShards = 0, roomBaseChests = 0;
+    int roomBaseDoors = 0, roomBaseShards = 0, roomBaseChests = 0, roomBaseTubes = 0;
     DoorR promptDoor = null; ChestR promptChest = null;   // refreshed per frame; drives the ▲ prompts
 
     /** The room sources for a seeded level: authorRoom fills room 0 for
@@ -3993,6 +4178,38 @@ public class GameView extends View {
         if (s.zone >= 0 && (shardMask[s.zone] & (1 << s.bit)) != 0) return;   // earned shards never respawn
         shardRs.add(s);
     }
+    /** v1.6 (§5): build a live tube. World variants resolve their link,
+     *  destination and THIS end's discovery flag here (discovery is a
+     *  permanent pref per end). In customs, world variants have no link
+     *  table entry to ride — they behave as unpaired (honest nowhere). */
+    TubeR makeTubeR(float x, float y, int variant, boolean veiled) {
+        TubeR t = new TubeR(x, y, variant, veiled);
+        if (variant >= 8 && !curCustom && curLevel >= 0) {
+            int link = variant - 8;
+            if (link < WARP_LINKS.length && (curLevel == WARP_LINKS[link][0] || curLevel == WARP_LINKS[link][1])) {
+                t.world = true; t.link = link;
+                t.end = curLevel == WARP_LINKS[link][0] ? 0 : 1;
+                t.destLevel = WARP_LINKS[link][1 - t.end];
+                t.found = prefs.getBoolean("warp_" + link + "_" + t.end, false);
+            }
+        }
+        return t;
+    }
+    /** v1.6 (§5): pair every in-level tube with the nearest OTHER tube of
+     *  the same variant in this level (re-run on room entry so customs
+     *  can pair across a room boundary too). World tubes never pair. */
+    void pairTubes() {
+        for (TubeR t : tubes) {
+            if (t.world) continue;
+            TubeR best = null; float bd = 1e9f;
+            for (TubeR o : tubes) {
+                if (o == t || o.world || o.variant != t.variant) continue;
+                float d = Math.abs(o.x - t.x);
+                if (d < bd) { bd = d; best = o; }
+            }
+            t.pair = best;
+        }
+    }
     void addChestR(float x, float y, int variant, int param) {
         ChestR c = new ChestR(); c.x = x; c.y = y;
         c.reward = Math.max(0, Math.min(3, variant)); c.param = param;
@@ -4008,25 +4225,70 @@ public class GameView extends View {
      *  of a door's / chest's centre. Doors and chests are inert for the
      *  AI — teasers walk past them like they aren't there. */
     void refreshPrompts() {
-        promptDoor = null; promptChest = null;
-        if (!hOnGround || aiMode != 0 || doorFade > 0f) return;
+        promptDoor = null; promptChest = null; promptTube = null;
+        if (!hOnGround || aiMode != 0 || doorFade > 0f || tubeFade > 0f) return;
         float hcx = hx + 1.3f;
         for (DoorR d : doors) if (Math.abs(hcx - (d.x + 2.5f)) <= 1.61f && Math.abs(hy - d.y) < 2.6f) { promptDoor = d; break; }
         for (ChestR c : chests) if (!c.opened && Math.abs(hcx - (c.x + 1.7f)) <= 1.61f && Math.abs(hy - c.y) < 2.6f) { promptChest = c; break; }
+        if (tubeCdT <= 0f) for (TubeR t : tubes)   // v1.6 (§5): veiled tubes make no claim until their panel breaks
+            if (!t.veiled && Math.abs(hcx - (t.x + 1.5f)) <= 1.61f && Math.abs(hy - t.y) < 2.6f) { promptTube = t; break; }
     }
     /** Consulted by BOTH ▲ paths (tap + d-pad slide) before pressJump:
      *  a claim consumes the press; anything else falls through to the
      *  jump, so the claim can never trap movement. A button never claims. */
     boolean tryClaimUp() {
         refreshPrompts();
-        if (promptChest != null && promptDoor == null) { openChest(promptChest); return true; }
-        if (promptDoor != null && promptChest == null) { pendingDoor = promptDoor; doorFade = 0.45f; sfx(Snd.TAP); return true; }
-        if (promptDoor != null && promptChest != null) {   // both hot: the nearer centre wins
-            float hcx = hx + 1.3f;
-            if (Math.abs(hcx - (promptChest.x + 1.7f)) <= Math.abs(hcx - (promptDoor.x + 2.5f))) { openChest(promptChest); return true; }
-            pendingDoor = promptDoor; doorFade = 0.45f; sfx(Snd.TAP); return true;
-        }
+        // the nearest centre wins among chest / door / tube (v1.6: three-way)
+        float hcx = hx + 1.3f;
+        int best = -1; float bd = 1e9f;   // 0 chest, 1 door, 2 tube
+        if (promptChest != null) { float dd = Math.abs(hcx - (promptChest.x + 1.7f)); if (dd < bd) { bd = dd; best = 0; } }
+        if (promptDoor != null) { float dd = Math.abs(hcx - (promptDoor.x + 2.5f)); if (dd < bd) { bd = dd; best = 1; } }
+        if (promptTube != null) { float dd = Math.abs(hcx - (promptTube.x + 1.5f)); if (dd < bd) { bd = dd; best = 2; } }
+        if (best == 0) { openChest(promptChest); return true; }
+        if (best == 1) { pendingDoor = promptDoor; doorFade = 0.45f; sfx(Snd.TAP); return true; }
+        if (best == 2) return claimTube(promptTube);
         return false;
+    }
+    /** v1.6 (§5): the tube claim. Sealed world links and unpaired tubes
+     *  still CONSUME the ▲ (the plaque explains why); a real ride starts
+     *  the veil — the swap happens at its midpoint (tubeSwap). */
+    boolean claimTube(TubeR t) {
+        if (t.world && t.destLevel + 1 > unlocked) { showToast("SEALED — CLEAR MORE LEVELS"); sfx(Snd.BUMP); return true; }
+        if (!t.world && t.pair == null) { showToast("THIS TUBE LEADS NOWHERE (YET)"); sfx(Snd.BUMP); return true; }
+        pendingTube = t; tubeFade = 0.8f; tubeSwapped = false;
+        sfx(Snd.WHOOSH);
+        return true;
+    }
+    /** v1.6 (§5): the ride itself, at the veil's peak. In-level: rise out
+     *  at the partner tube, camera re-clamped, a 1s ▲ cooldown so a held
+     *  button can't ping-pong. World: the destination level is entered
+     *  FRESH (§5.3) and the hero emerges at the link's far end. */
+    void tubeSwap() {
+        TubeR t = pendingTube; if (t == null) return;
+        tubeCdT = 1.0f;
+        if (!t.world) {
+            TubeR d = t.pair; if (d == null) return;
+            dropCarriedShell(hx, hy);
+            hx = d.x + 0.2f; hy = d.y; prevHy = hy; hvx = 0; hvy = 0; hOnGround = true; standPlat = null;
+            lastSafeX = hx; lastSafeY = hy;
+            camX = inRoom ? roomX0 : Math.max(0, Math.min(Math.max(0, worldW - COLS), hx - COLS * 0.40f));
+            sfx(Snd.WHOOSH);
+            return;
+        }
+        int dest = t.destLevel, link = t.link;
+        bossDeaths = 0; levelTime = 0f; levelCoins0 = coins; heartsLost = 0;   // a fresh visit (§5.3)
+        clearPanel = false; clearArmed = false; pendingCard = false;
+        buildLevel(dest);
+        if (dest == 17)   // W2's far end stands inside L18's door room (§5.3)
+            for (DoorR d : doors) if (!d.exit) { enterRoom(d); break; }
+        for (TubeR dt2 : tubes) if (dt2.world && dt2.link == link) {
+            hx = dt2.x + 0.2f; hy = dt2.y; prevHy = hy; hvx = 0; hvy = 0; hOnGround = true; standPlat = null;
+            break;
+        }
+        lastSafeX = hx; lastSafeY = hy;
+        camX = inRoom ? roomX0 : Math.max(0, Math.min(Math.max(0, worldW - COLS), hx - COLS * 0.40f));
+        sfx(Snd.WHOOSH);
+        showToast("WARP! " + LEVELS[dest].name.toUpperCase(Locale.US));
     }
     void doorTransition() {
         DoorR d = pendingDoor; pendingDoor = null;
@@ -4041,7 +4303,7 @@ public class GameView extends View {
         roomBase[9] = structs.size(); roomBase[10] = climbRects.size(); roomBase[11] = gates.size();
         roomBase[12] = gearRects.size(); roomBase[13] = powers.size(); roomBase[14] = groundSegs.size();
         roomBase[15] = lavaPits.size();
-        roomBaseDoors = doors.size(); roomBaseShards = shardRs.size(); roomBaseChests = chests.size();
+        roomBaseDoors = doors.size(); roomBaseShards = shardRs.size(); roomBaseChests = chests.size(); roomBaseTubes = tubes.size();
     }
     static void trunc(List<?> l, int n) { while (l.size() > n) l.remove(l.size() - 1); }
     void truncateRoomLists() {
@@ -4051,7 +4313,7 @@ public class GameView extends View {
         trunc(structs, roomBase[9]); trunc(climbRects, roomBase[10]); trunc(gates, roomBase[11]);
         trunc(gearRects, roomBase[12]); trunc(powers, roomBase[13]); trunc(groundSegs, roomBase[14]);
         trunc(lavaPits, roomBase[15]);
-        trunc(doors, roomBaseDoors); trunc(shardRs, roomBaseShards); trunc(chests, roomBaseChests);
+        trunc(doors, roomBaseDoors); trunc(shardRs, roomBaseShards); trunc(chests, roomBaseChests); trunc(tubes, roomBaseTubes);
     }
 
     /** Enter a room (§3.2): its objects are instantiated BEYOND the flag
@@ -4066,6 +4328,7 @@ public class GameView extends View {
         List<LObj> room = (srcRooms != null && roomId >= 0 && roomId < 4) ? srcRooms[roomId] : null;
         boolean hasExit = false;
         if (room != null) for (LObj o : room) { if (o.type == O_DOOR) hasExit = true; convertRoomObj(o, roomX0); }
+        pairTubes();   // v1.6: room tubes join the pairing pass
         if (!hasExit) {   // a custom room with no return door gets one: never a soft-lock
             DoorR ed = new DoorR(); ed.x = roomX0 + 3f; ed.y = groundY; ed.roomId = roomId; ed.exit = true; doors.add(ed);
         }
@@ -4147,7 +4410,7 @@ public class GameView extends View {
                 break;
             }
             case O_DOOR: { DoorR dr = new DoorR(); dr.x = off + o.x; dr.y = o.y; dr.roomId = roomId; dr.exit = true; doors.add(dr); break; }
-            case O_TUBE: { Prop pr = new Prop(); pr.x = off + o.x; pr.y = o.y; pr.type = 11; pr.ph = pr.x * 1.37f; props.add(pr); break; }
+            case O_TUBE: { tubes.add(makeTubeR(off + o.x, o.y, o.variant, false)); break; }   // v1.6 (§5): room tubes are live too (W2's far end)
             case O_SHARD: addShardR(off + o.x, o.y, (int) o.rng, curLevel); break;
             case O_CHEST: addChestR(off + o.x, o.y, o.variant, (int) o.rng); break;
             case O_COIN: { CoinP cp = new CoinP(); cp.x = off + o.x; cp.y = o.y; coinPs.add(cp); break; }
@@ -5151,6 +5414,28 @@ public class GameView extends View {
         // v1.3: a door transition freezes the world for the 0.45s fade —
         // the swap happens at full black (drawLevel draws the veil).
         if (doorFade > 0f) { doorFade -= dt; if (doorFade <= 0f) doorTransition(); return; }
+        // v1.6: a tube ride freezes the world for the 0.8s veil — the swap
+        // happens at its midpoint (the peak), so the hero sinks in here
+        // and rises out THERE.
+        if (tubeFade > 0f) {
+            tubeFade -= dt;
+            if (!tubeSwapped && tubeFade <= 0.4f) { tubeSwap(); tubeSwapped = true; }
+            if (tubeFade <= 0f) pendingTube = null;
+            return;
+        }
+        if (tubeCdT > 0f) tubeCdT -= dt;   // v1.6: the post-arrival ▲ cooldown
+        // v1.6 (§5.2): warp discovery — stand at a world tube's mouth and
+        // that END is found forever (a pref per end); the map draws the
+        // link from either found end.
+        if (aiMode == 0 && !testMode) for (TubeR t : tubes) {
+            if (!t.world || t.found) continue;
+            if (Math.abs(hx + 1.3f - (t.x + 1.5f)) < 2f && Math.abs(hy - t.y) < 3f) {
+                t.found = true;
+                prefs.edit().putBoolean("warp_" + t.link + "_" + t.end, true).apply();
+                showToast("WARP LINK FOUND!");
+                sfx(Snd.POWER);
+            }
+        }
         // v1.1 hit-stop (BOSS_DESIGN §6.2): a boss hit freezes the WORLD for
         // 0.09s. The gate sits on steps only — every frame still draws in
         // full (the v0.95 rule), so this reads as weight, never flicker.
@@ -5218,6 +5503,23 @@ public class GameView extends View {
             dashT -= dt;
             hvx = dashDir * 30f;
             if (dashT <= 0) { dashHoldT = 0.08f; if (hOnGround) dashCdT = 0.6f; }   // v1.5: the pose holds 80ms past the dash (WIRING §3); ground-dash cooldown unchanged
+        }
+        // v1.6 §2.3 WIND: Galehawk's gusts push the HERO (never shells or
+        // enemies) at 9 cells/s^2, past the run cap — riding a gust is a
+        // tool (16 + 9 = 25). Gearbeard's guard anchors him outright; the
+        // mast's lee shelters a grounded hero. (The design's calm
+        // under-deck lane is the lee here — the deck is one flat lane.)
+        if (boss.present && boss.cfg == BOSS_GALE && boss.active && !boss.dead && boss.windForce != 0f && !inRoom && dashT <= 0) {
+            boolean sheltered = guardOn();
+            if (!sheltered && hOnGround && boss.mastX > -100f) {
+                float lee0 = boss.windForce > 0 ? boss.mastX + 3f : boss.mastX - 4.5f;
+                float lee1 = boss.windForce > 0 ? boss.mastX + 7.5f : boss.mastX;
+                if (hx + 1.3f >= lee0 && hx + 1.3f <= lee1) sheltered = true;
+            }
+            if (!sheltered && hy <= groundY + 0.5f) {
+                hvx += boss.windForce * dt;
+                hvx = Math.max(-25f, Math.min(25f, hvx));
+            }
         }
         hx += hvx * dt;
         if (hx < 1.5f) { hx = 1.5f; hvx = Math.max(0, hvx); }
@@ -5355,6 +5657,12 @@ public class GameView extends View {
                 sfx(Snd.BUMP); buzz(70);
                 for (int i = 0; i < 10; i++) spawnSpark(hx + (i - 4.5f) * 0.7f, floor, 0xFFA56B47);
                 showToast("CRACKED THROUGH!");
+                // v1.6 (§5.3): a veiled warp tube under the panel is revealed
+                for (TubeR t : tubes) if (t.veiled && t.x + 3f > floorPlat.x && t.x < floorPlat.x + floorPlat.w) {
+                    t.veiled = false;
+                    showToast("A WARP TUBE!");
+                    sfx(Snd.POWER);
+                }
             } else if (floorSpring != null && hvy > 4) {
                 // SPRING: bounce high, no landing
                 hvy = -42f; hy = floor; hOnGround = false; floorSpring.anim = 1f;
@@ -5500,6 +5808,7 @@ public class GameView extends View {
         }
         updateRooms(dt);   // v1.3: shard pickups, chest bumps, arena waves, ▲ prompts
         checkHazards();
+        checkFlare();   // v1.6 (§2.4): the Forgemaster's floor flare
         checkEnemyContacts();
         // ----- v0.9 KING GEAR (Level 20, seeded layout only) -----
         if (boss.present && !boss.dead) { bossTriggerCheck(); updateBoss(dt); checkBossContact(); }
@@ -5903,7 +6212,22 @@ public class GameView extends View {
             }
         }
         if (gearGuard) { padL = false; padR = false; padD = true; return; }
-        if (!jump && coreOpen) {   // CORE OPEN: stomp it — or shell it, if a shell is staged closer (P2+ preference)
+        // v1.6 §2.4: the Forgemaster's whistle — when the gauge pulses
+        // (last 2s) or the flare burns, be ON a grate (Leo is vent-immune
+        // and exempt). Never start a stomp approach during the warning.
+        boolean flareFlee = boss.cfg == BOSS_FORGE && heroChar != CH_BOLT
+                && (boss.flareT > 0f || boss.heatT > flareCycle() - 2f);
+        float flareX = 0f;
+        if (flareFlee) {
+            forgeGrate(0, grateTmpA); forgeGrate(1, grateTmpB);
+            float cA = (grateTmpA[0] + grateTmpA[1]) / 2f, cB = (grateTmpB[0] + grateTmpB[1]) / 2f;
+            flareX = Math.abs(cA - (hx + 1.3f)) < Math.abs(cB - (hx + 1.3f)) ? cA : cB;
+            if (Math.abs(hx + 1.3f - flareX) < 1.6f) flareFlee = false;   // already on a grate: hold
+        }
+        if (flareFlee) {
+            float d = flareX - (hx + 1.3f);
+            goR = d > 0; goL = d < 0; jump = false;
+        } else if (!jump && coreOpen) {   // CORE OPEN: stomp it — or shell it, if a shell is staged closer (P2+ preference)
             Enemy shell = null;
             for (Enemy e : enemies) if (e.state == 1 && Math.abs(e.surfY - groundY) < 2f) { shell = e; break; }
             if (shell != null && bossPhase() >= 2 && Math.abs(shell.x - boss.x) < 13f) {
@@ -5963,11 +6287,27 @@ public class GameView extends View {
                 float d = standX - hx;
                 if (Math.abs(d) > 1.3f) { goR = d > 0; goL = d < 0; }
                 else { goR = bcx > scx; goL = bcx < scx; }
+            } else if (boss.cfg == BOSS_GALE && (boss.st == 0 || boss.st == 1)) {
+                // v1.6 §2.3: bait the dive from the mast's far side — stand
+                // ~4 cells past the mast (relative to the hawk) so the
+                // swoop line crosses it low and he crashes.
+                float mastCx = boss.mastX + 1.5f;
+                float standX = boss.cx() < mastCx ? mastCx + 4f : mastCx - 4f;
+                float d = standX - hx;
+                if (Math.abs(d) > 1.3f) { goR = d > 0; goL = d < 0; }
             } else {
                 float mid = (boss.arenaX0 + boss.arenaX1) / 2f + 4f;
                 float d = mid - hx;
                 if (Math.abs(d) > 3f) { goR = d > 0; goL = d < 0; }
                 if (Math.abs(bcx - hx) < 6f) { goR = hx > bcx; goL = hx < bcx; }
+            }
+        }
+        // v1.6 §2.3: the gusts — Gearbeard anchors (guard); anyone else
+        // runs WITH the wind when it blows toward the hawk.
+        if (boss.cfg == BOSS_GALE && boss.windForce != 0f && !coreOpen) {
+            if (heroChar == CH_GEAR) { goR = false; goL = false; guard = true; jump = false; }
+            else if (Math.signum(boss.cx() - hx) == Math.signum(boss.windForce)) {
+                goR = boss.windForce > 0; goL = !goR;
             }
         }
         padL = goL; padR = goR && !goL; padD = guard;
@@ -6173,6 +6513,27 @@ public class GameView extends View {
     /** v1.1 (BOSS_DESIGN §3): a bossHz hazard is LIVE only while the fight
      *  runs at or past its phase — and never during the ROAR or the DYING
      *  beat (the roar is a breather; incoming hazards only warn). */
+    /** v1.6 (§2.4): while the Forgemaster's FLARE burns, the arena floor
+     *  is flame — hazard-class (Aegis may absorb the one hit; the guard
+     *  never blocks hazard flame) — except the two marked grates, the
+     *  perches/plats, and the air itself. Leo and Furnace-Charm owners
+     *  are vent-family immune, exactly as at a fire vent (§2.5). One hit
+     *  per flare. */
+    void checkFlare() {
+        if (!boss.present || boss.cfg != BOSS_FORGE || !boss.active || boss.dead) return;
+        if (boss.flareT <= 0f || boss.flareHit || invT > 0 || levelDone) return;
+        if (boss.st == 7 || boss.st == 8) return;
+        if (heroChar == CH_BOLT || gearOn(G_CHARM)) return;   // vent family
+        if (!hOnGround) return;                               // airborne at the whistle: safe
+        if (standPlat != null && standPlat.y < groundY - 1f) return;   // on a perch/plat above the floor
+        if (hx + 2.6f < boss.gateX || hx > boss.wallX) return;   // outside the arena floor
+        float hcx = hx + 1.3f;
+        forgeGrate(0, grateTmpA); forgeGrate(1, grateTmpB);
+        if (hcx >= grateTmpA[0] && hcx <= grateTmpA[1]) return;
+        if (hcx >= grateTmpB[0] && hcx <= grateTmpB[1]) return;
+        boss.flareHit = true;
+        heroHurtHaz(boss.cx());
+    }
     boolean bossHzLive(Haz hz) {
         if (hz.bossHz == 0) return true;
         return boss.present && boss.active && !boss.dead && boss.st != 7 && boss.st != 8
@@ -6320,7 +6681,8 @@ public class GameView extends View {
         // groundY-10), not just the floor — a shell kicked along a perch
         // into his crown still counts. The bridge lane (-13) stays out.
         if (boss.present && boss.active && !boss.dead && boss.invulnT <= 0
-                && boss.st != 7 && boss.st != 8) {
+                && boss.st != 7 && boss.st != 8
+                && !(boss.cfg == BOSS_GALE && boss.yOff < -6.5f)) {   // v1.6 §2.3: airborne, floor shells pass UNDER the hawk — only the taunt, the crash and the low swoop are shellable
             for (Enemy s : enemies) {
                 if (s.state != 2) continue;
                 if (Math.abs((s.x + 2.2f) - boss.cx()) > boss.bodyW / 2f + 2.4f) continue;
@@ -6409,6 +6771,31 @@ public class GameView extends View {
             Haz hz = hazards.get(i);
             if (hz.kind == 4 && time - hz.phase > 3.0f) hazards.remove(i);
         }
+        // v1.6 §2.3: Galehawk's gust scheduler — a 9s cycle: 1s of
+        // streamer warning at 4s, a 3s gust at 5s, then calm. Direction
+        // alternates per gust, counted off the cycle index (first L).
+        if (boss.cfg == BOSS_GALE && boss.st != 7 && boss.st != 8) {
+            float prevCyc = boss.gustT % 9f;
+            boss.gustT += dt;
+            float cyc = boss.gustT % 9f;
+            int gustIdx = (int) (boss.gustT / 9f);
+            boss.windWarn = cyc >= 4f && cyc < 5f;
+            boss.windForce = cyc >= 5f && cyc < 8f ? (gustIdx % 2 == 0 ? -9f : 9f) : 0f;
+            if (boss.windWarn && prevCyc < 4f) sfx(Snd.POWER);   // the streamers snap — the warning IS the sound
+        }
+        // v1.6 §2.4: the Forgemaster's heat gauge — fills over the phase
+        // cycle (12/11/10s), then the FLARE burns the floor for 1.6s.
+        if (boss.cfg == BOSS_FORGE && boss.st != 7 && boss.st != 8) {
+            if (boss.flareT > 0) boss.flareT -= dt;
+            else {
+                boss.heatT += dt;
+                if (boss.heatT >= flareCycle()) {
+                    boss.heatT = 0f; boss.flareT = 1.6f; boss.flareHit = false;
+                    boss.bubble = "FLARE!"; boss.bubbleT = 0.8f;
+                    sfx(Snd.POWER); buzz(70);
+                }
+            }
+        }
         // §3 Meltdown minion: a Walker drops in at phase start (see bossHit)
         // and every 22s after — never while he's stunned or exposed.
         if (ph == 3 && boss.st != 3 && boss.st != 6 && boss.st != 7 && boss.st != 8) {
@@ -6430,6 +6817,11 @@ public class GameView extends View {
                 if (boss.stT <= 0) bossDie();
                 break;
             case 0:   // walk toward the hero (phase speeds per §2)
+                if (boss.cfg == BOSS_GALE) { galePatrol(dt); break; }   // v1.6 §2.3: the hawk never walks — he patrols
+                if (boss.cfg == BOSS_FORGE && forgePhase() >= 2) {   // v1.6 §2.4: Gear Toss from phase 2, every 2.8s while walking
+                    boss.tossT -= dt;
+                    if (boss.tossT <= 0) { boss.st = 10; boss.tossN = 1; boss.tossRelT = 0f; boss.stT = 0.5f; break; }
+                }
                 boss.dir = hx < boss.cx() ? -1 : 1;
                 boss.x += boss.dir * bossWalkSpd() * dt;
                 boss.x = Math.max(boss.arenaX0, Math.min(boss.arenaX1, boss.x));
@@ -6480,7 +6872,7 @@ public class GameView extends View {
                 // tossN == 2, so a P2 wind-up (tossN 1, stT 0.5s) expired
                 // before its 0.55s threshold and P2 tosses never fired.
                 if (boss.tossN > 0 && boss.tossRelT >= (ph == 3 && boss.tossN == 1 ? 0.55f : 0.3f)) { fireGear(); boss.tossN--; }
-                if (boss.stT <= 0) { boss.st = 0; boss.stT = 1.0f; boss.tossT = ph == 2 ? 2.6f : 2.1f; }
+                if (boss.stT <= 0) { boss.st = 0; boss.stT = 1.0f; boss.tossT = ph == 2 ? 2.6f : 2.1f; if (boss.cfg == BOSS_FORGE) boss.tossT = 2.8f; }   // v1.6 §2.4: the Forgemaster's own toss cadence
                 break;
             case 11:  // v1.4 VOLTCLAW OVERCHARGE (§2.2): 4.0s of swelling —
                       // a shell now BACKFIRES him into a stun (shellVsEnemies);
@@ -6502,6 +6894,7 @@ public class GameView extends View {
                 }
                 break;
             case 2:   // CHARGE — a wall ends it: scrape (charges left) or stun
+                if (boss.cfg == BOSS_GALE) { galeDive(dt); break; }   // v1.6 §2.3: the hawk's charge is the swoop
                 boss.x += boss.dir * bossChargeSpd() * dt;
                 boss.legPh += dt * 20;
                 if ((int) (time * 10) % 2 == 0) spawnDust(boss.cx(), groundY);
@@ -6519,6 +6912,8 @@ public class GameView extends View {
                         else { boss.st = 0; boss.stT = 1.4f; }
                     } else if (boss.cfg == BOSS_VOLT) {   // v1.4 §2.2: no hop — back to the scuttle
                         boss.st = 0; boss.stT = 1.2f;
+                    } else if (boss.cfg == BOSS_GALE) {   // v1.6 §2.3: the crash ends — climb back to the patrol line
+                        boss.st = 13;
                     } else if (ph == 3 && boss.cycles % 3 == 0) {   // every 3rd Meltdown cycle: CORE SLAM
                         boss.st = 5; boss.slamPh = 0; boss.vy = -34f;
                         boss.slamTgtX = (boss.arenaX0 + boss.arenaX1) * 0.5f - 4f;
@@ -6560,6 +6955,64 @@ public class GameView extends View {
                     boss.st = 0; boss.stT = 1.4f;
                 }
                 break;
+            case 12:  // v1.6 GALEHAWK TAUNT (§2.3): he lands GOLD and grounded
+                      // for 2.6s — shells hurt him, stomps bounce off the shell
+                if (boss.yOff < 0f) { boss.yOff = Math.min(0f, boss.yOff + 26f * dt); boss.stT = 2.6f; }
+                if (boss.stT <= 0 && boss.yOff >= 0f) boss.st = 13;
+                break;
+            case 13:  // v1.6 GALEHAWK RISE: climb back to the patrol baseline, then patrol
+                boss.yOff -= 16f * dt;
+                if (boss.yOff <= -11f) { boss.yOff = -11f; boss.st = 0; boss.stT = 0.9f; }
+                break;
+        }
+    }
+    /** v1.6 (§2.3): Galehawk's patrol — a sine flight across the arena
+     *  top (baseline groundY-11, amplitude 1.5, config walk speed 5.5),
+     *  bouncing at the lane ends. The telegraph trigger is the shared
+     *  proximity rule, gated to the low half of the bob so a dive always
+     *  starts readable; every 3rd completed dive cycle lands the TAUNT
+     *  instead (the shell window the design guarantees). */
+    void galePatrol(float dt) {
+        boss.yOff = -11f + (float) Math.sin(time * 1.6f) * 1.5f;
+        boss.x += boss.dir * bossWalkSpd() * dt;
+        if (boss.x <= boss.arenaX0) { boss.x = boss.arenaX0; boss.dir = 1; }
+        if (boss.x >= boss.arenaX1) { boss.x = boss.arenaX1; boss.dir = -1; }
+        boss.legPh += dt * 10;
+        if (boss.galeCycles >= 3) {
+            boss.galeCycles = 0;
+            boss.st = 12; boss.stT = 2.6f;
+            boss.bubble = "TAUNT!"; boss.bubbleT = 1.0f;
+            return;
+        }
+        if (boss.stT <= 0 && boss.yOff <= -9.5f && Math.abs(hx - boss.cx()) < 17) {
+            boss.teleN++;
+            boss.st = 1; boss.stT = bossTeleT();
+            boss.bubble = "!"; boss.bubbleT = bossTeleT();
+            sfx(Snd.POWER);
+        }
+    }
+    /** v1.6 (§2.3): the DIVE — a swoop at dive speed 24, descending to
+     *  deck level at 30/s. If the swoop's line crosses the deck mast LOW
+     *  (body centre below 6.2 cells of clearance), he CLIPS it: the crash
+     *  is the FLARED stun. Reaching a lane end completes the dive. */
+    void galeDive(float dt) {
+        float prevCx = boss.cx();
+        boss.x += boss.dir * bossChargeSpd() * dt;
+        boss.yOff = Math.min(0f, boss.yOff + 30f * dt);
+        boss.legPh += dt * 20;
+        float mastCx = boss.mastX + 1.5f;
+        if (boss.mastX > -100f && boss.yOff > -6.2f && prevCx != boss.cx()
+                && (prevCx - mastCx) * (boss.cx() - mastCx) <= 0f) {
+            boss.yOff = 0f;
+            bossStun();   // st 3, the config crash stun (3.0s) — shake + sparks ride along
+            boss.bubble = "CRASHED!"; boss.bubbleT = 1.2f;
+            boss.galeCycles++;
+            return;
+        }
+        if ((boss.dir < 0 && boss.x <= boss.arenaX0) || (boss.dir > 0 && boss.x >= boss.arenaX1)) {
+            boss.x = Math.max(boss.arenaX0, Math.min(boss.arenaX1, boss.x));
+            boss.galeCycles++;
+            boss.st = 13;   // the dive completes: climb back to the patrol line
         }
     }
     /** §3 Gear Toss: lobbed at the hero's position AT RELEASE — a fixed
@@ -6772,7 +7225,8 @@ public class GameView extends View {
             ChestR c = new ChestR();
             c.x = Math.max(boss.arenaX0, Math.min(boss.arenaX1 + boss.bodyW - 3.4f, boss.cx() - 1.7f));
             c.y = groundY; c.reward = 0;
-            c.param = boss.cfg == BOSS_BRAMBLE ? G_MAGNET : G_AEGIS;
+            c.param = boss.cfg == BOSS_BRAMBLE ? G_MAGNET : boss.cfg == BOSS_VOLT ? G_AEGIS
+                    : boss.cfg == BOSS_GALE ? G_FEATHER : G_CHARM;   // v1.6: Phase D's drops (§2.3/§2.4)
             c.opened = gearOwned[c.param];
             chests.add(c);
         }
@@ -6845,22 +7299,28 @@ public class GameView extends View {
         if (boss.st == 8) return 6;                       // defeat
         switch (boss.st) {
             case 1: return 3;                             // telegraph
-            case 2: return boss.cfg == BOSS_BRAMBLE ? 4 : (((int) boss.legPh % 2 == 0) ? 1 : 2);   // charge lunge / the ram IS the walk cycle
+            case 2: return boss.cfg == BOSS_BRAMBLE || boss.cfg == BOSS_GALE || boss.cfg == BOSS_FORGE ? 4 : (((int) boss.legPh % 2 == 0) ? 1 : 2);   // charge lunge / dive / roll — Voltclaw's ram IS the walk cycle
             case 3: case 6: return 5;                     // stunned
             case 4: return 2;                             // hop: walk2 (WIRING substitution)
             case 7: return 0;                             // intro: the idle portrait
             case 10: return boss.cfg == BOSS_VOLT ? 4 : 3;   // Shard Toss release frame
             case 11: return 3;                            // overcharge wind-up = telegraph (the core glow swells it)
-            default: return ((int) boss.legPh % 2 == 0) ? 1 : 2;   // walk cycle
+            case 12: return 0;                            // v1.6: Galehawk's landed taunt = idle (WIRING §3)
+            default: return ((int) boss.legPh % 2 == 0) ? 1 : 2;   // walk cycle (for Galehawk: the fly frames)
         }
     }
     void drawBoss(Canvas cv) {
         float feet = groundY + boss.yOff;
         p.setColor(0x30000000); p.setStyle(Paint.Style.FILL);
-        tmpRf.set(boss.x * C, (feet - 0.3f) * C, (boss.x + boss.bodyW + 0.8f) * C, (feet + 0.25f) * C); cv.drawOval(tmpRf, p);   // v0.99 audit: scratch rect
+        float shFeet = boss.cfg == BOSS_GALE ? groundY : feet;   // v1.6: the hawk's shadow stays ON THE DECK — it IS the dive telegraph (§2.3)
+        float shX = boss.cfg == BOSS_GALE ? boss.cx() - (boss.bodyW + 0.8f) / 2f : boss.x;
+        tmpRf.set(shX * C, (shFeet - 0.3f) * C, (shX + boss.bodyW + 0.8f) * C, (shFeet + 0.25f) * C); cv.drawOval(tmpRf, p);   // v0.99 audit: scratch rect
         if (boss.cfg == BOSS_VOLT) drawVoltPillars(cv);   // v1.4: his crystal pillars flank the lane (dressing, never solid)
+        if (boss.cfg == BOSS_FORGE) drawForgeArena(cv);   // v1.6: the safe grates + the flare (§2.4)
+        if (boss.cfg == BOSS_GALE) drawGaleStreamers(cv);   // v1.6: the mast streamers ARE the gust telegraph (§2.3)
         int pose = bossPose();
-        Bitmap kb = boss.cfg == 0 ? kingBmp[pose] : boss.cfg == BOSS_BRAMBLE ? brambleBmp[pose] : voltBmp[pose];
+        Bitmap kb = boss.cfg == 0 ? kingBmp[pose] : boss.cfg == BOSS_BRAMBLE ? brambleBmp[pose]
+                : boss.cfg == BOSS_VOLT ? voltBmp[pose] : boss.cfg == BOSS_GALE ? galeBmp[pose] : forgeBmp[pose];
         cv.save();
         if (boss.st == 1) cv.translate((float) Math.sin(time * 40) * C * 0.09f, 0);   // telegraph shake
         if (boss.invulnT > 0 && boss.st != 7 && boss.st != 8 && (int) (time * 14) % 2 == 0) cv.translate(C * 0.12f, 0);   // post-hit jitter (never during roar/dying)
@@ -6928,6 +7388,58 @@ public class GameView extends View {
             rect(cv, bx + 1.7f, groundY - 3.1f, 0.7f, 0.7f, 0xFF7FF3FF);
         }
     }
+    /** v1.6 (§2.3): the mast streamers — three cream ribbons at the mast
+     *  top. Calm: they hang still (not drawn). Warning: they tremble
+     *  horizontal in the COMING gust's direction. Gust: they stream full
+     *  length. The direction formula matches the scheduler's (cycle
+     *  index parity), so the tell never lies. */
+    void drawGaleStreamers(Canvas cv) {
+        if (!boss.active || boss.dead || boss.mastX < -100f) return;
+        if (!boss.windWarn && boss.windForce == 0f) return;
+        int gustIdx = (int) (boss.gustT / 9f);
+        float dir = gustIdx % 2 == 0 ? -1f : 1f;
+        boolean gusting = boss.windForce != 0f;
+        float mx = boss.mastX + 1.5f, top = groundY - 6.2f;
+        for (int i = 0; i < 3; i++) {
+            float ry = top + i * 0.55f;
+            float len = gusting ? 2.6f : 1.5f + (float) Math.sin(time * 22f + i) * 0.35f;
+            float wave = (float) Math.sin(time * (gusting ? 14f : 22f) + i * 1.3f) * 0.16f;
+            rect(cv, dir > 0 ? mx : mx - len, ry + wave, len, 0.3f, 0xFFF3E5C0);
+        }
+    }
+    /** v1.6 (§2.4): the Forgemaster's arena dressing — the two marked
+     *  safe grates (always drawn, brass-rimmed), the warning puffs while
+     *  the gauge's last 2s pulse, and the FLARE itself: flame jets across
+     *  the whole arena floor except the grate spans. */
+    void drawForgeArena(Canvas cv) {
+        for (int i = 0; i < 2; i++) {
+            forgeGrate(i, i == 0 ? grateTmpA : grateTmpB);
+            float[] g = i == 0 ? grateTmpA : grateTmpB;
+            rect(cv, g[0], groundY - 0.55f, g[1] - g[0], 0.55f, 0xFF3A3F4A);
+            rect(cv, g[0], groundY - 0.55f, g[1] - g[0], 0.16f, 0xFFB08D2E);
+            rect(cv, g[0] + 0.5f, groundY - 0.4f, 0.3f, 0.3f, 0xFF12141C);
+            rect(cv, g[1] - 0.8f, groundY - 0.4f, 0.3f, 0.3f, 0xFF12141C);
+        }
+        if (!boss.active || boss.dead) return;
+        float f0 = boss.gateX + 3f, f1 = boss.wallX;
+        if (boss.flareT > 0f) {
+            for (float fx = f0 + 0.4f; fx < f1 - 0.6f; fx += 1.8f) {
+                float cxm = fx + 0.6f;
+                if (cxm >= grateTmpA[0] && cxm <= grateTmpA[1]) continue;
+                if (cxm >= grateTmpB[0] && cxm <= grateTmpB[1]) continue;
+                float fh = 3.6f + (float) Math.sin(time * 31f + fx * 2.1f) * 0.7f;
+                rect(cv, fx, groundY - fh, 1.2f, fh, 0xFFFF7A1C);
+                rect(cv, fx + 0.3f, groundY - fh * 0.55f, 0.6f, fh * 0.55f, 0xFFFFD23F);
+            }
+        } else if (boss.heatT > flareCycle() - 2f) {   // the whistle's warning: puffs at the floor seams
+            for (float fx = f0 + 1.5f; fx < f1 - 1f; fx += 4.5f) {
+                float ph = ((time * 2.2f + fx * 0.37f) % 1f);
+                float pr = (0.34f + ph * 0.3f) * C;
+                p.setStyle(Paint.Style.FILL); p.setColor(0xFF9AA3B2);
+                cv.drawCircle(fx * C, (groundY - 0.6f - ph * 1.5f) * C, pr, p);
+            }
+        }
+    }
     /** v1.4: Voltclaw's shard projectile — a spinning cyan crystal
      *  diamond with a bright heart. Positions in cell space. */
     void drawShardShot(Canvas cv, float cxC, float cyC, float ang) {
@@ -6956,8 +7468,10 @@ public class GameView extends View {
             cxp = boss.cx() * C; cyp = (feet - 4.8f) * C;
         } else {
             int pose = bossPose();
-            Bitmap b = boss.cfg == BOSS_BRAMBLE ? brambleBmp[pose] : voltBmp[pose];
-            float[] anch = (boss.cfg == BOSS_BRAMBLE ? BRAMBLE_CORE : VOLT_CORE)[pose];
+            Bitmap b = boss.cfg == BOSS_BRAMBLE ? brambleBmp[pose] : boss.cfg == BOSS_VOLT ? voltBmp[pose]
+                    : boss.cfg == BOSS_GALE ? galeBmp[pose] : forgeBmp[pose];
+            float[] anch = (boss.cfg == BOSS_BRAMBLE ? BRAMBLE_CORE : boss.cfg == BOSS_VOLT ? VOLT_CORE
+                    : boss.cfg == BOSS_GALE ? GALE_CORE : FORGE_CORE)[pose];
             float fx = boss.dir > 0 ? 1f - anch[0] : anch[0];   // sprites face left; the flip mirrors the anchor
             float sprW = boss.drawH * (b != null ? b.getWidth() / (float) b.getHeight() : 1.4f);
             cxp = (bossPivotX() + (fx - 0.5f) * sprW) * C;
@@ -8536,7 +9050,8 @@ public class GameView extends View {
                 || o.type == O_CLIMB   // v0.9: variant = wall height
                 || o.type == O_GEAR_GATE   // v1.2: variant = gear index
                 || o.type == O_DOOR   // v1.3: variant = room id
-                || o.type == O_CHEST;   // v1.3: variant = reward kind
+                || o.type == O_CHEST   // v1.3: variant = reward kind
+                || o.type == O_TUBE;   // v1.6: variant = pair id / world link
     }
     void cycleVariant(LObj o) {
         switch (o.type) {
@@ -8549,6 +9064,9 @@ public class GameView extends View {
             case O_GEAR_GATE: o.variant = (o.variant + 1) % 8; break;   // v1.2: cycles the gear index
             case O_DOOR: o.variant = (o.variant + 1) % 4; break;   // v1.3: cycles the room id
             case O_CHEST: o.variant = (o.variant + 1) % 4; break;   // v1.3: cycles the reward kind
+            case O_TUBE:   // v1.6 (§5): cycles pair 1-4, then world link 1-3 (variant 8-10)
+                o.variant = o.variant < 3 ? o.variant + 1 : o.variant == 3 ? 8 : o.variant < 10 ? o.variant + 1 : 0;
+                break;
         }
     }
 
@@ -8567,7 +9085,7 @@ public class GameView extends View {
         // v1.3: doors are live — select one and tap ROOM to build its room.
         // Tubes stay props until Phase D (§5) and say so.
         if (o.type == O_DOOR) showToast("DOOR " + (o.variant + 1) + " — SELECT IT, TAP ROOM TO BUILD ITS ROOM");
-        else if (o.type == O_TUBE) showToast("TUBES RIDE IN PHASE D");
+        else if (o.type == O_TUBE) showToast("TUBE — VARIANT: PAIR 1-4, THEN WORLD 1-3 (WORLD RIDES ONLY IN SEEDED LEVELS)");
         else if (o.type == O_CHEST) showToast("CHEST — TAP VARIANT FOR THE REWARD KIND");
         else if (o.type == O_GEAR_GATE) showToast("GATE: " + GEAR_NAMES[Math.max(0, Math.min(7, o.variant))] + " — TAP VARIANT TO CHANGE");
         editorRebuild();
@@ -9505,6 +10023,15 @@ public class GameView extends View {
                 boolean allFound = (sb & ~shardMask[i / 4]) == 0;
                 drawStarShape(cv, nodeX[i] - rad - C * 1.15f, nodeY[i] + rad + C * 1.35f, C * 0.55f, allFound ? 0xFFFFD23F : 0xFF4A5468);
             }
+            // v1.6 (§5.2): a found warp link draws a small tube on BOTH its
+            // nodes — discovery at either end reveals the whole link.
+            for (int li = 0; li < WARP_LINKS.length; li++) {
+                if (WARP_LINKS[li][0] != i && WARP_LINKS[li][1] != i) continue;
+                if (!prefs.getBoolean("warp_" + li + "_0", false) && !prefs.getBoolean("warp_" + li + "_1", false)) continue;
+                float tx = nodeX[i] + rad + C * 0.55f, ty = nodeY[i] + rad + C * 1.35f;
+                rectPx(cv, tx - C * 0.5f, ty - C * 0.75f, C * 1.0f, C * 1.1f, 0xFF37B24D);
+                rectPx(cv, tx - C * 0.72f, ty - C * 1.05f, C * 1.44f, C * 0.34f, 0xFFFFD23F);
+            }
         }
         int cur = Math.min(unlocked - 1, 19);
         drawCharFigure(cv, selChar, nodeX[cur] / C - 3.6f, nodeY[cur] / C + 2.1f, 5.2f, true);   // v0.9: the marker is your chosen hero
@@ -9972,6 +10499,32 @@ public class GameView extends View {
         circlePx(cv, (x + 3.85f) * C, (y - 5.3f) * C, C * 0.42f, 0xFFFFD23F);
         rect(cv, x - 0.35f, y - 0.5f, 5.7f, 0.5f, 0xFF5A6272);
     }
+    /** v1.6 (§5.1): a warp tube — a 3-wide, 4-high pipe with a flared rim
+     *  and a dark mouth, tinted per zone (Plains green, Caverns copper,
+     *  Sky white-gold, Depths iron, Castle star-silver). A FOUND world
+     *  link wears a gold rim + a glint at the mouth; a veiled tube (W0's
+     *  L3 end, behind its crack panel) draws dim until revealed. */
+    void drawTubeShape(Canvas cv, TubeR t, int zone) {
+        int body, rim, hi;
+        switch (Math.max(0, Math.min(4, zone))) {
+            case 1: body = 0xFFB87333; rim = 0xFF8F5A24; hi = 0xFFE0A868; break;
+            case 2: body = 0xFFE8E4D8; rim = 0xFFB08D2E; hi = 0xFFFFFFFF; break;
+            case 3: body = 0xFF5A6272; rim = 0xFF3E454F; hi = 0xFF8A93A3; break;
+            case 4: body = 0xFFC0C8E0; rim = 0xFF8E99B8; hi = 0xFFE8EEFF; break;
+            default: body = 0xFF37B24D; rim = 0xFF2F9E44; hi = 0xFF69DB7C; break;
+        }
+        if (t.veiled) { body = 0xFF4A4F57; rim = 0xFF33373E; hi = 0xFF5A6068; }
+        if (t.world && t.found) rim = 0xFFFFD23F;   // §5.2: a found link wears gold
+        rect(cv, t.x + 0.25f, t.y - 3.1f, 2.5f, 3.1f, body);
+        rect(cv, t.x + 0.25f, t.y - 3.1f, 0.55f, 3.1f, hi);
+        rect(cv, t.x - 0.25f, t.y - 4f, 3.5f, 0.95f, rim);
+        rect(cv, t.x - 0.25f, t.y - 4f, 3.5f, 0.3f, hi);
+        p.setStyle(Paint.Style.FILL); p.setColor(0xFF0A0C12);
+        tmpRf.set((t.x + 0.05f) * C, (t.y - 3.85f) * C, (t.x + 2.95f) * C, (t.y - 3.15f) * C);
+        cv.drawOval(tmpRf, p);
+        if (t.world && t.found && (int) (time * 2) % 3 == 0)
+            circlePx(cv, (t.x + 1.5f) * C, (t.y - 4.6f) * C, C * 0.3f, 0xFFFFD23F);
+    }
     /** v1.3 (§3.3): a reward chest — banded lid in the reward's colour;
      *  opened chests rest with the lid tipped back. */
     void drawChestShape(Canvas cv, ChestR c) {
@@ -10169,6 +10722,7 @@ public class GameView extends View {
         for (Prop pr : props) { if (onCam(cam, pr.x, 2)) drawProp(cv, pr, zone); }
         // v1.3 Phase B: live doors, chests, shard pickups (§3/§4)
         for (DoorR dr : doors) { if (onCam(cam, dr.x, 6)) drawDoorShape(cv, dr.x, dr.y, zone, dr.exit); }
+        for (TubeR tr : tubes) { if (onCam(cam, tr.x, 6)) drawTubeShape(cv, tr, zone); }   // v1.6 (§5)
         for (ChestR ch : chests) { if (onCam(cam, ch.x, 4)) drawChestShape(cv, ch); }
         for (ShardR sh : shardRs) { if (!sh.got && onCam(cam, sh.x, 3)) drawShardPickup(cv, sh, edit); }
         for (Solid s : solids) { if (onCam(cam, s.x, 3)) drawSolid(cv, s.x, s.y); }
@@ -10398,13 +10952,15 @@ public class GameView extends View {
     /** v1.3 (§3.1/§3.3): the claim prompts — a bobbing plaque over a hot
      *  door ("▲ ENTER" / "▲ LEAVE") or chest ("▲ OPEN"). World space. */
     void drawPrompts(Canvas cv) {
-        if (aiMode != 0 || doorFade > 0f) return;
-        if (promptDoor == null && promptChest == null) return;
+        if (aiMode != 0 || doorFade > 0f || tubeFade > 0f) return;
+        if (promptDoor == null && promptChest == null && promptTube == null) return;
         float bob = (float) Math.sin(time * 3f) * 0.3f;
         cv.save();
         cv.translate(-camX * C, 0);
         if (promptDoor != null) plaque(cv, promptDoor.x + 2.5f, promptDoor.y - 13.9f + bob, promptDoor.exit ? "▲ LEAVE" : "▲ ENTER");
         if (promptChest != null) plaque(cv, promptChest.x + 1.7f, promptChest.y - 5.4f + bob, "▲ OPEN");
+        if (promptTube != null) plaque(cv, promptTube.x + 1.5f, promptTube.y - 6.6f + bob,
+                promptTube.world && promptTube.destLevel + 1 > unlocked ? "SEALED — CLEAR MORE LEVELS" : "▲ RIDE");
         cv.restore();
     }
     // v1.3 darkness (§8): ONE radial-gradient helper, punched into a
@@ -10490,6 +11046,10 @@ public class GameView extends View {
             float a = 1f - Math.abs(doorFade - 0.225f) / 0.225f;
             rectPx(cv, 0, 0, W, viewH, Color.argb((int) (255 * Math.max(0f, Math.min(1f, a))), 2, 2, 6));
         }
+        if (tubeFade > 0f) {   // v1.6: tube ride veil — black at the swap midpoint (0.4s)
+            float a = 1f - Math.abs(tubeFade - 0.4f) / 0.4f;
+            rectPx(cv, 0, 0, W, viewH, Color.argb((int) (255 * Math.max(0f, Math.min(1f, a))), 2, 2, 6));
+        }
         // ---- screen space: HUD + the dedicated controller deck below ----
         drawHUD(cv);
         drawBossBar(cv);      // v1.1: the 9-segment gear HP bar (§6.1)
@@ -10521,6 +11081,7 @@ public class GameView extends View {
         // v1.4: the bar scales to the boss's HP (§2.0); the king keeps his
         // phase colours, the subs wear their own (thicket green / capacitor teal)
         int segCol = boss.cfg == BOSS_BRAMBLE ? 0xFF46C93C : boss.cfg == BOSS_VOLT ? 0xFF2EC4B6
+                : boss.cfg == BOSS_GALE ? 0xFF8FD8FF : boss.cfg == BOSS_FORGE ? 0xFFFF7A2E   // v1.6: sky blue / furnace orange
                 : ph == 1 ? 0xFFFFD23F : ph == 2 ? 0xFFFF9F1C : 0xFFFF5A4C;
         int segN = boss.maxHp;
         float segW = 1.55f, gap = 0.28f, total = segN * segW + (segN - 1) * gap;
@@ -10536,6 +11097,14 @@ public class GameView extends View {
             rect(cv, sx, y + 0.3f, segW, 0.85f, col);
             rect(cv, sx + segW / 2f - 0.22f, y, 0.44f, 0.32f, col);   // the gear tooth
             if (i < boss.hp) rect(cv, sx + 0.18f, y + 0.42f, segW - 0.36f, 0.22f, 0xFFFFF3D6);
+        }
+        if (boss.cfg == BOSS_FORGE) {   // v1.6 (§2.4): the heat gauge under the HP
+            // segments — fills with the flare clock, pulses red in the last
+            // 2s, burns full red while the flare is live
+            float frac = boss.flareT > 0f ? 1f : Math.min(1f, boss.heatT / flareCycle());
+            int gc = boss.flareT > 0f ? 0xFFFF3B2E : boss.heatT > flareCycle() - 2f && (int) (time * 6) % 2 == 0 ? 0xFFFF3B2E : 0xFFFF9F1C;
+            rect(cv, x0, y + 1.45f, total, 0.34f, 0xFF3A3F4A);
+            rect(cv, x0, y + 1.45f, total * frac, 0.34f, gc);
         }
     }
     /** v1.1 (BOSS_DESIGN §6.1): one banner system, three texts — the intro
@@ -11572,7 +12141,7 @@ public class GameView extends View {
                 drawGearGateShape(cv, o.x, o.y - 5f, o.x + o.w, o.y, Math.max(0, Math.min(7, o.variant)), false);
                 break;
             case O_DOOR: drawDoorShape(cv, o.x, o.y, zone, false); break;   // v1.3: the real door everywhere
-            case O_TUBE: {   // tubes stay props until Phase D
+            case O_TUBE: {   // v1.6: the editor glyph stays the pipe prop; play draws the real tube
                 Prop pr = new Prop(); pr.x = o.x; pr.y = o.y; pr.type = 11; pr.ph = o.x; drawProp(cv, pr, zone); break;
             }
             case O_SHARD: {   // v1.3: the real pickup (glint suppressed in the editor via edit=true path)
