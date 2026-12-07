@@ -1198,3 +1198,127 @@ no logic changed and no hit rect shrank:
   (CLASSIC / NEXUS GLOW / PAPER SUNSET) — no new chrome colours.
   **Safe Mode is deliberately excluded**: it stays dead-simple by
   design, untouched.
+
+## v1.1 — KING GEAR, THE REAL FINALE: the rendered boss fight (2026-12-07)
+
+A checkpoint build (no public release — the parent publishes). Level 20's
+boss is rebuilt to the full design in
+`assets-src/rendered-boss/BOSS_DESIGN.md`, with the rendered sprite set
+wired per that folder's `WIRING.md`. The v0.9 Gear-Bot body with 3 HP is
+gone; what replaces it is a three-phase arena fight.
+
+### The fight as built
+- **The Gear Pit arena** (Level 20, final segment): the gate slams at
+  a0+54, he patrols a 34-cell travel range (a0+60…94) from a home at
+  a0+88, and the flag wall stands at a0+104 with the flag gear-sealed
+  behind it until he falls. Symmetric perches at −8.5 over both walls
+  (his crown is −7), a moving sky bridge at −13, a centre spring in the
+  charge lane, a cracked mid-deck with a reserve shell sheltered under
+  it, a second shell staged on the right perch, coin arcs on the
+  perches and bridge (none on the fight floor), and a return spring in
+  the flag corridor so the corridor can never soft-lock. While the
+  fight is live the camera clamps to the pit (6 cells of drift).
+- **9 HP, 3 phases** — Rusty King (9–7), Overdrive (6–4), Meltdown
+  (3–1) — with a ROAR state on entry and at both phase breaks:
+  invulnerable, contact off both ways, incoming hazards shown as
+  blinking mount-only warnings. Phase tuning per the design table
+  (walk 3.4/4.1/4.8, charge 24/27/30, telegraph 0.7/0.6/0.55s, stun
+  3.0/2.7/2.4s, post-hit invulnerability 1.0s).
+- **The core is the language**: a code-drawn glow over his chest plate —
+  GOLD pulsing (sliding shells hurt him, stomps don't), FLARED with a
+  white ring and spin ticks while stunned / exposed / hanging in the
+  slam (shells AND stomps hurt), DARK while roaring or dying (nothing
+  hurts). Star Spark never damages him; a dash is passage only.
+- **Moves**: walk / telegraph / charge / stun as before at phase
+  numbers; **Double Charge** from Phase 2 (telegraphs alternate 1, 2,
+  1, 2 and the bubble calls it — "!" vs "!!"; the first wall is a
+  SCRAPE — sparks, a bark, no stun, no shake — the second stuns);
+  **Gear Toss** from Phase 2 (walk-only, lobbed at the hero's position
+  at release, fixed 0.85s flight, shatters on floor/wall, contact-class
+  damage); **Core Slam** in Meltdown (every 3rd cycle replaces the Gear
+  Drop: leap toward centre, 0.3s hang with the core FLARED, slam →
+  shockwaves both directions — hazard-class, Gearbeard's guard does
+  NOT block them, height does — then EXPOSED for 2.2s); a **Walker
+  minion** in Meltdown (phase start + every 22s, max one, never while
+  he's open); phase-gated **air saws** (Phase 2+, tracks at −4 whose
+  blades a floor-standing hero always clears: centre margin 3.25 >
+  radius 2.7) and **floor vents** (Phase 3, half-cycle offset; Leo is
+  vent-immune as usual). Gear Drop cadence: every 2nd cycle in Phase 1,
+  every cycle after; at 4+ live arena shells the drop pays out 2 coins
+  instead.
+- **Hero fairness**: Gearbeard's guard negates contact damage but the
+  king's body shoves him out like a moving wall (the shockwave ignores
+  the guard entirely); Vex's dash passes through and never staggers
+  him; Nova climbs the gate wall (climb column registered when the gate
+  slams) but the flag wall's solids are flagged `noClimb` — no
+  handholds, ever; Gearbeard's pound opens the cracked deck to the
+  reserve shell; every hero can win on shells alone.
+- **Checkpoint**: death after the gate slams respawns at the arena
+  entrance with full hearts and the boss reset (his HP never persists);
+  the re-intro is short ("YOU AGAIN?", no fanfare). A Heart Capsule
+  waits outside the gate from the 2nd death, a Power Berry too from
+  the 3rd. AI/teaser/editor runs never take the checkpoint.
+- **Presentation**: the 9 rendered poses (idle/walk1/walk2/telegraph/
+  charge/stunned/hit/defeat/roar, 512px, facing left) drawn 7.9 cells
+  tall at the boss pivot, flipped by transform; `hitT` (0.35s) drives
+  the king_hit recoil; the hop reuses king_walk2. A 9-segment
+  gear-tooth HP bar (phase-coloured, crown at the left end) replaces
+  the crown pips and the per-hit toast; one banner system carries the
+  intro ("KING GEAR / THE CLOCKWORK TYRANT"), the phase roars and
+  "KING GEAR DOWN!". Every hit lands with 0.09s of hit-stop (world
+  steps gate, draws never skip — the v0.95 rule) and the stun slam
+  shakes the camera ±0.15 cells (the scrape never does). Defeat is a
+  1.6s DYING beat on king_defeat with the core sparking, then the wall
+  crumbles and 8 real coins arc out and land as pickups.
+- **Teaser AI** (`aiBossDrive`) is phase-aware: stun and exposed are
+  one "core open" concept, it never approaches during a scrape, stages
+  shells over stomping from Phase 2, dodges tossed gears by their
+  projected landing, jumps the shockwave front, keeps off warning
+  vents, stomps the minion when it blocks the lane, and plays each
+  hero's own answer (Leo hovers charges, Vex dashes when cornered,
+  Gearbeard guards a gear he can't jump clear of).
+- **Harnesses**: `verify_gen` now parses the arena constants from the
+  source and asserts the §8 geometry invariants (offsets, 34-cell
+  travel, 6-cell camera drift, perch-over-crown, saw standing margin,
+  bridge reach from perch and spring, corridor spring vs the 9-high
+  wall, deck/reserve-shell span, 9 HP in 3×3 phases); `verify_ai`
+  parses the flag wall from the authoring (a0+104, was a hardcoded
+  +102) and asserts the §6.5 survivability math (stun windows cover
+  the mid-arena approach; the P3 charge crossing beats a full jump's
+  airtime; the shockwave is slower than a running hero). All four
+  harnesses pass.
+
+### Deviations from BOSS_DESIGN.md (with reasons)
+- **Sky bridge travel**: the design's path is a0+68…86 (18 cells); the
+  engine's movers travel a fixed ±6 around their base, so the bridge is
+  authored at base a0+77 spanning a0+71…89. Boarding math is unchanged
+  (reachable from both perches and the centre spring — harness-proven);
+  the Phase 3 speed-up is implemented as the bridge's own accumulated
+  clock running 1.5×, so it never teleports.
+- **Minion drop point**: the design drops the Walker at the bridge
+  midpoint (a0+77); that x is over the cracked deck, and the engine
+  would land the Walker ON the deck to patrol it. It drops at a0+70
+  instead — clear of the deck, onto the fight floor it is meant to
+  patrol.
+- **Two extra boss states**: the design's state list is extended with
+  st 9 (SCRAPE pause) and st 10 (Gear Toss wind-up) rather than folding
+  them into timers inside other states; behaviour and timings are the
+  design's.
+- **Gate climb column**: registered when the gate slams, not at build,
+  so Nova can't climb an invisible wall before the gate exists. (The
+  gate's solids are also climbable faces in their own right; the flag
+  wall's are explicitly not.)
+- **Camera clamp release**: the pit clamp holds only while the hero is
+  at or inside the gate line — a double-jump escape over the gate hands
+  the camera back to normal follow instead of stranding the hero
+  off-screen.
+- **Slam contact**: during the Core Slam's rise and fall the boss is
+  non-contact (like the roar); only the hang is interactive, as the
+  design specifies. Where he lands, the shockwave and EXPOSED rules
+  apply as designed.
+
+### Binaries for Jeff's local git push (not in the connector push)
+The 9 boss sprites in `app/res/drawable-nodpi/`:
+`king_idle.png king_walk1.png king_walk2.png king_telegraph.png
+king_charge.png king_stunned.png king_hit.png king_defeat.png
+king_roar.png`.

@@ -606,6 +606,7 @@ public class GameView extends View {
         float x, y, w; int style; boolean chain; boolean ghost = false;
         int dyn = 0;               // 0 static, 1 moverH, 2 moverV, 3 conveyor
         float baseX, baseY, phase = 0f, prevDx = 0f, prevDy = 0f, convDir = 1f;
+        boolean bossBridge = false; float mt = -1f;   // v1.1: the Gear Pit sky bridge — own clock so P3 can run it 1.5x without teleporting (BOSS_DESIGN §2)
         boolean cracked = false;   // v0.9: Gearbeard's pound breaks through; others walk over
         boolean broken = false;    // v0.9: pounded through — no floor, no draw
     }
@@ -613,27 +614,66 @@ public class GameView extends View {
      *  The AI performs the matching ability inside it; a small floating face
      *  of the character who owns the ability marks it in-world. */
     static class Gate { float x0, x1; int kind; }
-    /** v0.9 KING GEAR (Level 20 boss). st: 0 walk, 1 telegraph, 2 charge,
-     *  3 stunned, 4 hop (drops shells on landing), 5 dead. The body is ~8
-     *  cells wide, top at groundY-7; arena walls are real solids. */
+    /** v0.9 KING GEAR (Level 20 boss), v1.1 THE REAL FINALE (per
+     *  assets-src/rendered-boss/BOSS_DESIGN.md). st: 0 walk, 1 telegraph,
+     *  2 charge, 3 stunned, 4 hop / Gear Drop, 5 CORE SLAM, 6 EXPOSED,
+     *  7 ROAR (intro + phase breaks), 8 DYING, 9 SCRAPE (double charge's
+     *  non-stun wall hit), 10 GEAR TOSS wind-up. 9 HP, 3 phases of 3 hits.
+     *  The body is ~8 cells wide, top at groundY-7; arena walls are real
+     *  solids. Damage language is his CORE: gold = shells only, flared
+     *  (st 3 / st 6) = shells + stomps, dark (st 7 / st 8) = nothing. */
     class Boss {
         boolean present = false, active = false, dead = false;
         float x = 0f, vy = 0f, dir = 1f, stT = 0f, invulnT = 0f, legPh = 0f, yOff = 0f;
-        int st = 0, hp = 3, cycles = 0;
+        int st = 0, hp = 9, cycles = 0;
         float arenaX0 = 0f, arenaX1 = 0f, gateX = 0f, wallX = 0f;
         String bubble = null; float bubbleT = 0f;
+        // v1.1 fight state
+        float hitT = 0f;              // king_hit recoil window (WIRING.md)
+        int teleN = 0;                // telegraphs thrown: drives the 1,2,1,2 double-charge count
+        int chargesLeft = 0;          // charges remaining in the current attack
+        float tossT = 0f;             // Gear Toss timer (walk, P2+)
+        int tossN = 0; float tossRelT = 0f;   // gears left to lob in this wind-up + release clock
+        int slamPh = 0; float slamTgtX = 0f;  // Core Slam: 0 rise, 1 hang, 2 fall; target left-edge x
+        float minionT = 0f;           // P3 Walker-drop timer
+        float dieSparkT = 0f;         // DYING spark cadence
         float top() { return groundY - 7f; }
         float cx() { return x + 4f; }
     }
     final Boss boss = new Boss();
+    /** v1.1: the phase from HP — 1 RUSTY KING (9-7), 2 OVERDRIVE (6-4),
+     *  3 MELTDOWN (3-1). All phase numbers in BOSS_DESIGN §2/§7 key off it. */
+    int bossPhase() { return boss.hp > 6 ? 1 : boss.hp > 3 ? 2 : 3; }
+    float bossWalkSpd() { int ph = bossPhase(); return ph == 1 ? 3.4f : ph == 2 ? 4.1f : 4.8f; }
+    float bossChargeSpd() { int ph = bossPhase(); return ph == 1 ? 24f : ph == 2 ? 27f : 30f; }
+    float bossTeleT() { int ph = bossPhase(); return ph == 1 ? 0.7f : ph == 2 ? 0.6f : 0.55f; }
+    float bossStunT() { int ph = bossPhase(); return ph == 1 ? 3.0f : ph == 2 ? 2.7f : 2.4f; }
+    /** v1.1 (BOSS_DESIGN §8.1): a lobbed gear — gravity arc, shatters on
+     *  floor/wall, contact-class damage (guard blocks, dash passes). */
+    static class BossShot { float x, y, vx, vy, spin; }
+    /** v1.1 (BOSS_DESIGN §8.2): the Core Slam shockwave — floor-hugging,
+     *  hazard-class (Gearbeard's guard does NOT block it), dies at walls. */
+    static class Wave { float x; int dir; }
+    final List<BossShot> bossShots = new ArrayList<>();
+    final List<Wave> bossWaves = new ArrayList<>();
+    // v1.1 finale support state (level-runtime scoped)
+    boolean bossCheckpoint = false;   // §5: set when the gate slams; death respawns at the gate
+    int bossDeaths = 0;               // §5: per-visit death counter driving the learning aids
+    float bossHitStopT = 0f;          // §6.2: 0.09s hit-stop (steps gate, draws don't — v0.95 rule)
+    float bossShakeT = 0f;            // §6.2: stun-slam screen shake
+    float bossBannerT = 0f, bossBannerDur = 1f;   // §6.1: one banner timer, three texts
+    String bossBannerText = null, bossBannerSub = null;
+    void bossBanner(String text, String sub, float dur) {
+        bossBannerText = text; bossBannerSub = sub; bossBannerDur = dur; bossBannerT = dur;
+    }
     final List<Gate> gates = new ArrayList<>();          // v0.9: this build's gate zones
     final List<float[]> climbRects = new ArrayList<>();  // v0.9: [x0, top, x1, bottom] climb-wall columns
     static class Prop { float x, y; int type; float ph; }
     static class Block { float x, y; float bump = 0f; boolean used = false; }
-    static class Solid { float x, y; }
+    static class Solid { float x, y; boolean noClimb = false; }   // v1.1: noClimb = the boss flag wall (Nova rule, BOSS_DESIGN §1.2)
     static class Spring { float x, y; float anim = 0f; }   // y = surface it sits on; top = y-1
-    static class Haz { int kind; float x, y; int w; float phase = 0f; } // kind 0 spikes 1 vent 2 saw 3 lava; saw x = track left
-    static class CoinP { float x, y; boolean got = false; }
+    static class Haz { int kind; float x, y; int w; float phase = 0f; int bossHz = 0; } // kind 0 spikes 1 vent 2 saw 3 lava; saw x = track left; bossHz (v1.1): 0 = normal, else the boss phase that wakes it
+    static class CoinP { float x, y; boolean got = false; float vx = 0f, vy = 0f; }   // v1.1: vx/vy only for the boss-defeat coin fountain (static coins keep 0)
     static class IconSpot {
         AppEntry app; float x, y; float cloudY = 6f;   // v0.9: y = course anchor (legacy); cloudY = sky-band centre the cloud renders at
         // v0.98: parallax home — layer 0 FAR / 1 MID / 2 NEAR; anchorX is the
@@ -860,6 +900,7 @@ public class GameView extends View {
     // order; drawHero's frame param maps 0 idle, 1 walk1, 3 walk2, 2 jump).
     Bitmap[][] heroBmp = new Bitmap[5][4];
     Bitmap[] castPortrait = new Bitmap[5];
+    Bitmap[] kingBmp = new Bitmap[9];   // v1.1: rendered KING GEAR (idle, walk1, walk2, telegraph, charge, stunned, hit, defeat, roar)
     // v1.0: the RENDERED clouds (assets-src/rendered-clouds/WIRING.md) —
     // wide is the icon cloud, puff/round/long are the decorative layers,
     // bank is the NEAR bottom framing. Null at draw time = the v0.98
@@ -884,6 +925,7 @@ public class GameView extends View {
         {R.drawable.vex_idle, R.drawable.vex_walk1, R.drawable.vex_walk2, R.drawable.vex_jump},
     };
     static final int[] PORT_RES = {R.drawable.cast_pax, R.drawable.cast_bolt, R.drawable.cast_nova, R.drawable.cast_gearbeard, R.drawable.cast_vex};
+    static final int[] KING_RES = {R.drawable.king_idle, R.drawable.king_walk1, R.drawable.king_walk2, R.drawable.king_telegraph, R.drawable.king_charge, R.drawable.king_stunned, R.drawable.king_hit, R.drawable.king_defeat, R.drawable.king_roar};   // v1.1
     final android.graphics.Path headClip = new android.graphics.Path();   // v0.96 progress-head clip
     final Paint bmpPaint = new Paint();
     final Rect bmpSrc = new Rect();
@@ -1036,6 +1078,7 @@ public class GameView extends View {
         Bitmap[] cl = new Bitmap[5];   // v1.0 rendered clouds
         for (int i = 0; i < 5; i++) cl[i] = decode(CLOUD_RES[i]);
         setClouds(cl);
+        for (int i = 0; i < 9; i++) kingBmp[i] = decode(KING_RES[i]);   // v1.1 rendered boss
     }
 
     /** v0.99: background half of the cold start. Decodes every bitmap and
@@ -1057,8 +1100,10 @@ public class GameView extends View {
                 final Bitmap shell = decode(R.drawable.turtle_shell);
                 final Bitmap[] clouds = new Bitmap[5];   // v1.0 rendered clouds ride the same thread
                 for (int i = 0; i < 5; i++) clouds[i] = decode(CLOUD_RES[i]);
+                final Bitmap[] kings = new Bitmap[9];   // v1.1 rendered boss rides the same thread
+                for (int i = 0; i < 9; i++) kings[i] = decode(KING_RES[i]);
                 final List<AppEntry> freshApps = queryApps();
-                post(() -> applyDeferredInit(bg, map, heroes, ports, turtle, shell, clouds, freshApps));
+                post(() -> applyDeferredInit(bg, map, heroes, ports, turtle, shell, clouds, kings, freshApps));
             }, "snb-init").start();
         } catch (Throwable t) {
             deferredInitDone = true;
@@ -1072,7 +1117,7 @@ public class GameView extends View {
      *  the constructor's loadDock found an empty app list, so unresolved
      *  slots get their system defaults now), sections rebuilt. */
     void applyDeferredInit(Bitmap[] bg, Bitmap map, Bitmap[][] heroes, Bitmap[] ports,
-                           Bitmap turtle, Bitmap shell, Bitmap[] clouds, List<AppEntry> freshApps) {
+                           Bitmap turtle, Bitmap shell, Bitmap[] clouds, Bitmap[] kings, List<AppEntry> freshApps) {
         if (deferredInitDone) return;
         deferredInitDone = true;
         try {
@@ -1083,6 +1128,7 @@ public class GameView extends View {
             }
             bgMapBmp = map; turtleBmp = turtle; shellBmp = shell;
             setClouds(clouds);   // v1.0
+            for (int i = 0; i < 9; i++) kingBmp[i] = kings[i];   // v1.1
         } catch (Throwable ignored) {}
         try {
             if (freshApps != null) { apps.clear(); apps.addAll(freshApps); }
@@ -3021,15 +3067,38 @@ public class GameView extends View {
                 dEnemySeg(1, 0.5f, EK_SPIKY);
                 dEnemySeg(2, 0.55f, EK_BOT);
                 {
+                    // v1.1 THE GEAR PIT (BOSS_DESIGN §1): a symmetric arena —
+                    // perches at both walls, a sky bridge, a centre spring in
+                    // the charge lane, a cracked deck hiding the reserve
+                    // shell, and a gear-sealed flag behind the wall.
                     float a0 = segX0(3);
                     pendingBoss = true;
-                    pbGateX = a0 + 62; pbArenaX0 = a0 + 74; pbArenaX1 = a0 + 92;
-                    pbHomeX = a0 + 86; pbWallX = a0 + 102;
-                    dSolid(a0 + 67, groundY - 3);                 // perch step 1 (3 high)
-                    dSolid(a0 + 70, groundY - 3);
-                    dSolid(a0 + 70, groundY - 6);                 // perch step 2 (6 high)
-                    dPlatAbs(a0 + 73, groundY - 8.5f, 8, dStyle());   // the perch (boss top is -7: safe)
-                    dStack(pbWallX, 3);                           // the flag wall — opens when he falls
+                    pbGateX = a0 + 54; pbArenaX0 = a0 + 60; pbArenaX1 = a0 + 94;
+                    pbHomeX = a0 + 88; pbWallX = a0 + 104;
+                    // left perch (gate end): steps 3 -> 6 -> plat at -8.5 (his crown is -7: safe)
+                    dSolid(a0 + 56, groundY - 3);
+                    dSolid(a0 + 58, groundY - 3);
+                    dSolid(a0 + 58, groundY - 6);
+                    dPlatAbs(a0 + 61, groundY - 8.5f, 8, dStyle());
+                    // right perch (flag end): the mirror image
+                    dSolid(a0 + 100, groundY - 3);
+                    dSolid(a0 + 97, groundY - 3);
+                    dSolid(a0 + 97, groundY - 6);
+                    dPlatAbs(a0 + 86, groundY - 8.5f, 8, dStyle());
+                    // the sky bridge: a horizontal mover at -13 over the centre
+                    // (engine path is base +-6; P3 runs it 1.5x via bossBridge)
+                    dMover(a0 + 77, 13f, 6, 0);
+                    // centre spring: the vertical escape, right in the charge lane
+                    dSpring(a0 + 79, groundY);
+                    // cracked mid-deck (Gearbeard's pound opens the nook under it)
+                    LObj crack = new LObj(O_CRACK, a0 + 74, groundY - 6); crack.w = 8; dAdd(crack);
+                    // anti-soft-lock return spring in the flag corridor (§1.2)
+                    dSpring(pbWallX + 2.5f, groundY);
+                    dStack(pbWallX, 3);                           // the flag wall — crumbles when he falls
+                    // coin dressing: an arc per perch, a line along the bridge path; none on the fight floor
+                    dCoinsAbs(a0 + 64.5f, groundY - 10.5f, 3);
+                    dCoinsAbs(a0 + 89.5f, groundY - 10.5f, 3);
+                    dCoinsAbs(a0 + 77f, groundY - 15f, 3);
                     dCoins(a0 + 30, 5.1f, 4);
                 }
                 break;
@@ -3124,15 +3193,36 @@ public class GameView extends View {
         for (Particle pt : amb) recycleParticle(pt);
         parts.clear(); clouds.clear(); deco.clear(); stars.clear(); amb.clear(); powers.clear();
         climbRects.clear(); gates.clear();
+        // v1.1: the finale's runtime state resets with every build — the
+        // checkpoint is an in-attempt mercy (§5), never a saved game.
+        bossShots.clear(); bossWaves.clear();
+        bossCheckpoint = false; bossBannerT = 0f; bossHitStopT = 0f; bossShakeT = 0f;
         // v0.9: gates + the boss arrive via genWide's pending state, consumed
         // exactly once — a custom build that follows never inherits them.
         if (pendingGatesFresh) {
             gates.addAll(pendingGates);
             boss.present = pendingBoss;
             if (pendingBoss) {
-                boss.active = false; boss.dead = false; boss.hp = 3; boss.st = 0; boss.stT = 0f;
+                boss.active = false; boss.dead = false; boss.hp = 9; boss.st = 0; boss.stT = 0f;
                 boss.x = pbHomeX; boss.gateX = pbGateX; boss.wallX = pbWallX;
                 boss.arenaX0 = pbArenaX0; boss.arenaX1 = pbArenaX1;
+                boss.dir = -1; boss.yOff = 0f; boss.vy = 0f; boss.invulnT = 0f; boss.hitT = 0f;
+                boss.cycles = 0; boss.teleN = 0; boss.chargesLeft = 0;
+                boss.tossT = 1.5f; boss.tossN = 0; boss.minionT = 0f; boss.bubble = null; boss.bubbleT = 0f;
+                float a0 = boss.gateX - 54f;   // segX0(3): the arena authoring origin
+                // §1.1 shell supply: one still shell staged on the right perch,
+                // one sheltered in the reserve nook under the cracked deck.
+                Enemy perchShell = makeEnemy(bossShellObj(a0 + 89.5f, groundY - 8.5f), idx);
+                perchShell.state = 1; perchShell.stateT = 12f; enemies.add(perchShell);
+                Enemy nookShell = makeEnemy(bossShellObj(a0 + 78f, groundY), idx);
+                nookShell.state = 1; nookShell.stateT = 12f; enemies.add(nookShell);
+                // §3 phase-gated arena hazards (they wake with their phase):
+                // two air saws (P2+) whose tracks guard the vertical escapes,
+                // two floor vents (P3) offset half a cycle from each other.
+                Haz sawA = new Haz(); sawA.kind = 2; sawA.x = a0 + 68; sawA.y = groundY - 4f; sawA.w = 8; sawA.phase = 0f; sawA.bossHz = 2; hazards.add(sawA);
+                Haz sawB = new Haz(); sawB.kind = 2; sawB.x = a0 + 82; sawB.y = groundY - 4f; sawB.w = 8; sawB.phase = 0.5f; sawB.bossHz = 2; hazards.add(sawB);
+                Haz ventA = new Haz(); ventA.kind = 1; ventA.x = a0 + 70; ventA.y = groundY; ventA.w = 2; ventA.phase = 0f; ventA.bossHz = 3; hazards.add(ventA);
+                Haz ventB = new Haz(); ventB.kind = 1; ventB.x = a0 + 88; ventB.y = groundY; ventB.w = 2; ventB.phase = 1.3f; ventB.bossHz = 3; hazards.add(ventB);
             }
             pendingGatesFresh = false; pendingBoss = false;
         } else boss.present = false;
@@ -3152,6 +3242,8 @@ public class GameView extends View {
                     Plat pl = new Plat();
                     pl.x = o.x; pl.y = o.y; pl.w = o.w; pl.style = o.type == O_PLAT ? o.variant : 2;
                     if (o.type == O_MOVING) { pl.dyn = o.variant == 1 ? 2 : 1; pl.baseX = o.x; pl.baseY = o.y; pl.phase = (o.x + o.y) * 0.37f; }
+                    // v1.1: the one mover inside the Gear Pit is the sky bridge (P3 speeds it up)
+                    if (o.type == O_MOVING && boss.present && o.x > boss.gateX && o.x < boss.wallX) pl.bossBridge = true;
                     if (o.type == O_CONVEYOR) { pl.dyn = 3; pl.convDir = o.variant == 1 ? -1f : 1f; }
                     plats.add(pl);
                     break;
@@ -3171,7 +3263,10 @@ public class GameView extends View {
                     break;
                 }
                 case O_NEXUS: { Block b = new Block(); b.x = o.x; b.y = o.y; blocks.add(b); break; }
-                case O_SOLID: { Solid s = new Solid(); s.x = o.x; s.y = o.y; solids.add(s); break; }
+                case O_SOLID: { Solid s = new Solid(); s.x = o.x; s.y = o.y;
+                    // v1.1: the flag wall is NEVER climbable (the gate wall is — §1.2)
+                    if (boss.present && Math.abs(o.x - boss.wallX) < 0.6f) s.noClimb = true;
+                    solids.add(s); break; }
                 case O_CLIMB: {   // v0.9: climb-wall column [x, x+w] from top y down h=variant cells
                     climbRects.add(new float[]{o.x, o.y, o.x + Math.max(2, o.w), o.y + Math.max(3, o.variant)});
                     break;
@@ -3310,6 +3405,7 @@ public class GameView extends View {
         levelIsCustom = lastBuildCustom;
         if (pendingCard) {
             pendingCard = false;
+            bossDeaths = 0;   // v1.1 §5: the checkpoint death counter is per VISIT — genuine entries only
             levelTime = 0f; levelCoins0 = coins; heartsLost = 0;
             clearPanel = false; clearArmed = false; clearStars = 0; clearBest = false;
             setupHints(idx);
@@ -3861,7 +3957,16 @@ public class GameView extends View {
         // moving platforms (position is a pure function of time; delta carries the hero)
         for (Plat pl : plats) {
             if (pl.dyn == 1 || pl.dyn == 2) {
-                float off = (ping01(time * 0.14f + pl.phase) - 0.5f) * 12f;
+                // v1.1: the Gear Pit bridge runs on its own accumulated clock —
+                // 1x normally, 1.5x in Meltdown (BOSS_DESIGN §2). The clock is
+                // continuous, so the speed change never teleports the plat.
+                float mt = time;
+                if (pl.bossBridge) {
+                    if (pl.mt < 0) pl.mt = time;
+                    pl.mt += dt * ((boss.present && boss.active && !boss.dead && bossPhase() >= 3) ? 1.5f : 1f);
+                    mt = pl.mt;
+                }
+                float off = (ping01(mt * 0.14f + pl.phase) - 0.5f) * 12f;
                 float nx = pl.dyn == 1 ? pl.baseX + off : pl.baseX;
                 float ny = pl.dyn == 2 ? pl.baseY + off : pl.baseY;
                 pl.prevDx = nx - pl.x; pl.prevDy = ny - pl.y;
@@ -4118,7 +4223,13 @@ public class GameView extends View {
     }
 
     void updateLevel(float dt) {
+        // v1.1 hit-stop (BOSS_DESIGN §6.2): a boss hit freezes the WORLD for
+        // 0.09s. The gate sits on steps only — every frame still draws in
+        // full (the v0.95 rule), so this reads as weight, never flicker.
+        if (bossHitStopT > 0f) { bossHitStopT -= dt; return; }
         if (aiMode != 0) aiThink(dt);          // v0.5: the AI drives the same pad inputs
+        if (bossShakeT > 0f) bossShakeT -= dt;
+        if (bossBannerT > 0f) bossBannerT -= dt;
         // v0.7: the run timer + Level 1 hint progress (player runs only;
         // updateLevel is skipped while menus/card/panel are up, so the
         // timer pauses in menus exactly as specced)
@@ -4318,13 +4429,25 @@ public class GameView extends View {
         if (hy > rows + 2) { pitFall(); return; }
         // ----- camera follows the hero (snaps instantly after a respawn) -----
         float camTarget = Math.max(0, Math.min(Math.max(0, worldW - COLS), hx - COLS * 0.40f));
+        // v1.1 (BOSS_DESIGN §1.2): while the fight is live the camera is
+        // clamped to the pit — gate entrance at the left edge to the flag at
+        // the right — so no phase of the fight ever scrolls away.
+        if (boss.present && boss.active && !boss.dead && hx > boss.gateX - 6f)
+            camTarget = Math.max(boss.gateX - 4f, Math.min(boss.wallX + 6f - COLS, camTarget));
         camX += (camTarget - camX) * Math.min(1f, dt * 7f);
         if (worldW <= COLS) camX = 0f;
         // ----- v0.5: sliding shells defeat the enemies they roll through -----
         shellVsEnemies();
         // ----- blocks anim, coins, hazards, enemies -----
         for (CoinP cp : coinPs) {
-            if (!cp.got && Math.abs(hx - cp.x) < 1.7f && hy > cp.y - 3.4f && hy < cp.y + 1.6f) {
+            if (cp.got) continue;
+            // v1.1: the defeat fountain's coins fly, then land and sit as
+            // normal pickups. Static coins (vx == vy == 0) are untouched.
+            if (cp.vx != 0f || cp.vy != 0f) {
+                cp.x += cp.vx * dt; cp.vy += 62f * dt; cp.y += cp.vy * dt;
+                if (cp.y >= groundY - 1.4f) { cp.y = groundY - 1.4f; cp.vx = 0f; cp.vy = 0f; }
+            }
+            if (Math.abs(hx - cp.x) < 1.7f && hy > cp.y - 3.4f && hy < cp.y + 1.6f) {
                 cp.got = true; addCoins(1); spawnCoinPop(cp.x, cp.y - 1.4f); sfx(Snd.COIN);
             }
         }
@@ -4354,8 +4477,11 @@ public class GameView extends View {
         checkEnemyContacts();
         // ----- v0.9 KING GEAR (Level 20, seeded layout only) -----
         if (boss.present && !boss.dead) { bossTriggerCheck(); updateBoss(dt); checkBossContact(); }
-        // ----- goal flag -----
-        if (!levelDone && Math.abs(hx - (flagX + 1f)) < 1.9f && Math.abs(hy - flagY) < 1.4f) {
+        updateBossShots(dt);
+        updateWaves(dt);
+        // ----- goal flag (v1.1: gear-sealed while the king lives) -----
+        if (!levelDone && Math.abs(hx - (flagX + 1f)) < 1.9f && Math.abs(hy - flagY) < 1.4f
+                && (!boss.present || boss.dead)) {
             levelDone = true; doneT = 0f;
             addCoins(10);
             sfx(Snd.FANFARE);   // v0.7
@@ -4419,6 +4545,7 @@ public class GameView extends View {
             if (Math.abs(sideX - fx) < 0.65f && hy > r[1] + 0.4f && hy - 4.6f < r[3]) return new float[]{r[1], r[3], fx};
         }
         for (Solid s : solids) {
+            if (s.noClimb) continue;   // v1.1: the gear-sealed flag wall has no handholds
             float fx = dir > 0 ? s.x : s.x + 3f;
             if (Math.abs(sideX - fx) < 0.65f && hy > s.y + 0.4f && hy - 4.6f < s.y + 3f) return new float[]{s.y, s.y + 3f, fx};
         }
@@ -4504,6 +4631,7 @@ public class GameView extends View {
             hearts = 3;
             if (aiMode == AI_INTRO) advanceIntro();                                      // v0.6.1 teaser: wipeout advances the rotation
             else if (testMode && aiMode < 2) buildCustomRuntime(edObjs, curLevel, edWorldW);   // editor TEST/WATCH
+            else if (bossCheckpointRespawn()) { /* v1.1 §5: back to the gate, boss reset */ }
             else buildForPlay(curLevel);
             return;
         }
@@ -4513,6 +4641,33 @@ public class GameView extends View {
         invT = 1.5f; spawnFxT = 0.9f;
         camX = Math.max(0, Math.min(Math.max(0, worldW - COLS), hx - COLS * 0.40f));
         clearPad();
+    }
+
+    /** v1.1 (BOSS_DESIGN §5): death after the gate slams restarts AT THE
+     *  GATE — hearts already refilled by the caller, the boss reset to
+     *  dormant (his HP never persists), run state untouched. The learning
+     *  aids wait OUTSIDE the gate: a Heart Capsule from the 2nd death, a
+     *  Power Berry too from the 3rd; both stop once he dies (the checkpoint
+     *  clears with the rebuild that follows his fall... and with any build).
+     *  AI / teaser / editor runs never take this branch. */
+    boolean bossCheckpointRespawn() {
+        if (!bossCheckpoint || aiMode != 0 || testMode) return false;
+        bossDeaths++;
+        buildForPlay(curLevel);
+        hx = boss.gateX - 4f; hy = groundY; prevHy = hy;
+        hvx = 0; hvy = 0; hOnGround = true; standPlat = null;
+        lastSafeX = hx; lastSafeY = groundY;
+        invT = 1.5f; spawnFxT = 0.9f;
+        camX = Math.max(0, Math.min(Math.max(0, worldW - COLS), hx - COLS * 0.40f));
+        clearPad();
+        if (bossDeaths >= 2) {
+            Power pw = new Power(); pw.kind = PW_HEART; pw.x = boss.gateX - 6f; pw.y = groundY - 1.2f; powers.add(pw);
+        }
+        if (bossDeaths >= 3) {
+            Power pw = new Power(); pw.kind = PW_BERRY; pw.x = boss.gateX - 9f; pw.y = groundY - 1.2f; powers.add(pw);
+        }
+        showToast("BACK TO THE GATE!");
+        return true;
     }
 
     void heroHurt(float fromX) {
@@ -4544,6 +4699,7 @@ public class GameView extends View {
             hearts = 3;
             if (aiMode == AI_INTRO) advanceIntro();
             else if (testMode && aiMode < 2) buildCustomRuntime(edObjs, curLevel, edWorldW);
+            else if (bossCheckpointRespawn()) { /* v1.1 §5: back to the gate, boss reset */ }
             else buildForPlay(curLevel);
         } else {
             showToast("OUCH! " + hearts + (hearts == 1 ? " HEART" : " HEARTS") + " LEFT");
@@ -4632,11 +4788,19 @@ public class GameView extends View {
     }
     /** v0.9: the AI fights KING GEAR simply — stomp him while he's stunned,
      *  kick his own dropped shells at him while he walks, dodge the charge. */
+    /** v1.1 (BOSS_DESIGN §6.5): the phase-aware teaser brain. st 3 (stun)
+     *  and st 6 (exposed) are ONE concept — "core open" — plus the slam hang.
+     *  It never approaches during the SCRAPE (only a real stun opens him),
+     *  stages shells over stomping from P2, dodges tossed gears by their
+     *  projected landing, jumps the slam shockwave, and plays each hero's
+     *  own answer (Bolt hovers charges, Vex dashes when cornered,
+     *  Gearbeard guards gears he can't jump clear of). */
     void aiBossDrive() {
-        boolean goR = false, goL = false, jump = false, full = true;
+        boolean goR = false, goL = false, jump = false, full = true, guard = false;
         float bcx = boss.cx();
+        boolean coreOpen = boss.st == 3 || boss.st == 6 || (boss.st == 5 && boss.slamPh == 1);
         if (!hOnGround) {
-            if (boss.st == 3) {   // falling onto a stunned boss: steer onto him
+            if (coreOpen) {   // falling onto an open core: steer onto him
                 float d = bcx - hx;
                 if (Math.abs(d) > 1.2f) { goR = d > 0; goL = d < 0; }
             }
@@ -4644,23 +4808,78 @@ public class GameView extends View {
             if (aiHoldFull && hvy > 3f) releaseJump();
             return;
         }
-        if (boss.st == 3) {   // STUNNED: get above him and come down on the crown
-            float d = bcx - hx;
-            if (Math.abs(d) > 2.4f) { goR = d > 0; goL = d < 0; }
-            if (Math.abs(d) < 6f) jump = true;
-        } else {
+        // --- survival first: the slam shockwave (jump it as the front nears) ---
+        for (Wave w : bossWaves) {
+            float d = (hx + 1f) - w.x;
+            if (Math.signum(d) == w.dir && Math.abs(d) < 3.2f) { jump = true; break; }   // front approaching, close
+            if (Math.abs(d) < 1.2f) { jump = true; break; }
+        }
+        // --- tossed gears: dodge the projected landing (§6.5) ---
+        boolean gearGuard = false;
+        if (!jump) for (BossShot s : bossShots) {
+            float sx = s.x, sy = s.y, svy = s.vy, tLand = -1f, lx = sx;
+            for (float t = 0.05f; t < 1.2f; t += 0.05f) {   // step the arc to the floor
+                svy += 62f * 0.05f; sx += s.vx * 0.05f; sy += svy * 0.05f;
+                if (sy >= groundY) { tLand = t; lx = sx; break; }
+            }
+            if (tLand > 0 && tLand <= 0.35f && Math.abs(lx - (hx + 1f)) < 3f) {
+                if (heroChar == CH_GEAR && boss.st == 2) gearGuard = true;   // a jump would land in the charge lane: GUARD it
+                else if (heroChar == CH_BOLT) { jump = true; full = false; }   // hover out of the spot
+                else { float d = (hx + 1f) - lx; goR = d > 0; goL = d < 0; jump = Math.abs(d) < 1.2f; }
+                break;
+            }
+        }
+        if (gearGuard) { padL = false; padR = false; padD = true; return; }
+        if (!jump && coreOpen) {   // CORE OPEN: stomp it — or shell it, if a shell is staged closer (P2+ preference)
             Enemy shell = null;
             for (Enemy e : enemies) if (e.state == 1 && Math.abs(e.surfY - groundY) < 2f) { shell = e; break; }
-            if (shell != null && boss.st != 2) {
+            if (shell != null && bossPhase() >= 2 && Math.abs(shell.x - boss.x) < 13f) {
+                float scx = shell.x + 2.2f;
+                float standX = bcx < scx ? scx - 5.4f : scx + 5.4f;
+                float d = standX - hx;
+                if (Math.abs(d) > 1.3f) { goR = d > 0; goL = d < 0; }
+                else { goR = bcx > scx; goL = bcx < scx; }
+            } else {
+                float d = bcx - hx;
+                if (Math.abs(d) > 2.4f) { goR = d > 0; goL = d < 0; }
+                if (Math.abs(d) < 6f) jump = true;
+            }
+        } else if (!jump && boss.st == 5) {   // CORE SLAM: clear the centre, wait for the wave + EXPOSED
+            float mid = (boss.arenaX0 + boss.arenaX1) / 2f;
+            float d = hx - mid;
+            float want = d >= 0 ? mid + 10f : mid - 10f;   // 8-12 cells off centre
+            float dd = want - hx;
+            if (Math.abs(dd) > 1.5f) { goR = dd > 0; goL = dd < 0; }
+        } else if (!jump && (boss.st == 2 || boss.st == 9)) {
+            // CHARGE — and the SCRAPE, which is a charge about to rebound:
+            // never approach either; run from his line and hop late.
+            float d = hx - bcx;
+            goR = d > 0; goL = d < 0;
+            if (heroChar == CH_VEX && (hx < boss.arenaX0 + 7f || hx > boss.arenaX1 + 1f)) pressB();   // cornered: dash THROUGH him
+            else if (Math.abs(d) < 7f) { jump = true; if (heroChar == CH_BOLT) full = false; }   // Bolt holds the button: the jets carry him over
+        } else if (!jump) {
+            // P3: never idle on a vent that's about to blow
+            boolean onVent = false;
+            if (bossPhase() >= 3) for (Haz hz : hazards)
+                if (hz.kind == 1 && hz.bossHz == 3 && ventWarning(hz) && hx > hz.x - 2.5f && hx < hz.x + 3.5f) { onVent = true; break; }
+            // the Meltdown minion: stomp it if it stands between the AI and the king
+            Enemy minion = null;
+            for (Enemy e : enemies)
+                if (e.kind == EK_WALKER && e.state == 0 && Math.abs(e.surfY - groundY) < 2f
+                        && Math.signum(e.x - hx) == Math.signum(bcx - hx) && Math.abs(e.x - hx) < Math.abs(bcx - hx)) { minion = e; break; }
+            Enemy shell = null;
+            for (Enemy e : enemies) if (e.state == 1 && Math.abs(e.surfY - groundY) < 2f) { shell = e; break; }
+            if (onVent) { goR = hx < (boss.arenaX0 + boss.arenaX1) / 2f; goL = !goR; }
+            else if (minion != null) {
+                float d = (minion.x + 2.2f) - hx;
+                if (Math.abs(d) > 2.2f) { goR = d > 0; goL = d < 0; }
+                if (Math.abs(d) < 5.5f) jump = true;
+            } else if (shell != null && boss.st != 1 && boss.st != 10) {   // stage the shell (not mid-telegraph/toss)
                 float scx = shell.x + 2.2f;
                 float standX = bcx < scx ? scx - 5.4f : scx + 5.4f;   // stand on the far side: the walk-in kick flies AT him
                 float d = standX - hx;
                 if (Math.abs(d) > 1.3f) { goR = d > 0; goL = d < 0; }
                 else { goR = bcx > scx; goL = bcx < scx; }
-            } else if (boss.st == 2) {   // CHARGE: run from his line, hop late
-                float d = hx - bcx;
-                goR = d > 0; goL = d < 0;
-                if (Math.abs(d) < 7f) jump = true;
             } else {
                 float mid = (boss.arenaX0 + boss.arenaX1) / 2f + 4f;
                 float d = mid - hx;
@@ -4668,7 +4887,7 @@ public class GameView extends View {
                 if (Math.abs(bcx - hx) < 6f) { goR = hx > bcx; goL = hx < bcx; }
             }
         }
-        padL = goL; padR = goR && !goL; padD = false;
+        padL = goL; padR = goR && !goL; padD = guard;
         if (jump) { pressJump(); aiHoldFull = full; }
     }
     void aiDecide() {
@@ -4847,6 +5066,7 @@ public class GameView extends View {
         float hL = hx - 1.2f, hR = hx + 1.2f, hT = hy - 4.4f;
         List<Haz> snapshot = new ArrayList<>(hazards);   // heroHurt may rebuild the level mid-check
         for (Haz hz : snapshot) {
+            if (!bossHzLive(hz)) continue;   // v1.1: phase-gated arena hazards can't hurt before their phase
             if (hz.kind == 0) {           // spikes
                 if (hR > hz.x + 0.2f && hL < hz.x + hz.w - 0.2f && hy > hz.y - 0.95f && hy <= hz.y + 0.4f) { heroHurt(hz.x + hz.w / 2f); return; }
             } else if (hz.kind == 3) {    // lava
@@ -4859,6 +5079,14 @@ public class GameView extends View {
                 if (dx * dx + dy * dy < 2.7f * 2.7f) { heroHurt(sx); return; }
             }
         }
+    }
+    /** v1.1 (BOSS_DESIGN §3): a bossHz hazard is LIVE only while the fight
+     *  runs at or past its phase — and never during the ROAR or the DYING
+     *  beat (the roar is a breather; incoming hazards only warn). */
+    boolean bossHzLive(Haz hz) {
+        if (hz.bossHz == 0) return true;
+        return boss.present && boss.active && !boss.dead && boss.st != 7 && boss.st != 8
+                && bossPhase() >= hz.bossHz;
     }
     boolean ventFlaming(Haz hz) { float c = (time + hz.phase) % 2.6f; return c < 1.1f; }
     boolean ventWarning(Haz hz) { float c = (time + hz.phase) % 2.6f; return c >= 2.15f; }
@@ -4996,12 +5224,17 @@ public class GameView extends View {
                 }
             }
         }
-        // v0.9: a sliding shell is one of the two ways to hurt KING GEAR
-        if (boss.present && boss.active && !boss.dead && boss.invulnT <= 0) {
+        // v0.9/v1.1: a sliding shell hurts KING GEAR in ANY state except the
+        // roar / the death beat (his core language, BOSS_DESIGN §3). The
+        // surface test now accepts the perch lanes too (surfY down to
+        // groundY-10), not just the floor — a shell kicked along a perch
+        // into his crown still counts. The bridge lane (-13) stays out.
+        if (boss.present && boss.active && !boss.dead && boss.invulnT <= 0
+                && boss.st != 7 && boss.st != 8) {
             for (Enemy s : enemies) {
                 if (s.state != 2) continue;
                 if (Math.abs((s.x + 2.2f) - boss.cx()) > 6.4f) continue;
-                if (Math.abs(s.surfY - groundY) > 3.5f) continue;
+                if (s.surfY < groundY - 10f || s.surfY > groundY + 3.5f) continue;
                 s.state = 1; s.stateT = 12f;   // the shell stops dead against him
                 bossHit(true);
                 break;
@@ -5009,154 +5242,384 @@ public class GameView extends View {
         }
     }
 
-    // ================= v0.9 KING GEAR (boss) =================
+    // ================= v1.1 KING GEAR — THE REAL FINALE =================
+    // Mechanics/arena/tuning per assets-src/rendered-boss/BOSS_DESIGN.md;
+    // sprite wiring per WIRING.md in the same folder.
+    LObj bossShellObj(float x, float y) {
+        LObj o = new LObj(O_ENEMY, x, y);
+        o.variant = EK_WALKER;
+        return o;
+    }
     /** Crossing the trigger slams a 9-high gate of solids down behind the
-     *  hero and wakes the boss. The flag wall (authored solids at wallX)
-     *  only crumbles when he falls. */
+     *  hero, registers Nova's climb column on it (§1.2 — at slam time, so
+     *  the invisible wall can't be climbed before it exists), sets the
+     *  checkpoint (§5) and wakes the boss with his ROAR intro. The flag
+     *  wall (authored solids at wallX) only crumbles when he falls, and is
+     *  deliberately never climb-registered. */
     void bossTriggerCheck() {
         if (boss.active || boss.dead) return;
         if (hx > boss.gateX + 3) {
-            boss.active = true; boss.st = 0; boss.stT = 1.2f;
+            boss.active = true;
+            bossCheckpoint = true;   // §5: from here, death respawns at the gate
             for (int i = 0; i < 3; i++) {
                 Solid s = new Solid(); s.x = boss.gateX; s.y = groundY - 3f * (i + 1); solids.add(s);
             }
-            showToast("KING GEAR AWAKENS!");
-            sfx(Snd.FANFARE); buzz(120);
+            climbRects.add(new float[]{boss.gateX, groundY - 9f, boss.gateX + 1f, groundY});
+            boss.st = 7;   // ROAR
+            if (bossDeaths == 0) {
+                boss.stT = 1.0f;
+                boss.bubble = "GRAAAH!"; boss.bubbleT = 1.0f;
+                bossBanner("KING GEAR", "THE CLOCKWORK TYRANT", 2.4f);
+                sfx(Snd.FANFARE);
+            } else {   // §5: the short re-intro — no fanfare, straight back in
+                boss.stT = 0.7f;
+                boss.bubble = "YOU AGAIN?"; boss.bubbleT = 0.9f;
+                bossBanner("KING GEAR", null, 1.2f);
+                sfx(Snd.BUMP);
+            }
+            buzz(120);
         }
     }
     void bossStun() {
-        boss.st = 3; boss.stT = 3f;
+        boss.st = 3; boss.stT = bossStunT();
         boss.bubble = "STUNNED!"; boss.bubbleT = 1.2f;
+        bossShakeT = 0.15f;   // §6.2: the stun slam shakes — the scrape never does
         sfx(Snd.BUMP); buzz(80);
         for (int i = 0; i < 8; i++) spawnSpark(boss.cx(), boss.top(), 0xFFFFD23F);
+    }
+    /** A charge reaches a wall: with charges left it's the SCRAPE (sparks,
+     *  a bark, a 0.4s pause — NO stun, NO shake); on the last charge it's
+     *  the stun that opens his core. */
+    void bossWallHit() {
+        boss.chargesLeft--;
+        if (boss.chargesLeft > 0) {
+            boss.st = 9; boss.stT = 0.4f;
+            boss.bubble = "GRAH!"; boss.bubbleT = 0.4f;
+            sfx(Snd.BUMP); buzz(40);
+            float sx = boss.dir < 0 ? boss.x : boss.x + 8.8f;
+            for (int i = 0; i < 6; i++) spawnSpark(sx, groundY - 3f, 0xFFFFD23F);
+        } else bossStun();
     }
     void updateBoss(float dt) {
         if (!boss.active || boss.dead) return;
         if (boss.invulnT > 0) boss.invulnT -= dt;
+        if (boss.hitT > 0) boss.hitT -= dt;
         if (boss.bubbleT > 0) boss.bubbleT -= dt;
-        float spd = 1f + (3 - boss.hp) * 0.3f;   // every hit makes him faster
+        int ph = bossPhase();
+        // §3 Meltdown minion: a Walker drops in at phase start (see bossHit)
+        // and every 22s after — never while he's stunned or exposed.
+        if (ph == 3 && boss.st != 3 && boss.st != 6 && boss.st != 7 && boss.st != 8) {
+            boss.minionT -= dt;
+            if (boss.minionT <= 0) { spawnMinion(); boss.minionT = 22f; }
+        }
         boss.stT -= dt;
         switch (boss.st) {
-            case 0:   // walk slowly toward the hero
+            case 7:   // ROAR (intro + phase breaks): invulnerable, contact off
+                if (boss.stT <= 0) { boss.st = 0; boss.stT = 1.2f; }
+                break;
+            case 8:   // DYING: the 1.6s defeat beat — core sparks, then the wall crumbles
+                boss.dieSparkT -= dt;
+                if (boss.dieSparkT <= 0) {
+                    boss.dieSparkT = 0.2f;
+                    spawnSpark(boss.cx() + (float) (Math.random() - 0.5) * 7f,
+                            boss.top() + 2.2f + (float) (Math.random() - 0.5) * 3f, 0xFFFFD23F);
+                }
+                if (boss.stT <= 0) bossDie();
+                break;
+            case 0:   // walk toward the hero (phase speeds per §2)
                 boss.dir = hx < boss.cx() ? -1 : 1;
-                boss.x += boss.dir * 3.4f * spd * dt;
+                boss.x += boss.dir * bossWalkSpd() * dt;
                 boss.x = Math.max(boss.arenaX0, Math.min(boss.arenaX1, boss.x));
                 boss.legPh += dt * 8;
-                if (boss.stT <= 0 && Math.abs(hx - boss.cx()) < 17) {
-                    boss.st = 1; boss.stT = 0.7f; boss.bubble = "!"; boss.bubbleT = 0.7f;
+                if (ph >= 2) {   // Gear Toss: the timer runs only while walking
+                    boss.tossT -= dt;
+                    if (boss.tossT <= 0) {
+                        boss.st = 10; boss.tossN = ph == 3 ? 2 : 1; boss.tossRelT = 0f;
+                        boss.stT = ph == 3 ? 0.75f : 0.5f;
+                        break;
+                    }
                 }
+                if (boss.stT <= 0 && Math.abs(hx - boss.cx()) < 17) {
+                    boss.teleN++;
+                    boss.st = 1; boss.stT = bossTeleT();
+                    int planned = (ph >= 2 && boss.teleN % 2 == 0) ? 2 : 1;
+                    boss.bubble = planned == 2 ? "!!" : "!";   // the double charge is CALLED (§3)
+                    boss.bubbleT = bossTeleT();
+                }
+                break;
+            case 10:  // GEAR TOSS wind-up: gears leave at 0.3s, the P3 second at +0.25s
+                boss.tossRelT += dt;
+                if (boss.tossN > 0 && boss.tossRelT >= (boss.tossN == 2 ? 0.3f : 0.55f)) { fireGear(); boss.tossN--; }
+                if (boss.stT <= 0) { boss.st = 0; boss.stT = 1.0f; boss.tossT = ph == 2 ? 2.6f : 2.1f; }
                 break;
             case 1:   // telegraph (he shakes — jump on a perch or bait the wall)
-                if (boss.stT <= 0) { boss.st = 2; boss.dir = hx < boss.cx() ? -1 : 1; }
-                break;
-            case 2:   // CHARGE — ends in a wall, and the wall stuns him
-                boss.x += boss.dir * 24f * spd * dt;
-                boss.legPh += dt * 20;
-                if ((int) (time * 10) % 2 == 0) spawnDust(boss.x + 4, groundY);
-                if (boss.dir < 0 && boss.x <= boss.arenaX0) { boss.x = boss.arenaX0; bossStun(); }
-                else if (boss.dir > 0 && boss.x >= boss.arenaX1) { boss.x = boss.arenaX1; bossStun(); }
-                break;
-            case 3:   // stunned: stomp him or shell him — 3 hits total
                 if (boss.stT <= 0) {
-                    boss.cycles++;
-                    if (boss.cycles % 2 == 0) { boss.st = 4; boss.vy = -26f; }
-                    else { boss.st = 0; boss.stT = 1.4f / spd; }
+                    boss.st = 2; boss.dir = hx < boss.cx() ? -1 : 1;
+                    boss.chargesLeft = (ph >= 2 && boss.teleN % 2 == 0) ? 2 : 1;
                 }
                 break;
-            case 4:   // hop — on landing he drops two fresh shells (ammo)
+            case 2:   // CHARGE — a wall ends it: scrape (charges left) or stun
+                boss.x += boss.dir * bossChargeSpd() * dt;
+                boss.legPh += dt * 20;
+                if ((int) (time * 10) % 2 == 0) spawnDust(boss.x + 4, groundY);
+                if (boss.dir < 0 && boss.x <= boss.arenaX0) { boss.x = boss.arenaX0; bossWallHit(); }
+                else if (boss.dir > 0 && boss.x >= boss.arenaX1) { boss.x = boss.arenaX1; bossWallHit(); }
+                break;
+            case 9:   // SCRAPE pause: he rebounds straight back into the charge
+                if (boss.stT <= 0) { boss.dir = -boss.dir; boss.st = 2; }
+                break;
+            case 3:   // stunned: the core is FLARED — stomp him or shell him
+                if (boss.stT <= 0) {
+                    boss.cycles++;   // a cycle ends when a stun ends (§3)
+                    if (ph == 3 && boss.cycles % 3 == 0) {   // every 3rd Meltdown cycle: CORE SLAM
+                        boss.st = 5; boss.slamPh = 0; boss.vy = -34f;
+                        boss.slamTgtX = (boss.arenaX0 + boss.arenaX1) * 0.5f - 4f;
+                    } else if (ph == 1 && boss.cycles % 2 != 0) { boss.st = 0; boss.stT = 1.4f; }
+                    else { boss.st = 4; boss.vy = -26f; }   // Gear Drop hop
+                }
+                break;
+            case 5:   // CORE SLAM: rise toward centre, hang with the core
+                      // FLARED (stompable), then slam — shockwave + EXPOSED
+                if (boss.slamPh == 0) {
+                    boss.vy = Math.min(-8f, boss.vy + 62f * dt);
+                    boss.yOff += boss.vy * dt;
+                    float dx = boss.slamTgtX - boss.x;
+                    boss.x += Math.max(-10f * dt, Math.min(10f * dt, dx));
+                    if (boss.vy >= -8.5f) { boss.slamPh = 1; boss.stT = 0.3f; }
+                } else if (boss.slamPh == 1) {
+                    if (boss.stT <= 0) { boss.slamPh = 2; boss.vy = 42f; }
+                } else {
+                    boss.yOff += boss.vy * dt;
+                    if (boss.yOff >= 0) {
+                        boss.yOff = 0; boss.st = 6; boss.stT = 2.2f;   // EXPOSED
+                        spawnWaves();
+                        bossShakeT = 0.25f;
+                        sfx(Snd.BUMP); buzz(90);
+                        boss.bubble = "CORE OPEN!"; boss.bubbleT = 1.0f;
+                    }
+                }
+                break;
+            case 6:   // EXPOSED: the slam's reward — stomp or shell the flared core
+                if (boss.stT <= 0) { boss.st = 0; boss.stT = 1.2f; }
+                break;
+            case 4:   // hop — Gear Drop: on landing he drops two fresh shells (ammo)
                 boss.vy = Math.min(40f, boss.vy + 62f * dt);
                 boss.yOff += boss.vy * dt;
-                if (boss.yOff >= 0) { boss.yOff = 0; bossDropShells(); boss.st = 0; boss.stT = 1.4f / spd; }
+                if (boss.yOff >= 0) { boss.yOff = 0; bossDropShells(); boss.st = 0; boss.stT = 1.4f; }
                 break;
         }
     }
+    /** §3 Gear Toss: lobbed at the hero's position AT RELEASE — a fixed
+     *  0.85s flight, so the landing spot is readable and dodgeable. */
+    void fireGear() {
+        BossShot s = new BossShot();
+        s.x = boss.cx() + boss.dir * 2.5f; s.y = boss.top() + 1.0f;
+        float tx = hx, ty = hy - 2.2f, T = 0.85f;
+        s.vx = (tx - s.x) / T;
+        s.vy = (ty - s.y) / T - 0.5f * 62f * T;
+        bossShots.add(s);
+        sfx(Snd.BUMP);
+    }
+    void updateBossShots(float dt) {
+        for (int i = bossShots.size() - 1; i >= 0; i--) {
+            BossShot s = bossShots.get(i);
+            s.vy += 62f * dt; s.x += s.vx * dt; s.y += s.vy * dt; s.spin += dt * 9f;
+            boolean dead = s.y >= groundY || s.x < boss.gateX || s.x > boss.wallX + 3f;
+            if (!dead && dashT <= 0 && invT <= 0) {   // contact-class: dash passes through (§4)
+                float dx = (hx + 1f) - s.x, dy = (hy - 2.2f) - s.y;
+                if (dx * dx + dy * dy < 5.3f) { contactHurt(s.x, null); dead = true; }
+            }
+            if (dead) {
+                for (int k = 0; k < 4; k++) spawnSpark(s.x, Math.min(s.y, groundY - 0.5f), 0xFFFFD23F);
+                bossShots.remove(i);
+            }
+        }
+    }
+    /** §3 shockwave: floor-hugging, hazard-class — Gearbeard's guard does
+     *  NOT block it; only height does (a plat, a perch, a jump). */
+    void spawnWaves() {
+        Wave l = new Wave(); l.x = boss.x + 0.5f; l.dir = -1; bossWaves.add(l);
+        Wave r = new Wave(); r.x = boss.x + 7.5f; r.dir = 1; bossWaves.add(r);
+    }
+    void updateWaves(float dt) {
+        for (int i = bossWaves.size() - 1; i >= 0; i--) {
+            Wave w = bossWaves.get(i);
+            w.x += w.dir * 14f * dt;
+            if (w.x < boss.gateX + 1f || w.x > boss.wallX - 0.5f) { bossWaves.remove(i); continue; }
+            if (invT <= 0 && hy > groundY - 1.2f && Math.abs((hx + 1f) - w.x) < 1.7f) {
+                heroHurt(w.x);   // direct: hazard-class, the guard never sees it
+                bossWaves.remove(i);
+            }
+        }
+    }
+    /** §3 Meltdown minion: max one live arena Walker. It drops at the
+     *  arena's left floor (gateX+16), clear of the cracked deck, so it
+     *  patrols the fight floor — never the deck. */
+    void spawnMinion() {
+        for (Enemy e : enemies)
+            if (e.kind == EK_WALKER && e.state != 5 && e.state != 7 && e.state != 8
+                    && e.x > boss.gateX && e.x < boss.wallX) return;
+        Enemy e = makeEnemy(bossShellObj(boss.gateX + 16f, groundY - 12f), curLevel);
+        e.state = 0;
+        enemies.add(e);
+        sfx(Snd.BUMP);
+    }
     void bossDropShells() {
+        // §3 shell economy: at 4+ live shells in the arena the drop pays out
+        // coins instead — the floor can never drown in ammo.
+        int live = 0;
+        for (Enemy e : enemies)
+            if ((e.state == 1 || e.state == 2) && e.x > boss.gateX && e.x < boss.wallX + 8) live++;
+        if (live >= 4) {
+            for (int i = 0; i < 2; i++) {
+                CoinP cp = new CoinP();
+                cp.x = Math.max(boss.arenaX0 + 1, Math.min(boss.arenaX1, boss.x + (i == 0 ? -5 : 13)));
+                cp.y = groundY - 2f;
+                coinPs.add(cp);
+            }
+            sfx(Snd.BUMP);
+            return;
+        }
         for (int i = 0; i < 2; i++) {
-            LObj o = new LObj(O_ENEMY, boss.x + (i == 0 ? -7 : 11), groundY);
-            o.variant = EK_WALKER;
-            Enemy e = makeEnemy(o, curLevel);
+            float sx = i == 0 ? Math.max(boss.arenaX0 + 1, boss.x - 7) : Math.min(boss.wallX - 5, boss.x + 11);
+            Enemy e = makeEnemy(bossShellObj(sx, groundY), curLevel);
             e.state = 1; e.stateT = 12f;   // arrives as a still shell, ready to kick
             enemies.add(e);
         }
         sfx(Snd.BUMP);
     }
-    /** A hit on the boss: only a stunned-stomp or a sliding shell counts
-     *  (the two callers). 3 hits; each one speeds the pattern up. */
+    /** A hit on the boss. Callers enforce the core language (§3): a sliding
+     *  shell any time the core isn't dark, a stomp only while it's FLARED.
+     *  9 HP; hits at 6 and 3 break into the ROAR phase change; the last hit
+     *  starts the DYING beat. Every hit: hit-stop + the king_hit recoil. */
     void bossHit(boolean byShell) {
-        if (boss.invulnT > 0 || boss.dead) return;
+        if (boss.invulnT > 0 || boss.dead || boss.st == 7 || boss.st == 8) return;
         boss.hp--;
-        boss.invulnT = 1.2f;
+        boss.invulnT = 1.0f;
+        boss.hitT = 0.35f;
+        bossHitStopT = 0.09f;
         if (!byShell) { hvy = -16f; hOnGround = false; }
         sfx(Snd.STOMP); buzz(60);
-        for (int i = 0; i < 10; i++) spawnSpark(boss.cx(), boss.top(), 0xFFFF9F1C);
-        if (boss.hp <= 0) bossDie();
-        else {
-            boss.st = 0; boss.stT = 1.2f; boss.yOff = 0f;
-            boss.bubble = "GRAAAH!"; boss.bubbleT = 0.9f;
-            showToast("KING GEAR: " + boss.hp + (boss.hp == 1 ? " HIT" : " HITS") + " LEFT");
+        for (int i = 0; i < 10; i++) spawnSpark(boss.cx(), boss.top() + 2.2f, 0xFFFF9F1C);
+        if (boss.hp <= 0) { startDying(); return; }
+        if (boss.hp == 6 || boss.hp == 3) {   // phase break (§2)
+            boss.st = 7; boss.stT = 1.0f; boss.yOff = 0f; boss.vy = 0f;
+            boolean meltdown = boss.hp == 3;
+            boss.bubble = meltdown ? "MELTDOWN!" : "OVERDRIVE!"; boss.bubbleT = 1.0f;
+            bossBanner(meltdown ? "MELTDOWN!" : "OVERDRIVE!", null, 1.4f);
+            sfx(Snd.BUMP); buzz(100);
+            if (meltdown) { spawnMinion(); boss.minionT = 22f; }
+            return;
         }
+        boss.st = 0; boss.stT = 1.2f; boss.yOff = 0f;
+        boss.bubble = "GRAAAH!"; boss.bubbleT = 0.9f;
+    }
+    /** §6.3: the defeat beat — 1.6s of king_defeat with the core sparking
+     *  (contact off, hero invulnerable), THEN the wall crumbles. */
+    void startDying() {
+        boss.st = 8; boss.stT = 1.6f; boss.dieSparkT = 0f; boss.yOff = 0f;
+        bossBanner("KING GEAR DOWN!", null, 2.0f);
+        sfx(Snd.FANFARE);
+        buzzWave(new long[]{0, 60, 70, 60, 70, 120}, new int[]{0, 200, 0, 200, 0, 240});
     }
     void bossDie() {
         boss.dead = true; boss.active = false;
-        sfx(Snd.FANFARE);
-        buzzWave(new long[]{0, 60, 70, 60, 70, 120}, new int[]{0, 200, 0, 200, 0, 240});
+        bossShots.clear(); bossWaves.clear();
         for (int i = 0; i < 30; i++)
             spawnSpark(boss.cx() + (float) (Math.random() - 0.5) * 9, boss.top() + (float) Math.random() * 6, 0xFFFFD23F);
         for (int i = solids.size() - 1; i >= 0; i--)
             if (Math.abs(solids.get(i).x - boss.wallX) < 0.6f) solids.remove(i);   // the flag wall crumbles
+        // §6.3: eight REAL coins arc out of the wreck — they land as pickups
+        for (int i = 0; i < 8; i++) {
+            CoinP cp = new CoinP();
+            cp.x = boss.cx() - 1f; cp.y = boss.top() + 3f;
+            cp.vx = (i - 3.5f) * 3.2f; cp.vy = -14f - (i % 3) * 3f;
+            coinPs.add(cp);
+        }
         showToast("KING GEAR IS DOWN! THE GATE IS OPEN!");
     }
     void checkBossContact() {
         if (!boss.active || boss.dead || levelDone) return;
-        if (dashT > 0) return;                        // Vex dashes straight through him
-        if (invT > 0 && starT <= 0) return;
+        if (boss.st == 7 || boss.st == 8) return;   // §2/§6.3: roaring or dying — contact is OFF both ways
+        if (boss.st == 5 && boss.slamPh != 1) return;   // mid-leap (rise/fall): only the HANG is interactive
         float bTop = boss.top() + boss.yOff, bFeet = groundY + boss.yOff;
         if (hx + 1.2f < boss.x + 0.3f || hx - 1.2f > boss.x + 8f - 0.3f) return;
         if (hy < bTop - 0.9f || hy - 4.4f > bFeet + 0.3f) return;
         boolean stomp = fallVy > 0.5f && fallPrevFeet <= bTop + 1.7f;
+        if (dashT > 0) return;                        // §4: Vex's dash is passage only — never damage, never stagger
         if (starT > 0) return;                        // untouchable — but a star alone doesn't hurt HIM
+        // the core language (§3): FLARED (stunned / exposed / the slam hang)
+        // takes stomps; GOLD takes none — landing on him then just hurts.
+        boolean coreOpen = boss.st == 3 || boss.st == 6 || (boss.st == 5 && boss.slamPh == 1);
         if (stomp) {
-            if (boss.st == 3 && boss.invulnT <= 0) bossHit(false);
-            else if (boss.st == 3) { hvy = -12f; }    // stunned but still sparking: bounce off
+            if (coreOpen && boss.invulnT <= 0) bossHit(false);
+            else if (coreOpen) { hvy = -12f; }        // core open but still sparking: bounce off
             else contactHurt(boss.cx(), null);        // landing on an ACTIVE King Gear hurts
             return;
         }
-        contactHurt(boss.cx(), null);                 // side contact (Gearbeard's guard blocks it)
+        if (guardOn()) {
+            // §4: Gearbeard's guard negates the DAMAGE — but the king's body
+            // is a moving wall: it shoves him out to the nearer edge.
+            if (hx + 1f < boss.cx()) hx = boss.x - 2.05f; else hx = boss.x + 8.05f;
+            contactHurt(boss.cx(), null);             // CLANG, no damage (contactHurt's guard branch)
+            return;
+        }
+        if (invT > 0) return;
+        contactHurt(boss.cx(), null);                 // side contact hurts
     }
-    /** KING GEAR drawn big: the Gear-Bot body at 2x with a crown, HP crown
-     *  pips, a telegraph shake and circling stars while stunned. */
+    /** v1.1: KING GEAR drawn from the rendered sprite set (WIRING.md) —
+     *  7.9 cells tall, bottom-centre on the boss pivot, flipped by transform
+     *  when he faces right. Pose map: dormant/walk/telegraph/charge/stunned/
+     *  exposed/hit/roar/defeat; the hop reuses king_walk2 (open flag in the
+     *  spec, resolved that way). The core glow is drawn in CODE over the
+     *  sprite — it's state, not art (BOSS_DESIGN §3). Crown pips are gone:
+     *  HP lives in the screen-space gear bar (drawBossBar). */
     void drawBoss(Canvas cv) {
         float feet = groundY + boss.yOff;
         p.setColor(0x30000000); p.setStyle(Paint.Style.FILL);
         tmpRf.set(boss.x * C, (feet - 0.3f) * C, (boss.x + 8.8f) * C, (feet + 0.25f) * C); cv.drawOval(tmpRf, p);   // v0.99 audit: scratch rect
-        cv.save();
-        cv.translate((boss.x + 4.4f) * C, feet * C);
-        if (boss.st == 1) cv.translate((float) Math.sin(time * 40) * C * 0.09f, 0);
-        if (boss.invulnT > 0 && (int) (time * 14) % 2 == 0) cv.translate(C * 0.12f, 0);
-        cv.scale(2f, 2f);
-        Enemy view = new Enemy();
-        view.kind = EK_BOT; view.x = -2.2f; view.dir = boss.dir; view.legPh = boss.legPh;
-        view.state = boss.st == 3 ? 4 : 0;
-        drawBot(cv, view, 0);
-        cv.restore();
-        // crown (he IS the king)
-        float cxp = (boss.x + 4.4f) * C, topY = (feet - 7.9f) * C;
-        rectPx(cv, cxp - C * 1.5f, topY + C * 0.5f, C * 3f, C * 0.55f, 0xFFFFD23F);
-        for (int i = 0; i < 3; i++) rectPx(cv, cxp - C * 1.5f + i * C * 1.05f, topY, C * 0.6f, C * 0.55f, 0xFFFFD23F);
-        rectPx(cv, cxp - C * 0.3f, topY + C * 0.58f, C * 0.6f, C * 0.4f, 0xFFE63946);
-        // HP: three crown pips above, gold while he has the hit, dark once spent
-        for (int i = 0; i < 3; i++) {
-            float pxp = cxp + (i - 1) * C * 1.7f;
-            int col = i < boss.hp ? 0xFFFFD23F : 0xFF4A4038;
-            rectPx(cv, pxp - C * 0.55f, topY - C * 1.15f, C * 1.1f, C * 0.4f, col);
-            rectPx(cv, pxp - C * 0.55f, topY - C * 1.5f, C * 0.3f, C * 0.4f, col);
-            rectPx(cv, pxp + C * 0.25f, topY - C * 1.5f, C * 0.3f, C * 0.4f, col);
+        int pose;
+        if (!boss.active) pose = 0;                                   // king_idle (dormant)
+        else if (boss.st == 8) pose = 7;                              // king_defeat — held for the whole DYING beat
+        else if (boss.hitT > 0) pose = 6;                             // king_hit recoil (WIRING.md hitT)
+        else switch (boss.st) {
+            case 1: pose = 3; break;                                  // king_telegraph
+            case 2: pose = 4; break;                                  // king_charge
+            case 3: case 6: pose = 5; break;                          // king_stunned (stun + exposed)
+            case 4: pose = 2; break;                                  // hop: king_walk2 (spec open flag)
+            case 5: pose = boss.slamPh == 1 ? 3 : 4; break;           // slam: hang = telegraph, rise/fall = charge
+            case 7: pose = 8; break;                                  // king_roar
+            case 9: pose = 6; break;                                  // scrape skid: king_hit
+            case 10: pose = 8; break;                                 // toss wind-up: claw up = roar frame
+            default: pose = ((int) boss.legPh % 2 == 0) ? 1 : 2; break;   // walk cycle ~2.8Hz
         }
-        if (boss.st == 3)   // stunned: stars circle his crown
-            for (int i = 0; i < 3; i++) {
-                float a = time * 4.5f + i * 2.1f;
-                drawStarShape(cv, cxp + (float) Math.cos(a) * C * 2.6f, (feet - 8.6f) * C + (float) Math.sin(a) * C * 0.5f, C * 0.5f, 0xFFFFD23F);
-            }
+        Bitmap kb = kingBmp[pose];
+        cv.save();
+        if (boss.st == 1) cv.translate((float) Math.sin(time * 40) * C * 0.09f, 0);   // telegraph shake
+        if (boss.invulnT > 0 && boss.st != 7 && boss.st != 8 && (int) (time * 14) % 2 == 0) cv.translate(C * 0.12f, 0);   // post-hit jitter (never during roar/dying)
+        if (kb != null) {
+            drawBmp(cv, kb, boss.x + 4.4f, feet, 7.9f, boss.dir > 0);
+        } else {
+            // decode-failure fallback: the v0.9 code Gear-Bot at 2x + code crown
+            cv.translate((boss.x + 4.4f) * C, feet * C);
+            cv.scale(2f, 2f);
+            Enemy view = new Enemy();
+            view.kind = EK_BOT; view.x = -2.2f; view.dir = boss.dir; view.legPh = boss.legPh;
+            view.state = boss.st == 3 ? 4 : 0;
+            drawBot(cv, view, 0);
+            cv.restore();
+            cv.save();
+            float cxp = (boss.x + 4.4f) * C, topY = (feet - 7.9f) * C;
+            rectPx(cv, cxp - C * 1.5f, topY + C * 0.5f, C * 3f, C * 0.55f, 0xFFFFD23F);
+            for (int i = 0; i < 3; i++) rectPx(cv, cxp - C * 1.5f + i * C * 1.05f, topY, C * 0.6f, C * 0.55f, 0xFFFFD23F);
+            rectPx(cv, cxp - C * 0.3f, topY + C * 0.58f, C * 0.6f, C * 0.4f, 0xFFE63946);
+        }
+        cv.restore();
+        // the toss wind-up tell: a gear spins up over his claw (§3)
+        if (boss.st == 10) drawBossGear(cv, boss.cx() + boss.dir * 2.5f, boss.top() + 0.6f, 1.1f, boss.tossRelT * 9f);
+        for (BossShot s : bossShots) drawBossGear(cv, s.x, s.y, 1.1f, s.spin);
+        for (Wave w : bossWaves) drawWave(cv, w);
+        drawBossCore(cv, feet);
         if (!boss.active)   // dormant until the hero trips the gate
             text(cv, "Z", boss.x + 9.6f, feet - 9.4f + (float) Math.sin(time * 2) * 0.2f, 1.2f, 0xFF9FD8FF, Paint.Align.CENTER);
         if (boss.bubble != null && boss.bubbleT > 0) {
@@ -5166,6 +5629,60 @@ public class GameView extends View {
             rectPx(cv, bx - tw / 2 - C * 0.5f, by - C * 1.5f, tw + C, C * 1.9f, 0xFFFFFFFF);
             textPx(cv, boss.bubble, bx, by + C * 0.05f, C * 1.15f, 0xFF20242E, Paint.Align.CENTER);
         }
+    }
+    /** The data-driven core (BOSS_DESIGN §3), drawn over the sprite's chest
+     *  plate at (cx, feet-4.8): GOLD pulsing = shells only; FLARED bright +
+     *  white ring + spin ticks = shells AND stomps; DARK grey = nothing. */
+    void drawBossCore(Canvas cv, float feet) {
+        float cxp = boss.cx() * C, cyp = (feet - 4.8f) * C;
+        int mode;   // 0 gold, 1 flared, 2 dark
+        if (!boss.active || boss.st == 7 || boss.st == 8) mode = 2;
+        else if (boss.st == 3 || boss.st == 6 || (boss.st == 5 && boss.slamPh == 1)) mode = 1;
+        else mode = 0;
+        p.setStyle(Paint.Style.FILL);
+        if (mode == 1) {
+            float r = C * 1.3f * (1f + 0.08f * (float) Math.sin(time * 10));
+            p.setColor(0xA0FFECB3); cv.drawCircle(cxp, cyp, r, p);
+            p.setColor(0xFFFFF3D6); cv.drawCircle(cxp, cyp, r * 0.55f, p);
+            p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(C * 0.14f); p.setColor(0xFFFFFFFF);
+            cv.drawCircle(cxp, cyp, r * 1.12f, p);
+            p.setStyle(Paint.Style.FILL); p.setColor(0xFFFFFFFF);
+            for (int i = 0; i < 6; i++) {
+                double a = time * 3.2f + i * Math.PI / 3;
+                cv.drawCircle(cxp + (float) Math.cos(a) * r * 1.12f, cyp + (float) Math.sin(a) * r * 1.12f, C * 0.16f, p);
+            }
+        } else if (mode == 0) {
+            float r = C * 0.9f * (1f + 0.1f * (float) Math.sin(time * 6));
+            p.setColor(0x78FFC93F); cv.drawCircle(cxp, cyp, r, p);
+            p.setColor(0xFFFFD23F); cv.drawCircle(cxp, cyp, r * 0.5f, p);
+        } else {
+            p.setColor(0x96505050); cv.drawCircle(cxp, cyp, C * 0.7f, p);
+            p.setColor(0xFF333333); cv.drawCircle(cxp, cyp, C * 0.32f, p);
+        }
+    }
+    /** A small brass gear in code (the tossed projectiles + the wind-up
+     *  tell): toothed disc, dark hub. Positions in cell space. */
+    void drawBossGear(Canvas cv, float cxC, float cyC, float rC, float ang) {
+        float cx = cxC * C, cy = cyC * C, r = rC * C;
+        p.setStyle(Paint.Style.FILL); p.setColor(0xFFB08D2E);
+        for (int i = 0; i < 8; i++) {
+            double a = ang + i * Math.PI / 4;
+            float tx = cx + (float) Math.cos(a) * r * 0.95f, ty = cy + (float) Math.sin(a) * r * 0.95f;
+            tmpRf.set(tx - r * 0.28f, ty - r * 0.28f, tx + r * 0.28f, ty + r * 0.28f);
+            cv.drawRect(tmpRf, p);
+        }
+        cv.drawCircle(cx, cy, r * 0.78f, p);
+        p.setColor(0xFF6E5620);
+        cv.drawCircle(cx, cy, r * 0.34f, p);
+    }
+    /** The slam shockwave: a glowing floor crest, 1.2 cells high (§3). */
+    void drawWave(Canvas cv, Wave w) {
+        float x0 = (w.x - 1.1f) * C, x1 = (w.x + 1.1f) * C;
+        float y1 = groundY * C, y0 = (groundY - 1.2f) * C;
+        p.setStyle(Paint.Style.FILL); p.setColor(0xFFFF9F1C);
+        tmpRf.set(x0, y0 + C * 0.35f, x1, y1); cv.drawRect(tmpRf, p);
+        p.setColor(0xFFFFD23F);
+        tmpRf.set(x0 + C * 0.25f, y0, x1 - C * 0.25f, y0 + C * 0.4f); cv.drawRect(tmpRf, p);
     }
 
     /** Drop a carried shell at the hero's feet (damage / pit fall). */
@@ -7849,6 +8366,10 @@ public class GameView extends View {
         LevelDef d = LEVELS[curLevel];
         int zone = curLevel / 4;
         float cam = edit ? edCamX : camX;   // v0.5: the editor has its own camera for wide levels
+        // v1.1: stun-slam screen shake (§6.2) — ±0.15 cells, decaying with
+        // bossShakeT. World steps are NOT gated (draws never skip, v0.95).
+        if (!edit && bossShakeT > 0f)
+            cam += (float) (Math.random() - 0.5) * 0.3f * Math.min(1f, bossShakeT / 0.15f);
         Bitmap bg = bgZone[zone];
         if (bg != null) {
             float m = W * 0.035f;
@@ -8203,6 +8724,8 @@ public class GameView extends View {
         cv.restore();
         // ---- screen space: HUD + the dedicated controller deck below ----
         drawHUD(cv);
+        drawBossBar(cv);      // v1.1: the 9-segment gear HP bar (§6.1)
+        drawBossBanner(cv);   // v1.1: intro / phase / defeat banners (§6.1)
         if (aiMode == 3 && teaserVeil > 0)   // v0.6.1: teaser switch cross-fade (attract)
             rectPx(cv, 0, 0, W, viewH, Color.argb((int) (0xC8 * teaserVeil), 4, 6, 16));
         if (aiMode == 1) text(cv, "AUTO-PLAY WATCH - TOUCH TO STOP", COLS / 2f, 6.6f, 1.2f, 0xFF2EC4B6, Paint.Align.CENTER);
@@ -8215,6 +8738,52 @@ public class GameView extends View {
         if (cardActive) drawCard(cv);
         if (clearPanel) drawClear(cv);
         if (paused) drawPause(cv);
+    }
+
+    /** v1.1 (BOSS_DESIGN §6.1): the boss HP bar — nine gear-tooth segments
+     *  top-centre with a crown at the left end. Segments take the phase
+     *  colour (gold / orange / red); spent segments go dark. Replaces both
+     *  the old crown pips and the per-hit toast. While a banner is up the
+     *  bar steps down a row so the two never collide. */
+    void drawBossBar(Canvas cv) {
+        if (!boss.present || !boss.active || boss.dead) return;
+        float y = bossBannerT > 0 ? 8.55f : aiMode != 0 ? 7.35f : 5.95f;   // aiMode: step under the TEASER/AUTO caption
+        int ph = bossPhase();
+        int segCol = ph == 1 ? 0xFFFFD23F : ph == 2 ? 0xFFFF9F1C : 0xFFFF5A4C;
+        float segW = 1.55f, gap = 0.28f, total = 9 * segW + 8 * gap;
+        float x0 = COLS / 2f - total / 2f;
+        float cxp = x0 - 2.15f;   // the crown at the bar's left end
+        rect(cv, cxp, y + 0.45f, 1.7f, 0.45f, 0xFFFFD23F);
+        rect(cv, cxp, y + 0.1f, 0.45f, 0.4f, 0xFFFFD23F);
+        rect(cv, cxp + 0.62f, y - 0.15f, 0.45f, 0.65f, 0xFFFFD23F);
+        rect(cv, cxp + 1.25f, y + 0.1f, 0.45f, 0.4f, 0xFFFFD23F);
+        for (int i = 0; i < 9; i++) {
+            float sx = x0 + i * (segW + gap);
+            int col = i < boss.hp ? segCol : 0xFF3A3F4A;
+            rect(cv, sx, y + 0.3f, segW, 0.85f, col);
+            rect(cv, sx + segW / 2f - 0.22f, y, 0.44f, 0.32f, col);   // the gear tooth
+            if (i < boss.hp) rect(cv, sx + 0.18f, y + 0.42f, segW - 0.36f, 0.22f, 0xFFFFF3D6);
+        }
+    }
+    /** v1.1 (BOSS_DESIGN §6.1): one banner system, three texts — the intro
+     *  ("KING GEAR / THE CLOCKWORK TYRANT"), the phase roars ("OVERDRIVE!" /
+     *  "MELTDOWN!") and the defeat ("KING GEAR DOWN!"). A dark band with
+     *  gold rails and a crown glyph slides in under the HUD. */
+    void drawBossBanner(Canvas cv) {
+        if (bossBannerT <= 0 || bossBannerText == null) return;
+        float slide = Math.min(1f, (bossBannerDur - bossBannerT) / 0.25f);
+        float top = 5.75f - 0.9f * (1f - slide);
+        rect(cv, 8f, top, COLS - 16f, 2.55f, 0xD81A1206);
+        rect(cv, 8f, top, COLS - 16f, 0.28f, 0xFFFFD23F);
+        rect(cv, 8f, top + 2.27f, COLS - 16f, 0.28f, 0xFFFFD23F);
+        float cxp = 10.3f;   // crown glyph at the band's left
+        rect(cv, cxp, top + 1.15f, 1.7f, 0.45f, 0xFFFFD23F);
+        rect(cv, cxp, top + 0.8f, 0.45f, 0.4f, 0xFFFFD23F);
+        rect(cv, cxp + 0.62f, top + 0.55f, 0.45f, 0.65f, 0xFFFFD23F);
+        rect(cv, cxp + 1.25f, top + 0.8f, 0.45f, 0.4f, 0xFFFFD23F);
+        text(cv, bossBannerText, COLS / 2f, top + 1.55f, 1.9f, 0xFFFFD23F, Paint.Align.CENTER);
+        if (bossBannerSub != null)
+            text(cv, bossBannerSub, COLS / 2f, top + 2.2f, 0.95f, 0xFFFFE9B0, Paint.Align.CENTER);
     }
 
     /** Belt-and-braces: if the hero is ever off the visible viewport, point at him.
@@ -8497,6 +9066,23 @@ public class GameView extends View {
         rect(cv, x + 1.15f, topY - 0.55f + idle, 0.7f, 0.4f, 0xFFFFD23F);
     }
     void drawHazard(Canvas cv, Haz hz, LevelDef d) {
+        // v1.1 phase-gated arena hazards: invisible before their phase;
+        // while their phase's ROAR plays they show as a blinking mount-only
+        // warning (present, readable, harmless) and go fully live after.
+        if (hz.bossHz > 0) {
+            if (!boss.present || !boss.active || boss.dead || bossPhase() < hz.bossHz) return;
+            if (!bossHzLive(hz)) {
+                if ((int) (time * 6) % 2 == 0) {
+                    if (hz.kind == 1) {
+                        rect(cv, hz.x + 0.2f, hz.y - 0.8f, 1.6f, 0.8f, 0xFF6E7A88);
+                        rect(cv, hz.x, hz.y - 1.05f, 2f, 0.3f, 0xFFFF9F1C);
+                    } else if (hz.kind == 2) {
+                        rect(cv, hz.x, hz.y - 0.35f, hz.w + 3, 0.3f, 0xFFFF9F1C);
+                    }
+                }
+                return;
+            }
+        }
         if (hz.kind == 0) {           // spikes
             rect(cv, hz.x, hz.y - 0.22f, hz.w, 0.22f, 0xFF39424C);
             rect(cv, hz.x - 0.15f, hz.y - 0.1f, hz.w + 0.3f, 0.1f, 0x33FF5A4C);   // v0.5: danger glow at the base
@@ -8633,6 +9219,12 @@ public class GameView extends View {
                 (fy - 9.9f) * C - STAR_MAP.length * eu / 2f, eu, false, starPal());
         rect(cv, fx - 1.4f, fy - 1.1f, 3.2f, 1.1f, 0xFF5A6272);
         rect(cv, fx - 1.4f, fy - 1.1f, 3.2f, 0.3f, 0xFF79839A);
+        // v1.1: gear-sealed while the king lives (§1.2) — the banner dims
+        // under a slowly turning gear lock. It lifts the moment he falls.
+        if (boss.present && !boss.dead) {
+            rect(cv, fx + 0.45f, fy - 11.2f, 3.8f, 3.6f, 0xB02A2F3A);
+            drawBossGear(cv, fx + 2.3f, fy - 9.4f, 1.0f, time * 1.5f);
+        }
     }
     void drawStartMarker(Canvas cv, float sx, float sy) {
         float bob = (float) Math.sin(time * 2.4f) * 0.18f;
