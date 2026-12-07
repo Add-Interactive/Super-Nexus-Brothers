@@ -47,7 +47,7 @@ import java.util.Random;
 import java.util.Set;
 
 /**
- * Super Nexus Brothers v0.6.1 — one Canvas view, four screens (LOAD / MAP / LEVEL / EDIT).
+ * Mata Bros v1.0 (was Super Nexus Brothers through v0.99) — one Canvas view, four screens (LOAD / MAP / LEVEL / EDIT).
  * v0.6.1: TEASER ROTATION — the intro cinematic and the map attract mode no
  * longer loop one level: they rotate through all 20 worlds as a teaser
  * (locked levels included, demo rules throughout), opening with the LAST
@@ -205,18 +205,18 @@ public class GameView extends View {
         "Shell arena: a long flat turtle playground - stomp, kick, carry. Guard practice.",
         "Plains gatehouse: mixed aids, first saw, charger patrol, layered tiers.",
         "Glowcap Grotto: cavern intro - fire vents to time, ferry crossings, mover aid.",
-        "Copper Wire Deep: BOLT'S hover gap - a 26-wide chasm only hover jets cross.",
+        "Copper Wire Deep: LEO'S hover gap - a 26-wide chasm only hover jets cross.",
         "Battery Basement: charger country, conveyor rides, spring chains.",
         "Crystal Capacitor: saw runs under a spring-fed sky route; the sneaky line is up high.",
         "Cloudstep Climb: NOVA'S climb shaft - a 15-high wall, then walk its roof over the pit.",
         "Balloon Byte Bridge: mover ferries and a high sky route over long pits.",
         "Storm Coil Spires: winged flocks, spring chains, double-tier platforms.",
         "Aurora Airship Deck: GEARBEARD'S cracked deck - pound through to the lower route.",
-        "Brass Boiler Run: vent fields (Bolt walks them), saws, hot conveyor lines.",
+        "Brass Boiler Run: vent fields (Leo walks them), saws, hot conveyor lines.",
         "Piston Pit: vertical movers, stacked tiers, spring shortcuts.",
         "Clockwork Catacombs: VEX'S dash chasm - 19 wide, nothing to land on. Dash it.",
         "The Great Flywheel: gear-bot patrols, conveyor loops, hard mixed pits.",
-        "Starlight Ramparts: PAX'S high ledge - a floating plat at 9 high only a double jump reaches.",
+        "Starlight Ramparts: NANDO'S high ledge - a floating plat at 9 high only a double jump reaches.",
         "Comet Courtyard: gauntlet - every aid type, dense patrols, no free rides.",
         "Nexus Throne Steps: the hardest road - wide pits, saws, chargers, thin tiers.",
         "Final Star Gate: gauntlet run, then KING GEAR's arena - stun him, stomp him, shell him.",
@@ -860,6 +860,19 @@ public class GameView extends View {
     // order; drawHero's frame param maps 0 idle, 1 walk1, 3 walk2, 2 jump).
     Bitmap[][] heroBmp = new Bitmap[5][4];
     Bitmap[] castPortrait = new Bitmap[5];
+    // v1.0: the RENDERED clouds (assets-src/rendered-clouds/WIRING.md) —
+    // wide is the icon cloud, puff/round/long are the decorative layers,
+    // bank is the NEAR bottom framing. Null at draw time = the v0.98
+    // rect-cluster fallback in drawCloudAt / drawDecoLayer.
+    Bitmap cloudWide, cloudRound, cloudLong, cloudPuff, cloudBank;
+    static final int[] CLOUD_RES = {R.drawable.cloud_wide, R.drawable.cloud_round, R.drawable.cloud_long, R.drawable.cloud_puff, R.drawable.cloud_bank};
+    void setClouds(Bitmap[] c) {
+        if (c == null) return;
+        cloudWide = c[0]; cloudRound = c[1]; cloudLong = c[2]; cloudPuff = c[3]; cloudBank = c[4];
+    }
+    static final PorterDuffColorFilter CLOUD_TINT_FAR = new PorterDuffColorFilter(Color.rgb(184, 209, 255), PorterDuff.Mode.MULTIPLY);   // rgb(0.72, 0.82, 1.00)
+    static final PorterDuffColorFilter CLOUD_TINT_MID = new PorterDuffColorFilter(Color.rgb(224, 237, 255), PorterDuff.Mode.MULTIPLY);   // rgb(0.88, 0.93, 1.00)
+    static final PorterDuffColorFilter CLOUD_TINT_BANK = new PorterDuffColorFilter(Color.rgb(235, 245, 255), PorterDuff.Mode.MULTIPLY);  // rgb(0.92, 0.96, 1.00)
     // v0.99: resource tables shared by loadArt() (sync fallback) and the
     // deferred background decode, so both paths decode identical art.
     static final int[] BG_RES = {R.drawable.bg_zone1, R.drawable.bg_zone2, R.drawable.bg_zone3, R.drawable.bg_zone4, R.drawable.bg_zone5};
@@ -875,10 +888,10 @@ public class GameView extends View {
     final Paint bmpPaint = new Paint();
     final Rect bmpSrc = new Rect();
     final RectF bmpDst = new RectF();
-    static final String[] CAST_NAMES = {"PAX", "BOLT", "CAPTAIN NOVA", "GEARBEARD", "VEX"};
+    static final String[] CAST_NAMES = {"NANDO", "LEO", "CAPTAIN NOVA", "GEARBEARD", "VEX"};
     static final String[] CAST_LINES = {
-        "PAX: CURIOUS, BRAVE, FIRST TO TAP A MYSTERY BLOCK.",
-        "BOLT: BEEPS WHEN TREASURE IS NEAR. IT IS ALWAYS NEAR.",
+        "NANDO: CURIOUS, BRAVE, FIRST TO TAP A MYSTERY BLOCK.",
+        "LEO: A ROBOT WHO BEEPS WHEN TREASURE IS NEAR. IT IS ALWAYS NEAR.",
         "CAPTAIN NOVA: NAPS BETWEEN GALAXIES. LANDS ON HER FEET IN ALL OF THEM.",
         "GEARBEARD: OLDEST TURTLE IN THE DEPTHS. UNDEFEATED AT SHELL CHESS.",
         "VEX: FAST, SMUG, ALWAYS AHEAD - UNTIL THE FLAG."
@@ -896,6 +909,7 @@ public class GameView extends View {
 
     // ---------- touch (legacy single-pointer bookkeeping for taps) ----------
     float downX, downY; long downT; boolean dragged;
+    float pressX = -9999f, pressY = -9999f; boolean pressActive = false;   // v1.0 menu kit press point
 
     public GameView(Context c) {
         super(c);
@@ -1019,6 +1033,9 @@ public class GameView extends View {
         }
         turtleBmp = decode(R.drawable.turtle_walk);
         shellBmp = decode(R.drawable.turtle_shell);
+        Bitmap[] cl = new Bitmap[5];   // v1.0 rendered clouds
+        for (int i = 0; i < 5; i++) cl[i] = decode(CLOUD_RES[i]);
+        setClouds(cl);
     }
 
     /** v0.99: background half of the cold start. Decodes every bitmap and
@@ -1038,8 +1055,10 @@ public class GameView extends View {
                 for (int i = 0; i < 5; i++) ports[i] = decode(PORT_RES[i]);
                 final Bitmap turtle = decode(R.drawable.turtle_walk);
                 final Bitmap shell = decode(R.drawable.turtle_shell);
+                final Bitmap[] clouds = new Bitmap[5];   // v1.0 rendered clouds ride the same thread
+                for (int i = 0; i < 5; i++) clouds[i] = decode(CLOUD_RES[i]);
                 final List<AppEntry> freshApps = queryApps();
-                post(() -> applyDeferredInit(bg, map, heroes, ports, turtle, shell, freshApps));
+                post(() -> applyDeferredInit(bg, map, heroes, ports, turtle, shell, clouds, freshApps));
             }, "snb-init").start();
         } catch (Throwable t) {
             deferredInitDone = true;
@@ -1053,7 +1072,7 @@ public class GameView extends View {
      *  the constructor's loadDock found an empty app list, so unresolved
      *  slots get their system defaults now), sections rebuilt. */
     void applyDeferredInit(Bitmap[] bg, Bitmap map, Bitmap[][] heroes, Bitmap[] ports,
-                           Bitmap turtle, Bitmap shell, List<AppEntry> freshApps) {
+                           Bitmap turtle, Bitmap shell, Bitmap[] clouds, List<AppEntry> freshApps) {
         if (deferredInitDone) return;
         deferredInitDone = true;
         try {
@@ -1063,6 +1082,7 @@ public class GameView extends View {
                 castPortrait[i] = ports[i];
             }
             bgMapBmp = map; turtleBmp = turtle; shellBmp = shell;
+            setClouds(clouds);   // v1.0
         } catch (Throwable ignored) {}
         try {
             if (freshApps != null) { apps.clear(); apps.addAll(freshApps); }
@@ -4326,7 +4346,7 @@ public class GameView extends View {
             } else {
                 bigT = 20f;
                 sfx(Snd.POWER); buzz(60);
-                showToast("POWER BERRY! BIG PAX!");
+                showToast("POWER BERRY! BIG NANDO!");
                 for (int i = 0; i < 10; i++) spawnSpark(pw.x, pw.y - 1.6f, 0xFFFF7A1C);
             }
         }
@@ -5215,6 +5235,15 @@ public class GameView extends View {
 
     boolean touchEventImpl(MotionEvent e) {
         int act = e.getActionMasked();
+        // v1.0 menu kit: track the live press point so kit buttons can
+        // render their pressed state (face dropped + darkened) while held.
+        if (act == MotionEvent.ACTION_DOWN || act == MotionEvent.ACTION_POINTER_DOWN) {
+            pressActive = true; pressX = e.getX(); pressY = e.getY();
+        } else if (act == MotionEvent.ACTION_MOVE) {
+            if (pressActive) { pressX = e.getX(); pressY = e.getY(); }
+        } else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+            pressActive = false;
+        }
         int idx = e.getActionIndex();
         lastTouchMs = System.currentTimeMillis();          // attract idle timer
         if (aiMode != 0 && screen == S_LEVEL && act == MotionEvent.ACTION_DOWN) {
@@ -5469,7 +5498,10 @@ public class GameView extends View {
         for (IconSpot s : spots) {
             float ccx = cloudScreenX(s, camX), ccy = cloudScreenY(s);
             float sc = LAYER_SCALE[s.layer];
-            if (Math.abs(sx - ccx) <= 3.4f * sc + 0.5f && sy >= ccy - 3.6f * sc && sy <= ccy + 2.6f * sc + 0.8f) return s;
+            // v1.0: retuned to the RENDERED cloud's drawn rect + the label
+            // strip below it (rendered-clouds/WIRING.md) — the old test
+            // reached 3.6*sc above centre, taller than the new art.
+            if (Math.abs(sx - ccx) <= 3.9f * sc + 0.4f && sy >= ccy - 2.3f * sc && sy <= ccy + 3.1f * sc) return s;
         }
         return null;
     }
@@ -5523,7 +5555,10 @@ public class GameView extends View {
     void drawPause(Canvas cv) {
         rectPx(cv, 0, 0, W, H, 0xA6000000);
         float bw = W * 0.56f, bh = C * 3.9f, bx = (W - bw) / 2f, by = viewH * 0.24f;
-        bigTitle(cv, "PAUSED", COLS / 2f, by / C - 2.8f, 2.6f, th().accent2, 0xFF8A4B00);
+        // v1.0 kit: the once-floating buttons now sit in a framed panel
+        // with the PAUSED ribbon; button rects are exactly where they were.
+        drawPanelFrame(cv, bx - C * 3.4f, by - C * 2.6f, bw + C * 6.8f, C * 31.5f, "PAUSED");
+        kitCursor(cv, bx - C * 1.9f, by + bh / 2f);
         pixelButton(cv, btnPauseResume, bx, by, bw, bh, "RESUME", th().btnOk, 0xFFFFFFFF);
         pixelButton(cv, btnPauseRestart, bx, by + C * 5.0f, bw, bh, "RESTART LEVEL", th().accent2, th().inkOnAccent);
         pixelButton(cv, btnPauseSettings, bx, by + C * 10.0f, bw, bh, "SETTINGS", th().accent, th().inkOnAccent);
@@ -5549,9 +5584,8 @@ public class GameView extends View {
     void drawCard(Canvas cv) {
         rectPx(cv, 0, 0, W, H, 0xB3000000);
         float px = W * 0.07f, pw = W * 0.86f, py = viewH * 0.20f, ph = viewH * 0.47f;
-        roundRectPx(cv, px - 4, py - 4, pw + 8, ph + 8, C * 1.2f, th().edge2);
-        roundRectPx(cv, px, py, pw, ph, C * 1.2f, th().panel);
-        textPx(cv, "WORLD " + (curLevel / 4 + 1) + "-" + (curLevel % 4 + 1), W / 2f, py + C * 4.4f, C * 2.8f, th().accent2, Paint.Align.CENTER);
+        // v1.0 kit frame; the WORLD x-y line moves up into the ribbon.
+        drawPanelFrame(cv, px, py, pw, ph, "WORLD " + (curLevel / 4 + 1) + "-" + (curLevel % 4 + 1));
         textPx(cv, LEVELS[curLevel].name.toUpperCase(java.util.Locale.US), W / 2f, py + C * 7.0f, C * 1.65f, th().panelText, Paint.Align.CENTER);
         textPx(cv, LEVELS[curLevel].zone, W / 2f, py + C * 9.2f, C * 1.25f, th().accent, Paint.Align.CENTER);
         float hu = C * 0.52f;
@@ -5578,8 +5612,12 @@ public class GameView extends View {
         }
         if (cardBlocked())
             textPx(cv, "PICK " + CAST_NAMES[req] + " TO START!", W / 2f, py + ph - C * 0.7f, C * 1.1f, 0xFFFF6B6B, Paint.Align.CENTER);
-        else if ((int) (time * 2) % 2 == 0)
+        else if ((int) (time * 2) % 2 == 0) {
             textPx(cv, "TAP TO START", W / 2f, py + ph - C * 0.7f, C * 1.1f, 0xFF9FD8FF, Paint.Align.CENTER);
+            float sbob = (float) Math.sin(time * 4.2f) * C * 0.16f;   // v1.0 kit cursor stars flank the primary action
+            drawStarShape(cv, W / 2f - C * 5.4f, py + ph - C * 1.05f + sbob, C * 0.55f, th().accent2);
+            drawStarShape(cv, W / 2f + C * 5.4f, py + ph - C * 1.05f + sbob, C * 0.55f, th().accent2);
+        }
     }
 
     static String fmtTime(float t) {
@@ -5594,9 +5632,8 @@ public class GameView extends View {
     void drawClear(Canvas cv) {
         rectPx(cv, 0, 0, W, H, 0xB3000000);
         float px = W * 0.07f, pw = W * 0.86f, py = viewH * 0.15f, ph = viewH * 0.60f;
-        roundRectPx(cv, px - 4, py - 4, pw + 8, ph + 8, C * 1.2f, th().edge2);
-        roundRectPx(cv, px, py, pw, ph, C * 1.2f, th().panel);
-        bigTitle(cv, "LEVEL CLEAR!", COLS / 2f, (py + C * 4.6f) / C, 2.5f, 0xFFFFD23F, 0xFF8A4B00);
+        // v1.0 kit frame; the title moves up into the ribbon.
+        drawPanelFrame(cv, px, py, pw, ph, "LEVEL CLEAR!");
         float lx = px + pw * 0.18f, rx = px + pw * 0.82f;
         textPx(cv, "TIME", lx, py + C * 8.6f, C * 1.5f, th().panelDim, Paint.Align.LEFT);
         textPx(cv, fmtTime(levelTime), rx, py + C * 8.6f, C * 1.5f, th().panelText, Paint.Align.RIGHT);
@@ -5621,6 +5658,7 @@ public class GameView extends View {
             if (clearBest && clearT > 1.4f)
                 textPx(cv, "NEW BEST!", W / 2f, py + C * 20.6f, C * 1.35f, 0xFFFFD23F, Paint.Align.CENTER);
         }
+        kitCursor(cv, W / 2f - W * 0.28f - C * 2.7f, py + ph - C * 3.55f);   // v1.0 kit cursor on the primary action
         pixelButton(cv, btnClearOk, W / 2f - W * 0.28f, py + ph - C * 5.6f, W * 0.56f, C * 4.1f, "CONTINUE", th().btnOk, 0xFFFFFFFF);
     }
 
@@ -5630,10 +5668,8 @@ public class GameView extends View {
         float pw = W * 0.88f, px = (W - pw) / 2f, ph = C * 84.5f, py = (H - ph) / 2f;   // v0.98: panel grew for the APP ORDER row + CLOSE clearance (v0.97: 73.8); v0.99: grew again for the SAFE MODE TEST lab row
         setPanel.set(px, py, px + pw, py + ph);
         rectPx(cv, 0, 0, W, H, 0xB8000000);
-        roundRectPx(cv, px - 6, py - 6, pw + 12, ph + 12, C * 1.2f, th().edge2);
-        roundRectPx(cv, px - 3, py - 3, pw + 6, ph + 6, C * 1.2f, th().edge);
-        roundRectPx(cv, px, py, pw, ph, C * 1.2f, th().panel);
-        bigTitle(cv, "SETTINGS", COLS / 2f, (py + C * 4.2f) / C, 2.3f, th().accent2, 0xFF8A4B00);
+        // v1.0 kit frame; the title moves up into the ribbon.
+        drawPanelFrame(cv, px, py, pw, ph, "SETTINGS");
         drawSliderRow(cv, px, pw, py + C * 7.2f, "MUSIC", setMusic, setSliderMusic);
         drawSliderRow(cv, px, pw, py + C * 11.8f, "SFX", setSfx, setSliderSfx);
         drawToggleRow(cv, px, pw, py + C * 16.4f, "HAPTICS", setHaptics, btnTogHaptics);
@@ -5658,7 +5694,9 @@ public class GameView extends View {
     }
 
     void drawSliderRow(Canvas cv, float px, float pw, float ry, String label, int val, RectF track) {
-        textPx(cv, label, px + C * 1.6f, ry + C * 0.5f, C * 1.45f, th().panelDim, Paint.Align.LEFT);
+        drawRowChip(cv, px + C * 1.1f, ry - C * 0.75f, 0);   // v1.0 kit row chip
+        drawRowStitch(cv, px + C * 1.1f, px + pw - C * 1.1f, ry + C * 2.9f);
+        textPx(cv, label, px + C * 4.3f, ry + C * 0.5f, C * 1.45f, th().panelDim, Paint.Align.LEFT);
         textPx(cv, val + "%", px + pw - C * 1.6f, ry + C * 0.5f, C * 1.45f, th().panelText, Paint.Align.RIGHT);
         float tx = px + pw * 0.30f, tw = pw * 0.52f, ty = ry - C * 0.55f, thgt = C * 1.1f;
         track.set(tx, ty, tx + tw, ty + thgt);
@@ -5670,7 +5708,9 @@ public class GameView extends View {
     }
 
     void drawToggleRow(Canvas cv, float px, float pw, float ry, String label, boolean on, RectF btn) {
-        textPx(cv, label, px + C * 1.6f, ry + C * 0.9f, C * 1.45f, th().panelDim, Paint.Align.LEFT);
+        drawRowChip(cv, px + C * 1.1f, ry - C * 0.35f, 1);   // v1.0 kit row chip
+        drawRowStitch(cv, px + C * 1.1f, px + pw - C * 1.1f, ry + C * 2.95f);
+        textPx(cv, label, px + C * 4.3f, ry + C * 0.9f, C * 1.45f, th().panelDim, Paint.Align.LEFT);
         pixelButton(cv, btn, px + pw * 0.66f, ry - C * 0.9f, pw * 0.28f, C * 3.2f, on ? "ON" : "OFF",
                 on ? th().btnOk : (setTheme == 2 ? 0xFFB08A5F : 0xFF5A6272), 0xFFFFFFFF);
     }
@@ -5679,21 +5719,32 @@ public class GameView extends View {
      *  ACCESS)"), so it gets a wider button and a smaller font than the
      *  standard action rows. Granted state is probed live every draw. */
     void drawAppOrderRow(Canvas cv, float px, float pw, float ry) {
-        textPx(cv, "APP ORDER", px + C * 1.6f, ry + C * 0.9f, C * 1.45f, th().panelDim, Paint.Align.LEFT);
+        drawRowChip(cv, px + C * 1.1f, ry - C * 0.35f, 3);   // v1.0 kit row chip (star = special)
+        drawRowStitch(cv, px + C * 1.1f, px + pw - C * 1.1f, ry + C * 2.95f);
+        textPx(cv, "APP ORDER", px + C * 4.3f, ry + C * 0.9f, C * 1.45f, th().panelDim, Paint.Align.LEFT);
         boolean granted = usageAccessGranted();
         String value = granted ? "BY USAGE" : "A-Z (GRANT USAGE ACCESS)";
         float bx = px + pw * 0.34f, bw = pw * 0.62f, by = ry - C * 0.9f, bh = C * 3.2f;
         btnSetAppOrder.set(bx, by, bx + bw, by + bh);
+        // v1.0: drawn with the kit button's bevel (border + inset face +
+        // sheen + pressed state), keeping this row's custom wide geometry.
+        boolean pressed = pressActive && btnSetAppOrder.contains(pressX, pressY);
         float aoSh = Math.max(2f, C * 0.15f);   // v0.99 size audit: shadow/strip were raw 3px/4px
-        rectPx(cv, bx + aoSh, by + aoSh, bw, bh, 0xFF101018);
-        rectPx(cv, bx, by, bw, bh, th().accent);
-        rectPx(cv, bx, by, bw, Math.max(2f, C * 0.2f), 0x55FFFFFF);
-        textPx(cv, value, bx + bw / 2f, by + bh / 2f + bh * 0.16f, C * 1.02f, th().inkOnAccent, Paint.Align.CENTER);
+        float dy = pressed ? aoSh : 0f;
+        int face = pressed ? darken(th().accent, 0.74f) : th().accent;
+        if (!pressed) rectPx(cv, bx + aoSh, by + aoSh, bw, bh, 0xFF101018);
+        rectPx(cv, bx, by + dy, bw, bh, th().edge);
+        float bw2 = Math.max(2f, C * 0.13f);
+        rectPx(cv, bx + bw2, by + dy + bw2, bw - bw2 * 2, bh - bw2 * 2, face);
+        rectPx(cv, bx + bw2, by + dy + bw2, bw - bw2 * 2, Math.max(2f, C * 0.2f), 0x55FFFFFF);
+        textPx(cv, value, bx + bw / 2f, by + dy + bh / 2f + bh * 0.16f, C * 1.02f, th().inkOnAccent, Paint.Align.CENTER);
     }
 
     /** v0.8: label + wide value button (theme name, ON/OFF, PICK/REMOVE...). */
     void drawActionRow(Canvas cv, float px, float pw, float ry, String label, String value, RectF btn) {
-        textPx(cv, label, px + C * 1.6f, ry + C * 0.9f, C * 1.45f, th().panelDim, Paint.Align.LEFT);
+        drawRowChip(cv, px + C * 1.1f, ry - C * 0.35f, 2);   // v1.0 kit row chip
+        drawRowStitch(cv, px + C * 1.1f, px + pw - C * 1.1f, ry + C * 2.95f);
+        textPx(cv, label, px + C * 4.3f, ry + C * 0.9f, C * 1.45f, th().panelDim, Paint.Align.LEFT);
         pixelButton(cv, btn, px + pw * 0.50f, ry - C * 0.9f, pw * 0.44f, C * 3.2f, value, th().accent, th().inkOnAccent);
     }
 
@@ -5768,22 +5819,16 @@ public class GameView extends View {
     void drawNotifPanel(Canvas cv) {
         rectPx(cv, 0, 0, W, H, 0xC2000000);
         float px = W * 0.05f, pw = W * 0.90f, py = H * 0.07f, ph = H * 0.80f;
-        roundRectPx(cv, px - 6, py - 6, pw + 12, ph + 12, C * 1.1f, th().edge2);
-        roundRectPx(cv, px - 3, py - 3, pw + 6, ph + 6, C * 1.1f, th().edge);
-        roundRectPx(cv, px, py, pw, ph, C * 1.1f, th().panel);
-        textPx(cv, "NOTIFICATIONS", px + C * 2.2f, py + C * 4.0f, C * 2.0f, th().accent2, Paint.Align.LEFT);
-        btnNotifClose.set(px + pw - C * 5.6f, py + C * 1.0f, px + pw - C * 1.2f, py + C * 4.6f);
-        rectPx(cv, btnNotifClose.left, btnNotifClose.top, btnNotifClose.width(), btnNotifClose.height(), th().btnWarn);
-        textPx(cv, "X", btnNotifClose.centerX(), btnNotifClose.top + C * 2.6f, C * 1.8f, 0xFFFFFFFF, Paint.Align.CENTER);
+        // v1.0 kit frame + ribbon; the close X becomes a kit button (same rect).
+        drawPanelFrame(cv, px, py, pw, ph, "NOTIFICATIONS");
+        pixelButton(cv, btnNotifClose, px + pw - C * 5.6f, py + C * 1.0f, C * 4.4f, C * 3.6f, "X", th().btnWarn, 0xFFFFFFFF);
         float listTop = py + C * 5.6f, listBot = py + ph - C * 1.6f;
         notifRowRects.clear(); notifRowItems.clear();
         if (!notifEnabled()) {
             textPx(cv, "NOTIFICATIONS ARE OFF", W / 2f, py + C * 10.5f, C * 1.5f, th().panelText, Paint.Align.CENTER);
             textPx(cv, "TURN THEM ON TO SEE MAIL IN THE GAME", W / 2f, py + C * 13.0f, C * 1.05f, th().panelDim, Paint.Align.CENTER);
-            btnNotifEnable.set(W / 2f - W * 0.30f, py + C * 15.5f, W / 2f + W * 0.30f, py + C * 19.4f);
-            rectPx(cv, btnNotifEnable.left + 3, btnNotifEnable.top + 3, btnNotifEnable.width(), btnNotifEnable.height(), 0xFF101018);
-            rectPx(cv, btnNotifEnable.left, btnNotifEnable.top, btnNotifEnable.width(), btnNotifEnable.height(), th().accent);
-            textPx(cv, "ENABLE NOTIFICATIONS", W / 2f, btnNotifEnable.top + C * 2.6f, C * 1.35f, th().inkOnAccent, Paint.Align.CENTER);
+            // v1.0: kit button (same rect the old hand-drawn button used)
+            pixelButton(cv, btnNotifEnable, W / 2f - W * 0.30f, py + C * 15.5f, W * 0.60f, C * 3.9f, "ENABLE NOTIFICATIONS", th().accent, th().inkOnAccent);
             return;
         }
         java.util.List<NotifListener.Item> items = new java.util.ArrayList<>(NotifListener.latest);
@@ -5805,6 +5850,8 @@ public class GameView extends View {
             notifRowRects.add(rr); notifRowItems.add(it);
             rectPx(cv, rr.left, rr.top, rr.width(), rr.height(), setTheme == 2 ? 0xFFF3DFC0 : 0xFF1B2436);
             rectPx(cv, rr.left, rr.top, 5, rr.height(), th().accent);
+            rectPx(cv, rr.left, rr.top, rr.width(), Math.max(2f, C * 0.18f), 0x2EFFFFFF);   // v1.0 kit bevel sheen on list rows
+            rectPx(cv, rr.left, rr.bottom - Math.max(2f, C * 0.18f), rr.width(), Math.max(2f, C * 0.18f), 0x22000000);
             AppEntry a = appByPkg(it.pkg);
             float isz = C * 3.2f;
             if (a != null && a.icon != null) { tmpRf.set(rr.left + C * 0.9f, rr.top + C * 0.8f, rr.left + C * 0.9f + isz, rr.top + C * 0.8f + isz); cv.drawBitmap(a.icon, null, tmpRf, null); }   // v0.99 audit: scratch dst
@@ -5897,8 +5944,8 @@ public class GameView extends View {
         float rowH = C * 4.6f, headH = C * 6.4f;
         float ph = headH + labels.size() * rowH + C * 1.2f;
         float py = (H - ph) / 2f;
-        roundRectPx(cv, px - 5, py - 5, pw + 10, ph + 10, C * 1.1f, th().edge2);
-        roundRectPx(cv, px, py, pw, ph, C * 1.1f, th().panel);
+        // v1.0 kit frame (no ribbon — the sheet header carries the app name)
+        drawPanelFrame(cv, px, py, pw, ph, null);
         float isz = C * 3.6f;
         if (sheetApp.icon != null) { tmpRf.set(px + C * 1.4f, py + C * 1.3f, px + C * 1.4f + isz, py + C * 1.3f + isz); cv.drawBitmap(sheetApp.icon, null, tmpRf, null); }   // v0.99 audit: scratch dst
         String title = sheetPickDock ? "DOCK IS FULL - PICK A SLOT"
@@ -5915,10 +5962,14 @@ public class GameView extends View {
             RectF r = new RectF(px + C * 1.1f, ry, px + pw - C * 1.1f, ry + rowH - C * 0.8f);
             sheetRowRects.add(r); sheetRowActs.add(acts.get(i));
             boolean danger = acts.get(i) == SA_UNINSTALL || acts.get(i) == SA_REMOVE;
-            rectPx(cv, r.left + 3, r.top + 3, r.width(), r.height(), 0xFF101018);
-            rectPx(cv, r.left, r.top, r.width(), r.height(), setTheme == 2 ? 0xFFF3DFC0 : 0xFF1B2436);
-            rectPx(cv, r.left, r.top, 5, r.height(), danger ? th().btnWarn : th().accent);
-            textPx(cv, labels.get(i), r.left + C * 1.5f, r.top + C * 2.6f, C * 1.35f, th().panelText, Paint.Align.LEFT);
+            boolean rowPressed = pressActive && r.contains(pressX, pressY);   // v1.0 kit press feedback on sheet rows
+            int rowFill = setTheme == 2 ? 0xFFF3DFC0 : 0xFF1B2436;
+            if (rowPressed) rowFill = darken(rowFill, 0.72f);
+            if (!rowPressed) rectPx(cv, r.left + 3, r.top + 3, r.width(), r.height(), 0xFF101018);
+            rectPx(cv, r.left, r.top + (rowPressed ? 3 : 0), r.width(), r.height(), rowFill);
+            rectPx(cv, r.left, r.top + (rowPressed ? 3 : 0), 5, r.height(), danger ? th().btnWarn : th().accent);
+            rectPx(cv, r.left, r.top + (rowPressed ? 3 : 0), r.width(), Math.max(2f, C * 0.18f), 0x2EFFFFFF);   // kit bevel sheen
+            textPx(cv, labels.get(i), r.left + C * 1.5f, r.top + (rowPressed ? 3 : 0) + C * 2.6f, C * 1.35f, th().panelText, Paint.Align.LEFT);
         }
     }
     boolean touchAppSheet(MotionEvent e, int act) {
@@ -6012,13 +6063,9 @@ public class GameView extends View {
         for (AppEntry a : apps) if (isHidden(a.pkg)) hid.add(a);
         float rowH = C * 5.6f;
         float ph = C * 8.6f + Math.max(1, Math.min(9, hid.size())) * rowH + C * 1.6f;
-        roundRectPx(cv, px - 6, py - 6, pw + 12, ph + 12, C * 1.1f, th().edge2);
-        roundRectPx(cv, px - 3, py - 3, pw + 6, ph + 6, C * 1.1f, th().edge);
-        roundRectPx(cv, px, py, pw, ph, C * 1.1f, th().panel);
-        textPx(cv, "HIDDEN APPS", px + C * 2.2f, py + C * 4.0f, C * 2.0f, th().accent2, Paint.Align.LEFT);
-        btnHiddenClose.set(px + pw - C * 5.6f, py + C * 1.0f, px + pw - C * 1.2f, py + C * 4.6f);
-        rectPx(cv, btnHiddenClose.left, btnHiddenClose.top, btnHiddenClose.width(), btnHiddenClose.height(), th().btnWarn);
-        textPx(cv, "X", btnHiddenClose.centerX(), btnHiddenClose.top + C * 2.6f, C * 1.8f, 0xFFFFFFFF, Paint.Align.CENTER);
+        // v1.0 kit frame + ribbon; the close X becomes a kit button (same rect).
+        drawPanelFrame(cv, px, py, pw, ph, "HIDDEN APPS");
+        pixelButton(cv, btnHiddenClose, px + pw - C * 5.6f, py + C * 1.0f, C * 4.4f, C * 3.6f, "X", th().btnWarn, 0xFFFFFFFF);
         textPx(cv, "TAP AN APP TO BRING IT BACK", px + C * 2.2f, py + C * 6.6f, C * 1.05f, th().panelDim, Paint.Align.LEFT);
         hiddenRowRects.clear(); hiddenRowApps.clear();
         if (hid.isEmpty()) {
@@ -6032,6 +6079,8 @@ public class GameView extends View {
             hiddenRowRects.add(rr); hiddenRowApps.add(a);
             rectPx(cv, rr.left, rr.top, rr.width(), rr.height(), setTheme == 2 ? 0xFFF3DFC0 : 0xFF1B2436);
             rectPx(cv, rr.left, rr.top, 5, rr.height(), th().accent);
+            rectPx(cv, rr.left, rr.top, rr.width(), Math.max(2f, C * 0.18f), 0x2EFFFFFF);   // v1.0 kit bevel sheen on list rows
+            rectPx(cv, rr.left, rr.bottom - Math.max(2f, C * 0.18f), rr.width(), Math.max(2f, C * 0.18f), 0x22000000);
             float isz = C * 3.2f;
             if (a.icon != null) { tmpRf.set(rr.left + C * 0.9f, rr.top + C * 0.8f, rr.left + C * 0.9f + isz, rr.top + C * 0.8f + isz); cv.drawBitmap(a.icon, null, tmpRf, null); }   // v0.99 audit: scratch dst
             textPx(cv, a.label.toUpperCase(Locale.US), rr.left + C * 4.8f, rr.top + C * 2.9f, C * 1.25f, th().panelText, Paint.Align.LEFT);
@@ -6076,18 +6125,18 @@ public class GameView extends View {
     void drawOnboarding(Canvas cv) {
         rectPx(cv, 0, 0, W, H, 0xC8000000);
         float px = W * 0.06f, pw = W * 0.88f, py = H * 0.16f, ph = C * 46f;
-        roundRectPx(cv, px - 5, py - 5, pw + 10, ph + 10, C * 1.2f, th().edge2);
-        roundRectPx(cv, px, py, pw, ph, C * 1.2f, th().panel);
-        btnObClose.set(px + pw - C * 5.2f, py + C * 0.9f, px + pw - C * 1.0f, py + C * 5.1f);
-        textPx(cv, "X", btnObClose.centerX(), btnObClose.top + C * 2.9f, C * 1.9f, 0xFFFF6B6B, Paint.Align.CENTER);
-        textPx(cv, "CARD " + (onboardCard + 1) + " OF 3", px + C * 2f, py + C * 3.4f, C * 1.05f, th().panelDim, Paint.Align.LEFT);
         String title = onboardCard == 0 ? "MAKE IT YOUR HOME" : onboardCard == 1 ? "YOUR APPS SEND YOU MAIL" : "MEET THE CREW";
-        bigTitle(cv, title, COLS / 2f, (py + C * 8.2f) / C, 2.1f, th().accent2, 0xFF8A4B00);
-        float ty = py + C * 11.6f;
+        // v1.0 kit frame; the card title moves up into the ribbon, and the
+        // close X gets the kit close-chip (same hit rect as before).
+        drawPanelFrame(cv, px, py, pw, ph, title);
+        btnObClose.set(px + pw - C * 5.2f, py + C * 0.9f, px + pw - C * 1.0f, py + C * 5.1f);
+        pixelButton(cv, btnObClose, btnObClose.left, btnObClose.top, btnObClose.width(), btnObClose.height(), "X", th().btnWarn, 0xFFFFFFFF);
+        textPx(cv, "CARD " + (onboardCard + 1) + " OF 3", px + C * 2f, py + C * 3.4f, C * 1.05f, th().panelDim, Paint.Align.LEFT);
+        float ty = py + C * 9.2f;   // v1.0: tightened — the title lives in the ribbon now
         if (onboardCard == 0) {
-            obLine(cv, ty, "SUPER NEXUS BROTHERS IS A HOME"); ty += C * 2.9f;
-            obLine(cv, ty, "SCREEN, NOT JUST A GAME. YOUR APPS,"); ty += C * 2.9f;
-            obLine(cv, ty, "MAIL AND YOUR DAY LIVE IN THE WORLD."); ty += C * 2.9f;
+            obLine(cv, ty, "MATA BROS IS A HOME SCREEN,"); ty += C * 2.9f;
+            obLine(cv, ty, "NOT JUST A GAME. YOUR APPS, MAIL"); ty += C * 2.9f;
+            obLine(cv, ty, "AND YOUR DAY LIVE IN THE WORLD."); ty += C * 2.9f;
         } else if (onboardCard == 1) {
             obLine(cv, ty, "TURN ON NOTIFICATIONS AND UNREAD"); ty += C * 2.9f;
             obLine(cv, ty, "BADGES APPEAR ON THE APP CLOUDS,"); ty += C * 2.9f;
@@ -6111,6 +6160,7 @@ public class GameView extends View {
         }
         float by = py + ph - C * 11.6f;
         String primary = onboardCard == 0 ? "SET AS HOME" : onboardCard == 1 ? "ENABLE NOTIFICATIONS" : "LET'S GO";
+        kitCursor(cv, W / 2f - W * 0.30f - C * 2.7f, by + C * 2.15f);   // v1.0 kit cursor on the primary action
         pixelButton(cv, btnObPrimary, W / 2f - W * 0.30f, by, W * 0.60f, C * 4.3f, primary, th().btnOk, 0xFFFFFFFF);
         if (onboardCard < 2) pixelButton(cv, btnObNext, W / 2f - W * 0.30f, by + C * 5.4f, W * 0.60f, C * 3.6f, "NEXT", th().accent, th().inkOnAccent);
         else btnObNext.set(0, 0, 0, 0);
@@ -6131,7 +6181,7 @@ public class GameView extends View {
                 if (obCastRects[i].contains(x, y)) { selectChar(i); return true; }
         }
         if (btnObPrimary.contains(x, y)) {
-            if (onboardCard == 0) { host.requestHomeRole(); showToast("PICK SUPER NEXUS AS HOME"); sfx(Snd.TAP); buzzMenu(); }
+            if (onboardCard == 0) { host.requestHomeRole(); showToast("PICK MATA BROS AS HOME"); sfx(Snd.TAP); buzzMenu(); }
             else if (onboardCard == 1) { host.openNotifSettings(); sfx(Snd.TAP); buzzMenu(); }
             else finishOnboarding();
             return true;
@@ -6148,10 +6198,8 @@ public class GameView extends View {
     void drawToggles(Canvas cv) {
         rectPx(cv, 0, 0, W, H, 0xC2000000);
         float px = W * 0.06f, pw = W * 0.88f, py = H * 0.10f, ph = C * 47.6f;
-        roundRectPx(cv, px - 6, py - 6, pw + 12, ph + 12, C * 1.1f, th().edge2);
-        roundRectPx(cv, px - 3, py - 3, pw + 6, ph + 6, C * 1.1f, th().edge);
-        roundRectPx(cv, px, py, pw, ph, C * 1.1f, th().panel);
-        textPx(cv, "QUICK TOGGLES", W / 2f, py + C * 4.3f, C * 2.1f, th().accent2, Paint.Align.CENTER);
+        // v1.0 kit frame; the title moves up into the ribbon.
+        drawPanelFrame(cv, px, py, pw, ph, "QUICK TOGGLES");
         float y = py + C * 6.4f;
         drawTogglePanelRow(cv, "WIFI", "SETTINGS", y, btnTogWifi); y += C * 5.6f;
         drawTogglePanelRow(cv, "BLUETOOTH", "SETTINGS", y, btnTogBt); y += C * 5.6f;
@@ -6177,11 +6225,16 @@ public class GameView extends View {
     void drawTogglePanelRow(Canvas cv, String label, String state, float y, RectF out) {
         float px = W * 0.06f, pw = W * 0.88f;
         out.set(px + C * 1.2f, y, px + pw - C * 1.2f, y + C * 4.3f);
-        rectPx(cv, out.left + 3, out.top + 3, out.width(), out.height(), 0xFF101018);
-        rectPx(cv, out.left, out.top, out.width(), out.height(), setTheme == 2 ? 0xFFF3DFC0 : 0xFF1B2436);
-        rectPx(cv, out.left, out.top, 5, out.height(), th().accent);
-        textPx(cv, label, out.left + C * 1.6f, out.top + C * 2.8f, C * 1.5f, th().panelText, Paint.Align.LEFT);
-        textPx(cv, state, out.right - C * 1.6f, out.top + C * 2.8f, C * 1.35f, th().accent2, Paint.Align.RIGHT);
+        boolean rowPressed = pressActive && out.contains(pressX, pressY);   // v1.0 kit press feedback
+        int rowFill = setTheme == 2 ? 0xFFF3DFC0 : 0xFF1B2436;
+        if (rowPressed) rowFill = darken(rowFill, 0.72f);
+        float dy = rowPressed ? Math.max(2f, C * 0.15f) : 0f;
+        if (!rowPressed) rectPx(cv, out.left + 3, out.top + 3, out.width(), out.height(), 0xFF101018);
+        rectPx(cv, out.left, out.top + dy, out.width(), out.height(), rowFill);
+        rectPx(cv, out.left, out.top + dy, 5, out.height(), th().accent);
+        rectPx(cv, out.left, out.top + dy, out.width(), Math.max(2f, C * 0.18f), 0x2EFFFFFF);   // kit bevel sheen
+        textPx(cv, label, out.left + C * 1.6f, out.top + dy + C * 2.8f, C * 1.5f, th().panelText, Paint.Align.LEFT);
+        textPx(cv, state, out.right - C * 1.6f, out.top + dy + C * 2.8f, C * 1.35f, th().accent2, Paint.Align.RIGHT);
     }
     boolean touchToggles(MotionEvent e, int act) {
         float x = e.getX(), y = e.getY();
@@ -6290,8 +6343,12 @@ public class GameView extends View {
         // backing disc so the ring reads over the busy map
         p.setColor(0xD90B1020); p.setStyle(Paint.Style.FILL);
         cv.drawCircle(cx, cy, rad + C * 1.9f, p);
-        p.setColor(0xFFFFD23F); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(Math.max(2f, C * 0.14f));
+        // v1.0 kit: the wheel's frame joins the system — a double ring in
+        // the theme's edge colours (outer gold rim + inner accent line).
+        p.setColor(th().edge2); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(Math.max(2f, C * 0.16f));
         cv.drawCircle(cx, cy, rad + C * 1.9f, p);
+        p.setColor(th().edge); p.setStrokeWidth(Math.max(1.5f, C * 0.1f));
+        cv.drawCircle(cx, cy, rad + C * 1.52f, p);
         p.setStyle(Paint.Style.FILL);
         // v0.99 audit: the wheel's rects are reused across frames, not rebuilt
         for (int i = 0; i < n; i++) {
@@ -6302,6 +6359,9 @@ public class GameView extends View {
             else wheelRects.add(new RectF(ix - C * 1.3f, iy - C * 1.3f, ix + C * 1.3f, iy + C * 1.3f));
             AppEntry ap = wheelApps.get(i);
             roundRectPx(cv, ix - isz * 0.62f, iy - isz * 0.62f, isz * 1.24f, isz * 1.24f, C * 0.35f, 0xFF1B2436);
+            p.setColor(th().edge); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(Math.max(1.5f, C * 0.09f));   // v1.0 kit ring on each wheel cell
+            tmpRf.set(ix - isz * 0.62f, iy - isz * 0.62f, ix + isz * 0.62f, iy + isz * 0.62f); cv.drawRoundRect(tmpRf, C * 0.35f, C * 0.35f, p);
+            p.setStyle(Paint.Style.FILL);
             if (ap.icon != null) { tmpRf.set(ix - isz / 2f, iy - isz / 2f, ix + isz / 2f, iy + isz / 2f); cv.drawBitmap(ap.icon, null, tmpRf, null); }
             else roundRectPx(cv, ix - isz / 2f, iy - isz / 2f, isz, isz, C * 0.3f, th().accent);
             int nb = notifCountFor(ap.pkg);
@@ -6312,10 +6372,10 @@ public class GameView extends View {
         }
         while (wheelRects.size() > n) wheelRects.remove(wheelRects.size() - 1);   // v0.99: touch iterates wheelRects — never leave stale entries past n
         // centre: which level this is
-        textPx(cv, "LEVEL " + (wheelLevel + 1), cx, cy - C * 0.15f, C * 1.25f, 0xFFFFD23F, Paint.Align.CENTER);
+        textPx(cv, "LEVEL " + (wheelLevel + 1), cx, cy - C * 0.15f, C * 1.25f, th().accent2, Paint.Align.CENTER);
         String nm = LEVELS[wheelLevel].name.toUpperCase(Locale.US);
         if (nm.length() > 16) nm = nm.substring(0, 16);
-        textPx(cv, nm, cx, cy + C * 1.05f, C * 0.72f, 0xFFFFFFFF, Paint.Align.CENTER);
+        textPx(cv, nm, cx, cy + C * 1.05f, C * 0.72f, 0xFFFFFFFF, Paint.Align.CENTER);   // the wheel disc is always dark, in every theme
         if (wheelLevel >= unlocked)
             textPx(cv, "LEVEL LOCKED", cx, cy + C * 1.95f, C * 0.66f, 0xFFFF9F9F, Paint.Align.CENTER);
     }
@@ -6368,7 +6428,7 @@ public class GameView extends View {
             else { calLoaded = false; String nx = calNext(); showToast(nx != null ? "NEXT: " + nx : "NOTHING IN THE NEXT 7 DAYS"); }
             return;
         }
-        if (btnHome.contains(x, y)) { host.requestHomeRole(); showToast("PICK SUPER NEXUS AS HOME"); return; }
+        if (btnHome.contains(x, y)) { host.requestHomeRole(); showToast("PICK MATA BROS AS HOME"); return; }
         if (btnAppsMap.contains(x, y)) { appsOpen = true; appScroll = 0; return; }
         if (btnBuild.contains(x, y)) { enterEditor(Math.min(Math.max(curLevel, 0), 19)); return; }
         if (btnDemo.contains(x, y)) { startDemo(Math.min(Math.max(unlocked - 1, 0), 19), 2); return; }
@@ -6973,17 +7033,129 @@ public class GameView extends View {
             }
         }
     }
+    // ================= v1.0 MENU KIT =================
+    // ONE visual system for every menu/panel in the game (pause, settings,
+    // toggles, sheets, panels, cards, onboarding, the wheel, the modal):
+    // drawPanelFrame (double themed border + corner bolts + inner shadow
+    // + title ribbon), the kit pixelButton (bevel + accent border + live
+    // pressed state), row chips + stitch dividers in the list rows, and a
+    // bobbing star cursor on each surface's primary action. All colours
+    // come from the Theme palette — the kit adds no chrome colours of its
+    // own. Safe Mode is deliberately NOT kitted (it stays dead-simple).
+    static int darken(int col, float f) {
+        return Color.argb(Color.alpha(col),
+                (int) (Color.red(col) * f), (int) (Color.green(col) * f), (int) (Color.blue(col) * f));
+    }
+
+    /** The shared panel frame. (x, y, w, h) is the panel's fill rect —
+     *  the same rect the old roundRect stacks were centred on, so no
+     *  panel's geometry or hit areas move. title != null draws the
+     *  ribbon: a banner straddling the top edge, accent fill, gold rim,
+     *  folded tails, the title in bigTitle lettering. */
+    void drawPanelFrame(Canvas cv, float x, float y, float w, float h, String title) {
+        float r = C * 1.15f;
+        roundRectPx(cv, x + C * 0.22f, y + C * 0.3f, w, h, r, 0xFF07080E);            // drop shadow
+        roundRectPx(cv, x - C * 0.30f, y - C * 0.30f, w + C * 0.6f, h + C * 0.6f, r, th().edge2);   // outer rim
+        roundRectPx(cv, x - C * 0.15f, y - C * 0.15f, w + C * 0.3f, h + C * 0.3f, r, th().edge);    // accent line
+        roundRectPx(cv, x, y, w, h, r, th().panel);
+        rectPx(cv, x + C * 0.5f, y + C * 0.28f, w - C * 1.0f, C * 0.85f, 0x1F000000);   // inner shadow band (top)
+        rectPx(cv, x + C * 0.5f, y + h - C * 1.13f, w - C * 1.0f, C * 0.85f, 0x14FFFFFF); // inner light band (bottom)
+        // corner bolts
+        float bi = C * 0.95f;
+        kitBolt(cv, x + bi, y + bi); kitBolt(cv, x + w - bi, y + bi);
+        kitBolt(cv, x + bi, y + h - bi); kitBolt(cv, x + w - bi, y + h - bi);
+        if (title != null) {
+            tp.setTextSize(C * 1.95f);
+            float tw = tp.measureText(title);
+            float rw = tw + C * 3.6f, rh = C * 3.35f;
+            float rx = x + w / 2f - rw / 2f, ry = y - rh / 2f;
+            int fold = darken(th().accent, 0.55f);
+            rectPx(cv, rx - C * 0.62f, ry + C * 0.72f, C * 1.0f, rh - C * 1.05f, fold);   // ribbon tails
+            rectPx(cv, rx + rw - C * 0.38f, ry + C * 0.72f, C * 1.0f, rh - C * 1.05f, fold);
+            roundRectPx(cv, rx - C * 0.13f, ry - C * 0.13f, rw + C * 0.26f, rh + C * 0.26f, C * 0.55f, th().edge2);
+            roundRectPx(cv, rx, ry, rw, rh, C * 0.5f, th().accent);
+            rectPx(cv, rx + C * 0.3f, ry + C * 0.22f, rw - C * 0.6f, C * 0.3f, 0x3DFFFFFF);
+            textPx(cv, title, rx + rw / 2f + C * 0.09f, ry + rh / 2f + C * 0.72f, C * 1.95f, darken(th().inkOnAccent, 0.45f), Paint.Align.CENTER);
+            textPx(cv, title, rx + rw / 2f, ry + rh / 2f + C * 0.63f, C * 1.95f, th().inkOnAccent, Paint.Align.CENTER);
+        }
+    }
+    void kitBolt(Canvas cv, float cx, float cy) {
+        circlePx(cv, cx, cy, C * 0.34f, th().edge2);
+        circlePx(cv, cx, cy, C * 0.15f, 0xFF101018);
+    }
+
+    /** The primary-action cursor: a bobbing gold star + chevron pointing
+     *  at the action. (cxPx, cyPx) is the star's centre. */
+    void kitCursor(Canvas cv, float cxPx, float cyPx) {
+        float bob = (float) Math.sin(time * 4.2f) * C * 0.16f;
+        drawStarShape(cv, cxPx, cyPx + bob, C * 0.62f, th().accent2);
+        float r = C * 0.62f, hx = cxPx + C * 1.15f, hy = cyPx + bob;
+        starPath.reset();
+        starPath.moveTo(hx - r * 0.55f, hy - r * 0.95f);
+        starPath.lineTo(hx + r * 0.75f, hy);
+        starPath.lineTo(hx - r * 0.55f, hy + r * 0.95f);
+        starPath.lineTo(hx - r * 0.55f, hy + r * 0.38f);
+        starPath.lineTo(hx + r * 0.05f, hy);
+        starPath.lineTo(hx - r * 0.55f, hy - r * 0.38f);
+        starPath.close();
+        p.setColor(th().accent2); p.setStyle(Paint.Style.FILL);
+        cv.drawPath(starPath, p);
+    }
+
+    /** Settings/list-row glyph chip: a small themed square at the row's
+     *  left with a drawn mini-icon — 0 slider bars, 1 toggle pill,
+     *  2 chevron (action), 3 star (special). (x, y) = chip top-left px. */
+    void drawRowChip(Canvas cv, float x, float y, int kind) {
+        float s = C * 2.5f;
+        roundRectPx(cv, x, y, s, s, C * 0.55f, th().deckInk);
+        p.setColor(th().edge); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(Math.max(1.5f, C * 0.1f));
+        tmpRf.set(x, y, x + s, y + s); cv.drawRoundRect(tmpRf, C * 0.55f, C * 0.55f, p);
+        p.setStyle(Paint.Style.FILL);
+        float cx = x + s / 2f, cy = y + s / 2f;
+        if (kind == 0) {          // slider: two bars + knobs
+            rectPx(cv, x + s * 0.18f, cy - s * 0.24f, s * 0.64f, s * 0.13f, th().accent2);
+            circlePx(cv, x + s * 0.62f, cy - s * 0.175f, s * 0.15f, 0xFFFFFFFF);
+            rectPx(cv, x + s * 0.18f, cy + s * 0.11f, s * 0.64f, s * 0.13f, th().accent);
+            circlePx(cv, x + s * 0.38f, cy + s * 0.175f, s * 0.15f, 0xFFFFFFFF);
+        } else if (kind == 1) {   // toggle: pill + knob
+            roundRectPx(cv, x + s * 0.16f, cy - s * 0.17f, s * 0.68f, s * 0.34f, s * 0.17f, th().accent);
+            circlePx(cv, x + s * 0.66f, cy, s * 0.12f, 0xFFFFFFFF);
+        } else if (kind == 2) {   // action: chevron
+            textPx(cv, ">", cx, cy + s * 0.31f, s * 0.98f, th().accent2, Paint.Align.CENTER);
+        } else {                  // special: star
+            drawStarShape(cv, cx, cy, s * 0.34f, th().accent2);
+        }
+    }
+
+    /** Dashed stitch divider under a list row (settings rhythm). */
+    void drawRowStitch(Canvas cv, float x0, float x1, float y) {
+        int col = withAlpha(th().panelDim, 70);
+        for (float sx = x0; sx + C * 0.55f <= x1; sx += C * 1.1f)
+            rectPx(cv, sx, y, C * 0.55f, Math.max(2f, C * 0.11f), col);
+    }
+
+    /** v1.0: pixelButton IS the kit button now — themed accent border,
+     *  beveled face (light top/left, dark bottom), and a live pressed
+     *  state: while the press point is inside, the face drops 2px and
+     *  darkens and the drop shadow collapses. The out rect (the hit
+     *  area) is unchanged. */
     void pixelButton(Canvas cv, RectF out, float x, float y, float w, float h, String label, int bg, int fg) {
         out.set(x, y, x + w, y + h);
         // v0.99 size audit: shadow offset + sheen strips were raw pixels
         // (3px / 4px) — now cell-scaled so buttons read the same on any
         // screen density (identical at the reference C≈20).
+        boolean pressed = pressActive && out.contains(pressX, pressY);
         float sh = Math.max(2f, C * 0.15f), strip = Math.max(2f, C * 0.2f);
-        rectPx(cv, x + sh, y + sh, w, h, 0xFF101018);
-        rectPx(cv, x, y, w, h, bg);
-        rectPx(cv, x, y, w, strip, 0x55FFFFFF);
-        rectPx(cv, x, y + h - strip, w, strip, 0x33000000);
-        textPx(cv, label, x + w / 2f, y + h / 2f + h * 0.18f, h * 0.42f, fg, Paint.Align.CENTER);
+        float dy = pressed ? sh : 0f;
+        int face = pressed ? darken(bg, 0.74f) : bg;
+        if (!pressed) rectPx(cv, x + sh, y + sh, w, h, 0xFF101018);
+        rectPx(cv, x, y + dy, w, h, th().edge);                       // accent border
+        float bw2 = Math.max(2f, C * 0.13f);
+        rectPx(cv, x + bw2, y + dy + bw2, w - bw2 * 2, h - bw2 * 2, face);
+        rectPx(cv, x + bw2, y + dy + bw2, w - bw2 * 2, strip, 0x55FFFFFF);          // bevel: light top
+        rectPx(cv, x + bw2, y + dy + bw2, strip, h - bw2 * 2, 0x2EFFFFFF);          // bevel: light left
+        rectPx(cv, x + bw2, y + dy + h - bw2 - strip, w - bw2 * 2, strip, 0x33000000); // bevel: dark bottom
+        textPx(cv, label, x + w / 2f, y + dy + h / 2f + h * 0.18f, h * 0.42f, fg, Paint.Align.CENTER);
     }
     void drawToast(Canvas cv) {
         float w = W * 0.86f, h = C * 3.4f, x = (W - w) / 2f, y = H * 0.10f;
@@ -7196,19 +7368,20 @@ public class GameView extends View {
         // ---- title: gentle bob + a shine sweep across the lettering ----
         float bobT = (float) Math.sin(time * 1.7f) * 0.28f;
         float ty = rows * 0.20f + bobT;
-        bigTitle(cv, "SUPER", COLS / 2f, ty, 4.6f, 0xFFFFD23F, 0xFF8A4B00);
-        bigTitle(cv, "NEXUS", COLS / 2f, ty + 5.4f, 4.6f, 0xFF2EC4B6, 0xFF0B4F47);
-        bigTitle(cv, "BROTHERS", COLS / 2f, ty + 10.8f, 4.6f, 0xFFFF9F1C, 0xFF7A3400);
+        // v1.0 REBRAND: the game is MATA BROS now (named for Jeff's nephews
+        // Nando and Leo) — two title lines instead of the old three.
+        bigTitle(cv, "MATA", COLS / 2f, ty, 4.6f, 0xFFFFD23F, 0xFF8A4B00);
+        bigTitle(cv, "BROS", COLS / 2f, ty + 5.4f, 4.6f, 0xFFFF9F1C, 0xFF7A3400);
         float sweep = ((time * 15f) % (COLS + 40f)) - 20f;
         if (sweep > -8f && sweep < COLS + 8f) {
             cv.save();
-            cv.clipRect(0, (rows * 0.20f - 2f) * C, W, (rows * 0.20f + 16.8f) * C);
-            rect(cv, sweep - 1.6f, rows * 0.20f - 2f, 1.2f, 19f, 0x14FFFFFF);
-            rect(cv, sweep - 0.4f, rows * 0.20f - 2f, 1.6f, 19f, 0x2EFFFFFF);
-            rect(cv, sweep + 1.2f, rows * 0.20f - 2f, 1.2f, 19f, 0x14FFFFFF);
+            cv.clipRect(0, (rows * 0.20f - 2f) * C, W, (rows * 0.20f + 11.6f) * C);
+            rect(cv, sweep - 1.6f, rows * 0.20f - 2f, 1.2f, 13.5f, 0x14FFFFFF);
+            rect(cv, sweep - 0.4f, rows * 0.20f - 2f, 1.6f, 13.5f, 0x2EFFFFFF);
+            rect(cv, sweep + 1.2f, rows * 0.20f - 2f, 1.2f, 13.5f, 0x14FFFFFF);
             cv.restore();
         }
-        text(cv, "A PIXEL WORLD THAT IS YOUR PHONE", COLS / 2f, rows * 0.20f + 15.6f + bobT, 1.35f, 0xFFDFF3FF, Paint.Align.CENTER);
+        text(cv, "A PIXEL WORLD THAT IS YOUR PHONE", COLS / 2f, rows * 0.20f + 11.9f + bobT, 1.35f, 0xFFDFF3FF, Paint.Align.CENTER);
         // ---- cast row = the v0.9 CHARACTER SELECTOR (static art mode only;
         // the cinematic owns the stage otherwise) ----
         if (!introActive) {
@@ -7262,6 +7435,23 @@ public class GameView extends View {
             float pulse = 1f + 0.018f * (float) Math.sin(time * 3.2f);
             float sw = W * 0.56f * pulse, sh = C * 4.2f;
             float startY = viewH + deckH * 0.11f;
+            // v1.0 kit: the deck-band button cluster (START/APPS/INTRO/
+            // SETTINGS + the dock row) gets the panel-frame treatment —
+            // a translucent kit plate behind the cluster. Buttons and
+            // their rects are exactly where they were.
+            {
+                float row2bY = startY + sh + deckH * 0.045f;
+                float dockBot = row2bY + C * 3.3f + deckH * 0.04f + Math.min(C * 3.0f, deckH * 0.20f);
+                float fx = W * 0.06f - C * 1.3f, fy = startY - C * 1.5f;
+                float fw = W * 0.88f + C * 2.6f, fh = dockBot + C * 1.1f - fy;
+                roundRectPx(cv, fx + C * 0.22f, fy + C * 0.3f, fw, fh, C * 1.15f, 0xFF07080E);
+                roundRectPx(cv, fx - C * 0.30f, fy - C * 0.30f, fw + C * 0.6f, fh + C * 0.6f, C * 1.15f, th().edge2);
+                roundRectPx(cv, fx - C * 0.15f, fy - C * 0.15f, fw + C * 0.3f, fh + C * 0.3f, C * 1.15f, th().edge);
+                roundRectPx(cv, fx, fy, fw, fh, C * 1.15f, withAlpha(darken(th().panel, 0.82f), 218));
+                kitBolt(cv, fx + C * 0.95f, fy + C * 0.95f); kitBolt(cv, fx + fw - C * 0.95f, fy + C * 0.95f);
+                kitBolt(cv, fx + C * 0.95f, fy + fh - C * 0.95f); kitBolt(cv, fx + fw - C * 0.95f, fy + fh - C * 0.95f);
+            }
+            kitCursor(cv, (W - sw) / 2f - C * 3.4f, startY + sh / 2f);   // v1.0 kit cursor on START
             pixelButton(cv, btnStart, (W - sw) / 2f, startY, sw, sh, "START", th().accent2, th().inkOnAccent);
             float row2Y = startY + sh + deckH * 0.045f, row2H = C * 3.3f;
             pixelButton(cv, btnStartApps, W * 0.06f, row2Y, W * 0.27f, row2H, "APPS", th().accent, th().inkOnAccent);
@@ -7388,14 +7578,16 @@ public class GameView extends View {
     void drawCastPanel(Canvas cv) {
         rectPx(cv, 0, 0, W, H, 0xB3000000);
         float px = W * 0.06f, pw = W * 0.88f, py = H * 0.16f, ph = C * 40f;
-        roundRectPx(cv, px - 4, py - 4, pw + 8, ph + 8, C * 1.2f, th().edge2);
-        roundRectPx(cv, px, py, pw, ph, C * 1.2f, th().panel);
-        textPx(cv, "CHOOSE YOUR HERO", W / 2f, py + C * 3.6f, C * 2f, th().accent2, Paint.Align.CENTER);
-        btnCastClose.set(px + pw - C * 5f, py + C * 0.8f, px + pw - C * 0.8f, py + C * 4.4f);
-        textPx(cv, "X", btnCastClose.centerX(), py + C * 3.5f, C * 1.8f, 0xFFFF6B6B, Paint.Align.CENTER);
+        // v1.0 kit frame; the title moves up into the ribbon, the close X
+        // becomes a kit button (same rect).
+        drawPanelFrame(cv, px, py, pw, ph, "CHOOSE YOUR HERO");
+        pixelButton(cv, btnCastClose, px + pw - C * 5f, py + C * 0.8f, C * 4.2f, C * 3.6f, "X", th().btnWarn, 0xFFFFFFFF);
         for (int i = 0; i < 5; i++) {
             float ry = py + C * 5.6f + i * C * 6.6f;
             castRowRects[i].set(px + C * 0.8f, ry, px + pw - C * 0.8f, ry + C * 6f);
+            // v1.0: list-row rhythm — a faint row backing + stitch divider
+            rectPx(cv, castRowRects[i].left, castRowRects[i].top, castRowRects[i].width(), castRowRects[i].height(), withAlpha(th().panelDim, 26));
+            if (i < 4) drawRowStitch(cv, castRowRects[i].left + C * 0.6f, castRowRects[i].right - C * 0.6f, castRowRects[i].bottom + C * 0.28f);
             if (i == selChar) {
                 p.setColor(0xFFFFD23F); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(3.5f);
                 cv.drawRoundRect(castRowRects[i], C * 0.5f, C * 0.5f, p);   // v0.99: no copy alloc; radius cell-scaled (was raw 10px) p.setStyle(Paint.Style.FILL);
@@ -7688,6 +7880,7 @@ public class GameView extends View {
             drawDecoLayer(cv, 1, cam);
             if (!edit) drawIconLayer(cv, 1, cam);
             drawNearSilhouettes(cv, d, zone, cam);  // v0.98: NEAR layer at 0.85x
+            drawCloudBank(cv, cam, zone == 2);      // v1.0: rendered bank framing (full in Sky Circuit, mist elsewhere)
             drawDecoLayer(cv, 2, cam);
             if (!edit) drawIconLayer(cv, 2, cam);
         } else {
@@ -8078,7 +8271,7 @@ public class GameView extends View {
         }
         // v0.8: the favorite DOCK lives in the deck centre column
         drawDockRow(cv, dockDeckRects, -1);
-        textPx(cv, "SUPER NEXUS", W / 2f, by + bh * 0.30f, C * 1.05f, th().deckText, Paint.Align.CENTER);
+        textPx(cv, "MATA BROS", W / 2f, by + bh * 0.30f, C * 1.05f, th().deckText, Paint.Align.CENTER);
         // ---- D-pad: a real plus-shaped cross ----
         float cx = dpadCx, cy = dpadCy, a = dpadArm, t = dpadThick;
         circlePx(cv, cx, cy, a * 1.06f, th().deckHi);   // recess ring
@@ -8480,24 +8673,38 @@ public class GameView extends View {
 
     /** v0.98: one icon cloud, drawn at an explicit centre (in whatever
      *  space the canvas is currently in), scaled and faded by its parallax
-     *  layer. The puff is a designed cluster now — 4 overlapping lobes, a
-     *  bright white top, a shaded blue-grey base band and a soft shadow —
-     *  not the old two-tone blob. */
+     *  layer. v1.0: the cloud itself is the RENDERED cloud_wide bitmap
+     *  (assets-src/rendered-clouds/WIRING.md) — same centre, same 7.8 x 3.9
+     *  silhouette, the icon rides in the bitmap's calm centre saddle. The
+     *  v0.98 rect cluster below survives ONLY as the null-bitmap fallback.
+     *  layer: 0 FAR / 1 MID / 2 NEAR, -1 = editor (no tint). */
     void drawCloudAt(Canvas cv, IconSpot s, float cx, float cy, float sc, int alpha) {
+        drawCloudAt(cv, s, cx, cy, sc, alpha, -1);
+    }
+    void drawCloudAt(Canvas cv, IconSpot s, float cx, float cy, float sc, int alpha, int layer) {
         float size = 4.3f * sc;
-        int top = withAlpha(0xFFFFFFFF, alpha), mid = withAlpha(0xFFF4F9FF, alpha);
-        int base = withAlpha(0xFFB9CDE6, alpha), shade = withAlpha(0xFF93A9C9, alpha);
-        // soft shadow beneath the cluster
-        rect(cv, cx - 3.6f * sc, cy + 1.85f * sc, 7.2f * sc, 0.8f * sc, withAlpha(0x2A000000, alpha));
-        // shaded base band (the cloud's belly) + main body
-        rect(cv, cx - 3.9f * sc, cy + 0.55f * sc, 7.8f * sc, 1.15f * sc, base);
-        rect(cv, cx - 3.9f * sc, cy + 1.35f * sc, 7.8f * sc, 0.45f * sc, shade);
-        rect(cv, cx - 3.9f * sc, cy - 0.55f * sc, 7.8f * sc, 1.35f * sc, mid);
-        // overlapping lobes along the top — the cluster silhouette
-        rect(cv, cx - 3.1f * sc, cy - 1.35f * sc, 2.6f * sc, 0.95f * sc, top);
-        rect(cv, cx - 0.9f * sc, cy - 2.05f * sc, 3.0f * sc, 1.6f * sc, top);
-        rect(cv, cx + 1.7f * sc, cy - 1.5f * sc, 2.5f * sc, 1.1f * sc, top);
-        rect(cv, cx - 2.2f * sc, cy - 1.75f * sc, 1.7f * sc, 0.7f * sc, top);
+        if (cloudWide != null) {
+            bmpPaint.setAlpha(alpha);
+            bmpPaint.setColorFilter(layer == 0 ? CLOUD_TINT_FAR : layer == 1 ? CLOUD_TINT_MID : null);
+            tmpRf.set((cx - 3.9f * sc) * C, (cy - 1.95f * sc) * C, (cx + 3.9f * sc) * C, (cy + 1.95f * sc) * C);
+            cv.drawBitmap(cloudWide, null, tmpRf, bmpPaint);
+            bmpPaint.setColorFilter(null);
+            bmpPaint.setAlpha(255);
+        } else {
+            int top = withAlpha(0xFFFFFFFF, alpha), mid = withAlpha(0xFFF4F9FF, alpha);
+            int base = withAlpha(0xFFB9CDE6, alpha), shade = withAlpha(0xFF93A9C9, alpha);
+            // soft shadow beneath the cluster
+            rect(cv, cx - 3.6f * sc, cy + 1.85f * sc, 7.2f * sc, 0.8f * sc, withAlpha(0x2A000000, alpha));
+            // shaded base band (the cloud's belly) + main body
+            rect(cv, cx - 3.9f * sc, cy + 0.55f * sc, 7.8f * sc, 1.15f * sc, base);
+            rect(cv, cx - 3.9f * sc, cy + 1.35f * sc, 7.8f * sc, 0.45f * sc, shade);
+            rect(cv, cx - 3.9f * sc, cy - 0.55f * sc, 7.8f * sc, 1.35f * sc, mid);
+            // overlapping lobes along the top — the cluster silhouette
+            rect(cv, cx - 3.1f * sc, cy - 1.35f * sc, 2.6f * sc, 0.95f * sc, top);
+            rect(cv, cx - 0.9f * sc, cy - 2.05f * sc, 3.0f * sc, 1.6f * sc, top);
+            rect(cv, cx + 1.7f * sc, cy - 1.5f * sc, 2.5f * sc, 1.1f * sc, top);
+            rect(cv, cx - 2.2f * sc, cy - 1.75f * sc, 1.7f * sc, 0.7f * sc, top);
+        }
         // the app icon, centred on the cluster
         float ix = cx - size / 2f, iy = cy - size / 2f - 0.25f * sc;
         if (s.app.icon != null) {
@@ -8538,26 +8745,68 @@ public class GameView extends View {
             if (s.layer != layer) continue;
             float sx = cloudScreenX(s, cam);
             if (sx < -7f || sx > COLS + 7f) continue;   // viewport + margin cull
-            drawCloudAt(cv, s, sx, cloudScreenY(s), LAYER_SCALE[layer], LAYER_ALPHA[layer]);
+            drawCloudAt(cv, s, sx, cloudScreenY(s), LAYER_SCALE[layer], LAYER_ALPHA[layer], layer);
         }
     }
 
-    /** v0.98: decorative clouds of one layer (never tappable): soft puffs,
-     *  blue-tinted and faded with distance. */
+    /** v0.98: decorative clouds of one layer (never tappable).
+     *  v1.0: RENDERED sprites (rendered-clouds/WIRING.md), picked by the
+     *  entry's width — puff < 6 cells, round < 11, long above — drawn
+     *  aspect-true with the top edge at the entry's y, per-layer alpha
+     *  (150/200/255) and the same multiply tints as the icon clouds. The
+     *  old two-rect puffs remain only as the null-bitmap fallback. */
     void drawDecoLayer(Canvas cv, int layer, float cam) {
         float f = LAYER_F[layer];
+        boolean art = cloudPuff != null && cloudRound != null && cloudLong != null;
         int col = layer == 0 ? 0x8FBFD4F2 : layer == 1 ? 0xC9E4EEFB : 0xF2FFFFFF;
         int colTop = layer == 0 ? 0xA8D6E6FA : layer == 1 ? 0xDDF2F8FF : 0xFFFFFFFF;
+        int alpha = layer == 0 ? 150 : layer == 1 ? 200 : 255;
         for (float[] dc : deco) {
             if ((int) dc[4] != layer) continue;
             float sx = dc[0] - cam * f;
-            if (sx < -14f || sx > COLS + 14f) continue;
+            if (sx < -16f || sx > COLS + 16f) continue;   // v1.0: cull widened for cloud_long (WIRING.md)
             float w = dc[2], y = dc[1];
-            rect(cv, sx, y, w, 1.5f, col);
-            rect(cv, sx + w * 0.18f, y - 0.95f, w * 0.55f, 0.95f, colTop);
-            rect(cv, sx + w * 0.55f, y - 0.6f, w * 0.3f, 0.6f, colTop);
-            rect(cv, sx, y + 1.5f, w, 0.45f, col);
+            if (art) {
+                Bitmap b = w < 6f ? cloudPuff : w < 11f ? cloudRound : cloudLong;
+                float asp = w < 6f ? 1.50f : w < 11f ? 1.25f : 3.50f;
+                bmpPaint.setAlpha(alpha);
+                bmpPaint.setColorFilter(layer == 0 ? CLOUD_TINT_FAR : layer == 1 ? CLOUD_TINT_MID : null);
+                tmpRf.set(sx * C, y * C, (sx + w) * C, (y + w / asp) * C);
+                cv.drawBitmap(b, null, tmpRf, bmpPaint);
+                bmpPaint.setColorFilter(null);
+                bmpPaint.setAlpha(255);
+            } else {
+                rect(cv, sx, y, w, 1.5f, col);
+                rect(cv, sx + w * 0.18f, y - 0.95f, w * 0.55f, 0.95f, colTop);
+                rect(cv, sx + w * 0.55f, y - 0.6f, w * 0.3f, 0.6f, colTop);
+                rect(cv, sx, y + 1.5f, w, 0.45f, col);
+            }
         }
+    }
+
+    /** v1.0: the rendered cloud_bank as the NEAR bottom framing
+     *  (rendered-clouds/WIRING.md): tiles of ~14 x 5.25 cells scroll at
+     *  the NEAR factor (0.85x), anchored so the bank's dense bottom edge
+     *  (at ~75% of the sprite) sits on the ground line and the body hangs
+     *  below it. Full strength in Sky Circuit (zone index 2, whose NEAR
+     *  layer IS cloud banks); a faint ground mist in the other zones.
+     *  Seam discipline from v0.97: tile x snapped to whole pixels,
+     *  neighbours overlapped by 1px — the join hides in the puffs. */
+    void drawCloudBank(Canvas cv, float cam, boolean full) {
+        if (cloudBank == null) return;
+        float tw = 14f * C, thgt = 5.25f * C;
+        float off = (cam * LAYER_F[2] * C) % tw;
+        if (off < 0) off += tw;
+        float x = Math.round(-off) - tw;
+        float top = (groundY - 3.94f) * C;
+        bmpPaint.setAlpha(full ? 235 : 120);
+        bmpPaint.setColorFilter(CLOUD_TINT_BANK);
+        for (; x < W; x += tw - 1f) {
+            tmpRf.set(x, top, x + tw, top + thgt);
+            cv.drawBitmap(cloudBank, null, tmpRf, bmpPaint);
+        }
+        bmpPaint.setColorFilter(null);
+        bmpPaint.setAlpha(255);
     }
 
     /** Small rotating brass gear (decorative), centre/radius in cells. */
@@ -9100,11 +9349,9 @@ public class GameView extends View {
     void drawModal(Canvas cv) {
         rectPx(cv, 0, 0, W, H, 0xA6000000);
         float pw = W * 0.84f, ph = C * 11f, px = (W - pw) / 2f, py = H * 0.34f;
-        rectPx(cv, px + 5, py + 6, pw, ph, 0xFF000000);
-        rectPx(cv, px, py, pw, ph, 0xFF141C2E);
-        rectPx(cv, px, py, pw, 5, 0xFFFFD23F);
         boolean isExit = "exit".equals(modal);
-        textPx(cv, isExit ? "UNSAVED CHANGES" : "RESET LEVEL?", W / 2f, py + C * 2.6f, C * 1.7f, 0xFFFFFFFF, Paint.Align.CENTER);
+        // v1.0 kit frame; the question moves up into the ribbon.
+        drawPanelFrame(cv, px, py, pw, ph, isExit ? "UNSAVED CHANGES" : "RESET LEVEL?");
         textPx(cv, isExit ? "SAVE BEFORE LEAVING THE BUILDER?" : "RESTORE THE SEEDED DEFAULT LAYOUT?", W / 2f, py + C * 4.4f, C * 1.0f, 0xFF9FB6D8, Paint.Align.CENTER);
         float bw = pw * 0.28f, bh = C * 3.2f, byy = py + ph - bh - C * 1.1f;
         pixelButton(cv, mBtn1, px + pw * 0.04f, byy, bw, bh, isExit ? "SAVE+EXIT" : "RESET", 0xFFE63946, 0xFFFFFFFF);
@@ -9135,15 +9382,18 @@ public class GameView extends View {
         boolean picking = appsPickSlot >= 0;   // v0.8 dock pick mode
         textPx(cv, picking ? "PICK AN APP FOR THIS SLOT" : "SELECT APP", apX + C * 2.1f, ribY + C * 2.42f, picking ? C * 1.35f : C * 1.85f, 0xFF5A3400, Paint.Align.LEFT);
         textPx(cv, picking ? "TAP AN APP TO PUT IT IN THE DOCK" : "TAP AN ICON TO OPEN IT", apX + apW / 2f, apY + C * 5.15f, C * 0.92f, th().panelDim, Paint.Align.CENTER);
-        rectPx(cv, btnAppsClose.left, btnAppsClose.top, btnAppsClose.width(), btnAppsClose.height(), 0xFFE63946);
+        rectPx(cv, btnAppsClose.left, btnAppsClose.top, btnAppsClose.width(), btnAppsClose.height(), th().btnWarn);   // v1.0: themed (was a hardcoded red)
         rectPx(cv, btnAppsClose.left, btnAppsClose.top, btnAppsClose.width(), 4, 0xFFFF8A95);
         textPx(cv, "X", btnAppsClose.centerX(), btnAppsClose.top + C * 2.5f, C * 2f, 0xFFFFFFFF, Paint.Align.CENTER);
         // ---- v0.95 SEARCH BAR: the text you see is the query; the native
         // EditText overlays this exact rect while typing (activity bridge).
         layoutAppsMenu();
         rectPx(cv, btnSearchBar.left + 3, btnSearchBar.top + 3, btnSearchBar.width(), btnSearchBar.height(), 0xFF101018);
-        rectPx(cv, btnSearchBar.left, btnSearchBar.top, btnSearchBar.width(), btnSearchBar.height(), setTheme == 2 ? 0xFFF3DFC0 : 0xFF1B2436);
+        rectPx(cv, btnSearchBar.left, btnSearchBar.top, btnSearchBar.width(), btnSearchBar.height(), th().edge);   // v1.0 kit: accent border + bevel on the search bar
+        rectPx(cv, btnSearchBar.left + Math.max(2f, C * 0.13f), btnSearchBar.top + Math.max(2f, C * 0.13f),
+                btnSearchBar.width() - Math.max(4f, C * 0.26f), btnSearchBar.height() - Math.max(4f, C * 0.26f), setTheme == 2 ? 0xFFF3DFC0 : 0xFF1B2436);
         rectPx(cv, btnSearchBar.left, btnSearchBar.top, 5, btnSearchBar.height(), th().accent);
+        rectPx(cv, btnSearchBar.left, btnSearchBar.top, btnSearchBar.width(), Math.max(2f, C * 0.18f), 0x2EFFFFFF);
         boolean searching = !searchQuery.isEmpty();
         String q = searching ? searchQuery.toUpperCase(Locale.US) : (searchBridgeOk ? "SEARCH APPS..." : "SEARCH");
         tp.setTextSize(C * 1.35f);

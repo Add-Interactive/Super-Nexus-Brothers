@@ -1,10 +1,21 @@
-# Super Nexus Brothers
+# Mata Bros
 
 A fully playable 16-bit-style pixel-art platformer world that is also a real
 Android **HOME launcher**. Your phone becomes a living game level: your actual
 installed apps stand on platforms as collectible icons, gear-turtles patrol the
-level and react to you, and an original Nexus explorer hero walks and jumps
+level and react to you, and an original explorer hero walks and jumps
 around the world at your command.
+
+> **Name note (v1.0):** the game was renamed **Mata Bros** for Jeff's sister's
+> two boys. The lead hero **Pax** is now **Nando** and the robot **Bolt** is now
+> **Leo** — same characters, same art, new names (likeness-based art for the
+> boys comes later). Nova, Gearbeard and Vex are unchanged. Historical version
+> notes below (v0.1–v0.99) keep the names as they were when those builds
+> shipped. For developers: internal identifiers did **not** change — code
+> constants (`CH_PAX`, `CH_BOLT`), art/resource names (`pax_*`, `bolt_*`),
+> prefs keys and the package id still use the old names; only display strings
+> moved. The package-id rename is deliberately deferred to the later
+> build-system phase — it is a planned step, not an oversight.
 
 > **IP note:** Every sprite, name, and piece of art in this project is original.
 > Backgrounds and character sprites are rendered pixel-art images generated for
@@ -97,11 +108,11 @@ the per-enemy rules in the table below.
 
 ## The cast (meet them on the loading screen)
 
-- **Pax** — the Nexus Explorer. Curious, brave, first to tap a mystery block.
-- **Bolt** — a cheerful little robot sidekick. Beeps when treasure is near. It is always near.
+- **Nando** — the Nexus Explorer. Curious, brave, first to tap a mystery block. Double jump.
+- **Leo** — a cheerful little robot sidekick. Beeps when treasure is near. It is always near. Hover jets, and fire can't hurt him.
 - **Captain Nova** — star-captain cat. Naps between galaxies; lands on her feet in all of them.
 - **Gearbeard** — the oldest gear-turtle in the Depths. Grumpy, wise, and undefeated at shell chess.
-- **Vex** — Pax's rival. Fast, smug, and somehow always ahead — until the flag.
+- **Vex** — Nando's rival. Fast, smug, and somehow always ahead — until the flag.
 
 ## v0.2 — what's new
 
@@ -1118,3 +1129,72 @@ guard, so each one is wrapped end to end.
   screens now scale proportionally. This half of the audit is a
   code audit — there is no emulator in the build environment, and
   multi-size rendering remains a phone tap-through item.
+
+## v1.0 — MATA BROS: the rebrand, rendered clouds, one game menu (2026-12-07)
+
+A checkpoint build (no public release — releases resume after the boss
+and build-system work). Three workstreams:
+
+### The rename
+- The game is **Mata Bros**, named for Jeff's sister's two boys. App
+  label, start-screen title (now stacked MATA / BROS), deck brand,
+  onboarding copy and every other "Super Nexus" display string moved.
+- **Pax → Nando** and **Bolt → Leo** in every display string: cast
+  selector + captions, intro cards (incl. the L6 "NEEDS: LEO" gate
+  card), gate captions and level-idea lines, teaser captions, the map
+  CAST panel, onboarding card 3, and the power-berry toast ("BIG
+  NANDO!"). Leo's copy calls him Leo the robot — he keeps Bolt's hover
+  jets and fire immunity; Nando keeps the double jump.
+- Display-level only, by design: internal identifiers (`CH_PAX`,
+  `CH_BOLT`), art/resource names (`pax_*`, `bolt_*`), prefs keys and
+  the package id are unchanged, and hero selection persists by index,
+  so existing installs keep their hero, progress and settings. The
+  package-id rename is scheduled for the later build-system phase.
+  Nando uses Pax's rendered art set and Leo uses Bolt's until
+  likeness-based art of the boys replaces them.
+
+### Rendered clouds (assets-src/rendered-clouds/)
+The code-drawn cloud clusters are replaced by the finished rendered
+art, wired per `assets-src/rendered-clouds/WIRING.md`:
+- Icon clouds are `cloud_wide` at 7.8 × 3.9 cells × the layer scale,
+  the app icon riding in the sprite's calm centre saddle; FAR/MID
+  layers get the spec's multiply tints so distance still reads.
+- Decorative clouds pick `cloud_puff` / `cloud_round` / `cloud_long`
+  by width, aspect-true, with per-layer alpha (150/200/255) and the
+  same tints; the cull margin widened to ±16 cells for the long sprite.
+- `cloud_bank` tiles the NEAR bottom framing at the 0.85× parallax
+  factor — full strength in Sky Circuit, a faint ground mist in the
+  other zones — with the v0.97 seam discipline (whole-pixel snap, 1px
+  overlap).
+- `spotAt` was retuned to the rendered cloud's drawn rect + label
+  strip, so what you see is still exactly what you tap. The old rect
+  clusters survive only as the null-bitmap fallback.
+
+### One game menu (the design system)
+Every menu/panel now draws from a single visual kit — visuals only;
+no logic changed and no hit rect shrank:
+- **`drawPanelFrame`** — themed double border (outer gold rim + inner
+  accent line), corner bolts, an inner shadow band, and a **title
+  ribbon**: an accent banner straddling the panel's top edge carrying
+  the panel's title. Used by pause, settings, quick toggles, the app
+  actions sheet, notifications, hidden apps, CAST, the level intro
+  card, level clear, onboarding cards and the editor modal.
+- **Kit buttons** — `pixelButton` is the kit button now: theme accent
+  border, beveled face (light top/left, dark bottom), and a live
+  pressed state (face drops and darkens while held, tracked from the
+  real touch point). Panel close Xs and the notifications ENABLE
+  button joined the kit; list rows (sheet, toggles, notifications,
+  hidden apps) share the bevel sheen and press feedback.
+- **Rows & cursor** — settings rows get a left glyph chip (slider /
+  toggle / action / star), a stitch divider, and the kit bevel on the
+  APP ORDER button; a bobbing star-and-chevron cursor marks the
+  primary action on the start screen (START), pause (RESUME), level
+  clear (CONTINUE), the intro card and onboarding.
+- The radial wheel's frame joins the kit (double theme ring, kit cell
+  rings), the All Apps search bar gets the kit border/bevel, the apps
+  close button uses the theme's warn colour, and the start screen's
+  deck-band button cluster sits on a translucent kit plate.
+- All colours come from the existing theme palettes
+  (CLASSIC / NEXUS GLOW / PAPER SUNSET) — no new chrome colours.
+  **Safe Mode is deliberately excluded**: it stays dead-simple by
+  design, untouched.
