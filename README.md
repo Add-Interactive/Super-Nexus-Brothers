@@ -760,6 +760,60 @@ v0.8 — every integration is opt-in and fails soft.
   cast set — all five characters as detailed rendered sprites — is wired
   in next build. The in-level bitmap hero is unchanged.
 
+## v0.96 — THE RENDERED CAST: all five heroes, rendered everywhere (2026-12-07)
+
+The art pass Jeff asked for after the v0.9 phone test ("way more
+detailed"): **every hero is now a detailed rendered sprite everywhere he
+or she appears.** The new sets were produced in Pax's original pipeline
+(magenta sheet → chroma-key → slice → height-256 normalize; see
+`assets-src/rendered-cast/INVENTORY.md` + `WIRING.md`): 20 animation
+frames (idle / walk1 / walk2 / jump per character) + a brand-new
+front-facing Pax portrait, all transparent, zero magenta.
+
+- **LOAD SCREEN (the headline fix)** — the cast row is the five
+  PORTRAITS (`cast_pax` — new — `cast_bolt`, `cast_nova`,
+  `cast_gearbeard`, `cast_vex`) drawn at **one uniform height, 10.0
+  cells** (was five mismatched heights 8.2–10.5 with Pax on his side-view
+  idle). The code figure never appears on this screen again.
+- **IN-LEVEL** — `drawHero` is generalized: a `Bitmap[5][4]` table holds
+  every hero's frames and the selected hero renders through the exact
+  pipeline Pax always had — 4.9 cells tall, bottom-center anchor,
+  transform flip, glow + drop shadow + 4-offset dark silhouette outline,
+  hurt-blink (255↔110), spawn ring. Frame mapping preserved (0 idle,
+  1 walk1, 3 walk2, 2 jump). The ability tells moved in with it and draw
+  after the sprite: Bolt's hover jets + meter, Gearbeard's guard arc,
+  Nova's climb spark (Vex's dash streaks and the Star Spark aura were
+  already in `drawPlayHero`). Gearbeard is wide (266–315px frames) —
+  that's correct, he's a big turtle; the physics box is unchanged.
+- **SMALL FIGURES** — `drawCharFigure` now draws the character's
+  rendered **idle frame** at the caller's height, so the intro-card cast
+  row, onboarding "meet the crew", the map marker, the CAST panel rows
+  and the level gate cues (float/bob animation kept) all show the real
+  game sprites. Pax goes through the same function as everyone (index
+  0) — the structural fix for "Pax looks different". `drawPaxFigure` is
+  deleted.
+- **PROGRESS HEAD** — the HUD progress marker is the **current hero's
+  portrait**, clipped to a gold-ringed circle on the bar (portraits are
+  full-body renders, drawn tall so the clip keeps the head + shoulders).
+- **PAX STYLE — honest outcome** — the cap tint only ever existed on the
+  code-drawn Pax figure, and that figure is retired from every normal
+  path. The Settings row still exists and the preference still saves,
+  but the tint now shows ONLY in the decode-failure fallback sprite
+  (i.e. effectively nowhere in normal use). Bitmap-region tinting of the
+  rendered Pax is a future art task; nothing was silently dropped — this
+  paragraph is the note. The old `hero_*` resources are unreferenced as
+  of this build and can be deleted.
+- **Fallbacks** — the code-drawn hero string maps survive ONLY as the
+  guarded decode-failure fallback (bitmap null → old sprite). Turtle and
+  enemy art is untouched, as are physics, abilities, AI, teasers and the
+  boss — this is a rendering swap only.
+- **Binary note** — the 21 new PNGs (20 frames + `cast_pax.png`) live in
+  `app/res/drawable-nodpi/` locally and are in the APK, but PNG binaries
+  do not travel through the GitHub connector: they must be pushed via
+  Jeff's local git (exact list in the v0.96 build notes). The connector
+  push for this build carries text only (GameView.java, README.md,
+  build.sh), same as every prior build.
+
 ## v0.1 scope vs roadmap
 
 In v0.1: load screen, world map + progression, full level engine, reactive

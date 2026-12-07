@@ -754,8 +754,13 @@ public class GameView extends View {
     // ---------- rendered art (v0.2) ----------
     Bitmap[] bgZone = new Bitmap[5];
     Bitmap bgMapBmp;
-    Bitmap heroIdle, heroWalk1, heroWalk2, heroJump, turtleBmp, shellBmp;
-    Bitmap castBolt, castNova, castGearbeard, castVex;
+    Bitmap turtleBmp, shellBmp;
+    // v0.96 RENDERED CAST: every hero's rendered animation frames + portrait.
+    // heroBmp[char][slot], slot: 0 idle, 1 walk1, 2 walk2, 3 jump (resource
+    // order; drawHero's frame param maps 0 idle, 1 walk1, 3 walk2, 2 jump).
+    Bitmap[][] heroBmp = new Bitmap[5][4];
+    Bitmap[] castPortrait = new Bitmap[5];
+    final android.graphics.Path headClip = new android.graphics.Path();   // v0.96 progress-head clip
     final Paint bmpPaint = new Paint();
     final Rect bmpSrc = new Rect();
     final RectF bmpDst = new RectF();
@@ -860,16 +865,23 @@ public class GameView extends View {
         bgZone[3] = decode(R.drawable.bg_zone4);
         bgZone[4] = decode(R.drawable.bg_zone5);
         bgMapBmp = decode(R.drawable.bg_map);
-        heroIdle = decode(R.drawable.hero_idle);
-        heroWalk1 = decode(R.drawable.hero_walk1);
-        heroWalk2 = decode(R.drawable.hero_walk2);
-        heroJump = decode(R.drawable.hero_jump);
+        // v0.96: the full rendered cast (assets-src/rendered-cast/WIRING.md)
+        int[][] heroRes = {
+            {R.drawable.pax_idle, R.drawable.pax_walk1, R.drawable.pax_walk2, R.drawable.pax_jump},
+            {R.drawable.bolt_idle, R.drawable.bolt_walk1, R.drawable.bolt_walk2, R.drawable.bolt_jump},
+            {R.drawable.nova_idle, R.drawable.nova_walk1, R.drawable.nova_walk2, R.drawable.nova_jump},
+            {R.drawable.gearbeard_idle, R.drawable.gearbeard_walk1, R.drawable.gearbeard_walk2, R.drawable.gearbeard_jump},
+            {R.drawable.vex_idle, R.drawable.vex_walk1, R.drawable.vex_walk2, R.drawable.vex_jump},
+        };
+        for (int i = 0; i < 5; i++)
+            for (int j = 0; j < 4; j++) heroBmp[i][j] = decode(heroRes[i][j]);
         turtleBmp = decode(R.drawable.turtle_walk);
         shellBmp = decode(R.drawable.turtle_shell);
-        castBolt = decode(R.drawable.cast_bolt);
-        castNova = decode(R.drawable.cast_nova);
-        castGearbeard = decode(R.drawable.cast_gearbeard);
-        castVex = decode(R.drawable.cast_vex);
+        castPortrait[0] = decode(R.drawable.cast_pax);
+        castPortrait[1] = decode(R.drawable.cast_bolt);
+        castPortrait[2] = decode(R.drawable.cast_nova);
+        castPortrait[3] = decode(R.drawable.cast_gearbeard);
+        castPortrait[4] = decode(R.drawable.cast_vex);
     }
 
     /** Draw a bitmap anchored by its bottom-center at (cxCells, feetCells), height hCells, optional flip. */
@@ -6352,30 +6364,26 @@ public class GameView extends View {
         // ---- cast row = the v0.9 CHARACTER SELECTOR (static art mode only;
         // the cinematic owns the stage otherwise) ----
         if (!introActive) {
-            if (heroIdle != null && castBolt != null && castNova != null && castGearbeard != null && castVex != null) {
+            if (castPortrait[0] != null && castPortrait[1] != null && castPortrait[2] != null && castPortrait[3] != null && castPortrait[4] != null) {
                 float gy = rows - 6;
                 float[] castX = {COLS * 0.13f, COLS * 0.315f, COLS * 0.50f, COLS * 0.685f, COLS * 0.87f};
-                Bitmap[] castB = {heroIdle, castBolt, castNova, castGearbeard, castVex};
-                float[] castH = {10.5f, 8.5f, 10f, 8.2f, 10.5f};
+                // v0.96 RENDERED CAST: all five are front-facing PORTRAITS at
+                // ONE uniform height (10.0 cells) — every portrait is a
+                // height-256 render from the same production standard, Pax
+                // included (cast_pax is his new portrait). This closes the
+                // named defect: no code figure, no mismatched sizes on the
+                // load screen. The PAX STYLE cap tint does not apply here —
+                // it only ever tinted the retired code figure (see README).
+                final float castH = 10.0f;
                 for (int i = 0; i < 5; i++) {
                     float bob = (float) Math.sin(time * 2 + i * 1.3f) * 0.15f;
-                    startCastRects[i].set((castX[i] - 4.6f) * C, (gy - castH[i] - 1.2f) * C, (castX[i] + 4.6f) * C, (gy + 3.4f) * C);
+                    startCastRects[i].set((castX[i] - 4.6f) * C, (gy - castH - 1.2f) * C, (castX[i] + 4.6f) * C, (gy + 3.4f) * C);
                     if (i == selChar) {   // the picked hero: gold ring + marker
                         p.setColor(0xFFFFD23F); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(4f);
                         cv.drawRoundRect(new RectF(startCastRects[i]), 14, 14, p); p.setStyle(Paint.Style.FILL);
-                        text(cv, "▼", castX[i], gy - castH[i] - 1.6f, 1.4f, 0xFFFFD23F, Paint.Align.CENTER);
+                        text(cv, "▼", castX[i], gy - castH - 1.6f, 1.4f, 0xFFFFD23F, Paint.Align.CENTER);
                     }
-                    // v0.95 STOPGAP (Jeff's call, 2026-12-07): Pax used to be
-                    // special-cased to the coarse code figure here so the
-                    // PAX STYLE cap tint showed — but next to the other
-                    // four's RENDERED sprites he read as a big blocky sprite
-                    // (the v0.9 phone-test complaint). He now draws from the
-                    // same rendered set as everyone else (castB[0] =
-                    // heroIdle). The cap tint pauses on this screen until
-                    // the full rendered cast set lands next build; it still
-                    // applies to his code-drawn appearances (map marker,
-                    // cards, gate cues).
-                    drawBmp(cv, castB[i], castX[i], gy - bob, castH[i], false);
+                    drawBmp(cv, castPortrait[i], castX[i], gy - bob, castH, false);
                     text(cv, CAST_NAMES[i], castX[i], gy + 2.3f, 1.0f, i == selChar ? 0xFFFFD23F : 0xFFBFE9FF, Paint.Align.CENTER);
                 }
                 text(cv, CAST_NAMES[selChar] + " — " + CAST_ABIL[selChar], COLS / 2f, gy + 4.2f, 1.2f, 0xFFFFD23F, Paint.Align.CENTER);
@@ -6591,15 +6599,11 @@ public class GameView extends View {
         rectPx(cv, r.left, r.top, 5, r.height(), th().accent2);
     }
 
-    /** v0.8: code-drawn Pax figure (HERO_TOP + idle legs) tinted by the PAX
-     *  STYLE cap colour. Used where Pax is drawn in code — map marker, intro
-     *  card, start cast — so the style shows there. (The in-level bitmap hero
-     *  stays classic; recoloring bitmaps is a future art task.) */
-    void drawPaxFigure(Canvas cv, float cxCells, float feetCells, float hCells, boolean faceRight) {
-        drawCharSprite(cv, CH_PAX, cxCells, feetCells, hCells, faceRight, 0);
-    }
-
     // ================= SPRITES =================
+    // v0.96: the CHAR_* string maps + drawCharSprite below are now ONLY the
+    // decode-failure fallback for the rendered cast (heroBmp). No normal
+    // path draws a hero from them any more. (Turtle/enemy maps further down
+    // are unrelated and still live.)
     static final String[] HERO_TOP = {
         ".TTTTTTT..", "TTTTTTTTTT", ".HHHHHHHH.", ".SSSSSSSS.", ".SESSSSES.",
         ".SSSSSSSS.", "..SSSSSS..", "KOOOOOOOO.", "KOOOOOOOO.", ".OJJJJJJO.", "..JJJJJJ..",
@@ -6677,48 +6681,20 @@ public class GameView extends View {
         String[] legs = frame == 1 ? CHAR_LEGS_A[ch] : frame == 2 ? CHAR_LEGS_B[ch] : CHAR_LEGS_IDLE[ch];
         drawMapSprite(cv, legs, xPx, yPx + 11 * u, u, !faceRight, pal);
     }
-    /** v0.9: the in-level hero for a non-Pax cast member — code-drawn sprite
-     *  with the same glow/shadow/blink treatment as drawHero. */
+    /** v0.96: legacy shim — in-level heroes ALL render through drawHero
+     *  (rendered bitmaps) now; kept so older call sites keep working. At
+     *  every live call site ch == heroChar. */
     void drawCharHero(Canvas cv, int ch, float cxCells, float feetCells, boolean faceRight, int frame) {
-        p.setColor(0x402EC4B6); p.setStyle(Paint.Style.FILL);
-        cv.drawOval(new RectF((cxCells - 2.6f) * C, (feetCells - 5.4f) * C, (cxCells + 2.6f) * C, (feetCells + 0.4f) * C), p);
-        p.setColor(0x4D000000);
-        cv.drawOval(new RectF((cxCells - 1.7f) * C, (feetCells - 0.35f) * C, (cxCells + 1.7f) * C, (feetCells + 0.25f) * C), p);
-        float bob = frame == 0 ? (float) Math.sin(time * 2.2f) * 0.08f : 0f;
-        int alpha = 255;
-        if (screen == S_LEVEL && invT > 0) alpha = ((int) (time * 12) % 2 == 0) ? 255 : 110;
-        bmpPaint.setAlpha(alpha);
-        // drawCharSprite uses its own paints; emulate blink via a translucent veil skip:
-        drawCharSprite(cv, ch, cxCells, feetCells - bob, 4.9f, faceRight, frame == 3 ? 2 : frame);
-        bmpPaint.setAlpha(255);
-        if (screen == S_LEVEL && spawnFxT > 0) {
-            float f = 1f - spawnFxT / 0.9f;
-            p.setColor(0xFF2EC4B6); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(Math.max(2f, C * 0.18f * (1f - f)));
-            cv.drawCircle(cxCells * C, (feetCells - 2.4f) * C, (1.5f + f * 4.5f) * C, p);
-            p.setStyle(Paint.Style.FILL);
-        }
-        // ability tells: Bolt's jets + meter, Vex's dash streaks, Gearbeard's guard shell arc
-        if (screen == S_LEVEL) {
-            if (ch == CH_BOLT && !hOnGround && jumpHeld && hoverT > 0 && hvy > 0) {
-                for (int i = 0; i < 2; i++) {
-                    float fx = cxCells + (i == 0 ? -0.9f : 0.9f);
-                    rect(cv, fx - 0.16f, feetCells + 0.1f, 0.32f, 0.8f + (float) Math.random() * 0.5f, 0xFFFF9F1C);
-                }
-                rect(cv, cxCells - 1.6f, feetCells - 5.6f, 3.2f, 0.42f, 0xFF39424C);
-                rect(cv, cxCells - 1.6f, feetCells - 5.6f, 3.2f * Math.max(0f, hoverT / HOVER_MAX), 0.42f, 0xFF37E0C8);
-            }
-            if (ch == CH_GEAR && guardOn()) {
-                p.setColor(0xFF1FA08C); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(Math.max(2f, C * 0.22f));
-                cv.drawArc(new RectF((cxCells - 2.5f) * C, (feetCells - 5.2f) * C, (cxCells + 2.5f) * C, (feetCells + 0.3f) * C), 0, 360, false, p);
-                p.setStyle(Paint.Style.FILL);
-            }
-            if (ch == CH_NOVA && climbing) {
-                rect(cv, cxCells + (hFace ? 1.9f : -2.2f), feetCells - 5.4f, 0.3f, 0.9f, 0xFFFFD23F);
-            }
-        }
+        drawHero(cv, cxCells, feetCells, faceRight, frame);
     }
-    /** Small standing figure of any cast member (map marker, cards, gate cues). */
+    /** Small standing figure of any cast member (map marker, cards, gate
+     *  cues, onboarding). v0.96: draws the character's RENDERED idle frame at
+     *  the caller's height — Pax goes through the exact same path as the
+     *  other four (index 0), which is the structural fix for "Pax looks
+     *  different". The code sprite remains only as a decode-failure fallback. */
     void drawCharFigure(Canvas cv, int ch, float cxCells, float feetCells, float hCells, boolean faceRight) {
+        Bitmap b = (ch >= 0 && ch < 5) ? heroBmp[ch][0] : null;
+        if (b != null) { drawBmp(cv, b, cxCells, feetCells, hCells, !faceRight); return; }
         drawCharSprite(cv, ch, cxCells, feetCells, hCells, faceRight, 0);
     }
     java.util.Map<Character, Integer> heroPal() {
@@ -6740,13 +6716,20 @@ public class GameView extends View {
         // drop shadow
         p.setColor(0x4D000000);
         cv.drawOval(new RectF((cxCells - 1.7f) * C, (feetCells - 0.35f) * C, (cxCells + 1.7f) * C, (feetCells + 0.25f) * C), p);
-        Bitmap b = frame == 2 ? heroJump : frame == 1 ? heroWalk1 : frame == 3 ? heroWalk2 : heroIdle;
+        // v0.96: the selected hero's RENDERED frame. Table slot order is
+        // resource order (0 idle, 1 walk1, 2 walk2, 3 jump); the frame
+        // param keeps its historic mapping (0 idle, 1 walk1, 3 walk2, 2 jump).
+        int slot = frame == 2 ? 3 : frame == 3 ? 2 : frame;
+        Bitmap b = heroBmp[heroChar][slot];
         float bob = frame == 0 ? (float) Math.sin(time * 2.2f) * 0.08f : 0f;
         float fy = feetCells - bob;
         // hurt blink: full alpha <-> ~43% alpha, never invisible
         int alpha = 255;
         if (screen == S_LEVEL && invT > 0) alpha = ((int) (time * 12) % 2 == 0) ? 255 : 110;
-        if (b == null) { drawHeroCode(cv, cxCells, fy, faceRight, frame == 3 ? 2 : frame); }
+        if (b == null) {   // decode-failure fallback ONLY (never the normal path)
+            if (heroChar == CH_PAX) drawHeroCode(cv, cxCells, fy, faceRight, frame == 3 ? 2 : frame);
+            else drawCharSprite(cv, heroChar, cxCells, fy, 4.9f, faceRight, frame == 3 ? 2 : frame);
+        }
         else {
             // dark outline: silhouette stamped at 4 offsets
             outlinePaint.setFilterBitmap(true);
@@ -6782,6 +6765,29 @@ public class GameView extends View {
             p.setColor(0xFF2EC4B6); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(Math.max(2f, C * 0.18f * (1f - f)));
             cv.drawCircle(cxCells * C, (feetCells - 2.4f) * C, (1.5f + f * 4.5f) * C, p);
             p.setStyle(Paint.Style.FILL);
+        }
+        // v0.96: ability tells, carried over from the old drawCharHero and
+        // drawn AFTER the rendered sprite (Vex's dash streaks + the Star
+        // Spark aura still live in drawPlayHero, around this call):
+        // Bolt's hover jets + meter, Gearbeard's guard shell arc, Nova's
+        // climb spark.
+        if (screen == S_LEVEL) {
+            if (heroChar == CH_BOLT && !hOnGround && jumpHeld && hoverT > 0 && hvy > 0) {
+                for (int i = 0; i < 2; i++) {
+                    float fx = cxCells + (i == 0 ? -0.9f : 0.9f);
+                    rect(cv, fx - 0.16f, feetCells + 0.1f, 0.32f, 0.8f + (float) Math.random() * 0.5f, 0xFFFF9F1C);
+                }
+                rect(cv, cxCells - 1.6f, feetCells - 5.6f, 3.2f, 0.42f, 0xFF39424C);
+                rect(cv, cxCells - 1.6f, feetCells - 5.6f, 3.2f * Math.max(0f, hoverT / HOVER_MAX), 0.42f, 0xFF37E0C8);
+            }
+            if (heroChar == CH_GEAR && guardOn()) {
+                p.setColor(0xFF1FA08C); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(Math.max(2f, C * 0.22f));
+                cv.drawArc(new RectF((cxCells - 2.5f) * C, (feetCells - 5.2f) * C, (cxCells + 2.5f) * C, (feetCells + 0.3f) * C), 0, 360, false, p);
+                p.setStyle(Paint.Style.FILL);
+            }
+            if (heroChar == CH_NOVA && climbing) {
+                rect(cv, cxCells + (hFace ? 1.9f : -2.2f), feetCells - 5.4f, 0.3f, 0.9f, 0xFFFFD23F);
+            }
         }
     }
     void drawHeroCode(Canvas cv, float cxCells, float feetCells, boolean faceRight, int frame) {
@@ -7133,8 +7139,7 @@ public class GameView extends View {
             cv.scale(1.3f, 1.3f);
             cv.translate(-hx * C, -hy * C);
         }
-        if (heroChar == CH_PAX) drawHero(cv, hx, hy, hFace, frame);
-        else drawCharHero(cv, heroChar, hx, hy, hFace, frame);
+        drawHero(cv, hx, hy, hFace, frame);   // v0.96: ALL heroes render through drawHero (rendered cast)
         // v0.5: a carried shell rides overhead, above the cap
         if (carrying != null) drawTurtle(cv, hx - 2.2f, hy - 4.55f, 1, 1, 0f);
         // v0.9: dash streaks trail Vex mid-dash
@@ -7880,13 +7885,32 @@ public class GameView extends View {
         rectPx(cv, pbX, pbY, pbW * frac, pbH, th().accent);
         for (int sIdx = 1; sIdx < 5; sIdx++) rectPx(cv, pbX + pbW * sIdx / 5f - 1, pbY, 2, pbH, 0xFF9FB6D8);
         float dotX = pbX + pbW * frac;
-        // v0.6 polish: the progress marker is a mini hero head — v0.9: tinted
-        // for whoever is playing (Pax keeps his styled cap colour)
-        int headCol = heroChar == CH_BOLT ? 0xFF37E0C8 : heroChar == CH_NOVA ? 0xFFF59E42
-                : heroChar == CH_GEAR ? 0xFF3E9B4F : heroChar == CH_VEX ? 0xFF5A2E8C : paxCapColor();
-        rectPx(cv, dotX - C * 0.34f, pbY + pbH * 0.18f, C * 0.68f, C * 0.52f, heroChar == CH_BOLT ? 0xFFB9C4CC : 0xFFF2C49B);
-        rectPx(cv, dotX - C * 0.42f, pbY - C * 0.30f, C * 0.84f, C * 0.34f, headCol);
-        rectPx(cv, dotX - C * 0.52f, pbY + C * 0.02f, C * 1.04f, C * 0.16f, headCol);
+        // v0.96: the progress marker is the CURRENT hero's PORTRAIT, clipped
+        // to a gold-ringed circle on the bar. Portraits are full-body
+        // renders, so the portrait is drawn tall with its top at the
+        // circle's top — the clip keeps the head + shoulders.
+        Bitmap headBmp = castPortrait[heroChar];
+        float headD = C * 1.15f, headCy = pbY + pbH / 2f;
+        if (headBmp != null) {
+            headClip.reset();
+            headClip.addCircle(dotX, headCy, headD / 2f, android.graphics.Path.Direction.CW);
+            cv.save();
+            cv.clipPath(headClip);
+            float ph = headD * 2.4f, pw = ph * headBmp.getWidth() / (float) headBmp.getHeight();
+            bmpSrc.set(0, 0, headBmp.getWidth(), headBmp.getHeight());
+            bmpDst.set(dotX - pw / 2f, headCy - headD / 2f, dotX + pw / 2f, headCy - headD / 2f + ph);
+            cv.drawBitmap(headBmp, bmpSrc, bmpDst, bmpPaint);
+            cv.restore();
+            p.setColor(0xFFFFD23F); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(Math.max(2f, C * 0.07f));
+            cv.drawCircle(dotX, headCy, headD / 2f, p);
+            p.setStyle(Paint.Style.FILL);
+        } else {   // decode-failure fallback: the old tinted rect head
+            int headCol = heroChar == CH_BOLT ? 0xFF37E0C8 : heroChar == CH_NOVA ? 0xFFF59E42
+                    : heroChar == CH_GEAR ? 0xFF3E9B4F : heroChar == CH_VEX ? 0xFF5A2E8C : paxCapColor();
+            rectPx(cv, dotX - C * 0.34f, pbY + pbH * 0.18f, C * 0.68f, C * 0.52f, heroChar == CH_BOLT ? 0xFFB9C4CC : 0xFFF2C49B);
+            rectPx(cv, dotX - C * 0.42f, pbY - C * 0.30f, C * 0.84f, C * 0.34f, headCol);
+            rectPx(cv, dotX - C * 0.52f, pbY + C * 0.02f, C * 1.04f, C * 0.16f, headCol);
+        }
         rectPx(cv, pbX + pbW - C * 0.55f, pbY - C * 0.85f, C * 0.28f, C * 0.85f, 0xFFD8DEE8);
         rectPx(cv, pbX + pbW - C * 0.27f, pbY - C * 0.85f, C * 0.85f, C * 0.5f, 0xFFFFD23F);
     }
