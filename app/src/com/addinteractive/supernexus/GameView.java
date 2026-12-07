@@ -6068,7 +6068,7 @@ public class GameView extends View {
         if (safeMode) { postInvalidateDelayed(1000); return; }
         if (modalFrozen()) {
             boolean interacting = dragSlider >= 0
-                    || Math.abs(appScrollVel) > 0.5f || Math.abs(notifScrollVel) > 0.5f
+                    || Math.abs(appScrollVel) > 0.5f || Math.abs(notifScrollVel) > 0.5f || Math.abs(helpScrollVel) > 0.5f
                     || nowMs - lastInteractMs < 1000
                     || nowMs - overlayChangeMs < 1200;
             if (interacting) invalidate();
@@ -6084,7 +6084,7 @@ public class GameView extends View {
      *  star pop-in) and keep full rate.) */
     boolean modalFrozen() {
         return paused || settingsOpen || sheetApp != null || togglesOpen || wheelOpen
-                || notifOpen || castOpen || hiddenOpen || onboardActive || appsOpen || gearOpen || autoCard;   // v1.2: the GEAR panel freezes too (v2.0: + AUTO results card)
+                || notifOpen || castOpen || hiddenOpen || onboardActive || appsOpen || gearOpen || autoCard || helpOpen;   // v1.2: the GEAR panel freezes too (v2.0: + AUTO results card) (v2.1: + HELP hub)
     }
 
     int overlaySig() {
@@ -6100,6 +6100,7 @@ public class GameView extends View {
         if (castOpen) s |= 1 << 11;
         if (onboardActive) s |= 1 << 12;
         if (gearOpen) s |= 1 << 13;              // v1.2
+        if (helpOpen) { s |= 1 << 22; s |= (helpSection + 2) << 23; if (helpTell) s |= 1 << 27; }   // v2.1: HELP hub state repaints
         if (autoCard) s |= 1 << 21;              // v2.0: the AUTO results card is a frozen modal too
         s |= (gearSel + 1) << 14;                // v1.2: a selection change repaints at full rate once
         return s;
@@ -6282,6 +6283,12 @@ public class GameView extends View {
         if (togglesOpen) drawToggles(cv);   // v0.8 quick toggles on top of everything
         if (sheetApp != null) drawAppSheet(cv);   // v0.95: app-actions sheet above its opener
         if (hiddenOpen) drawHiddenPanel(cv);      // v0.95: hidden-apps manager
+        if (helpOpen) {   // v2.1: HELP hub (scroll momentum like the notifications panel)
+            helpScroll += helpScrollVel;
+            helpScrollVel *= 0.90f;
+            if (helpScroll < 0) helpScroll = 0;
+            drawHelp(cv);
+        }
         if (onboardActive) drawOnboarding(cv);    // v0.95: first-run cards, topmost
         syncWidget();   // v0.8: keep the hosted widget's visibility in step
         if (toast != null && toastT > 0 && screen != S_LOAD) drawToast(cv);   // v0.6: no toasts over the start screen / intro
@@ -6308,6 +6315,7 @@ public class GameView extends View {
         if (appsOpen) return "apps";
         if (wheelOpen) return "wheel";
         if (gearOpen) return "gear";
+        if (helpOpen) return "help";   // v2.1
         if (castOpen) return "cast";
         if (screen == S_LEVEL) return (paused || clearPanel || cardActive) ? "levelmenu" : "level";
         if (screen == S_EDIT) return "editor";
@@ -6342,7 +6350,7 @@ public class GameView extends View {
         safeMode = true;
         try {
             appsOpen = false; settingsOpen = false; paused = false; togglesOpen = false;
-            notifOpen = false; hiddenOpen = false; wheelOpen = false; castOpen = false; gearOpen = false;
+            notifOpen = false; hiddenOpen = false; wheelOpen = false; castOpen = false; gearOpen = false; helpOpen = false;
             onboardActive = false; sheetApp = null; clearPanel = false; cardActive = false;
             aiMode = 0; introActive = false; dragSlider = -1;
             try { host.hideSearchInput(); } catch (Throwable ignored) {}
@@ -9207,6 +9215,7 @@ public class GameView extends View {
         if (wheelOpen) { touchWheel(e, act); return true; }        // v0.98: radial app wheel owns the stream
         if (castOpen) { if (act == MotionEvent.ACTION_UP) tapMap(e.getX(), e.getY()); return true; }   // v0.9 cast panel owns the stream
         if (gearOpen) { if (act == MotionEvent.ACTION_UP) tapGearPanel(e.getX(), e.getY()); return true; }   // v1.2: the GEAR panel owns the stream (pause + map)
+        if (helpOpen) { touchHelp(e, act); return true; }   // v2.1: the HELP hub owns the stream (start + map + pause)
         if (notifOpen) { touchNotif(e, act); return true; }       // v0.8 notifications panel owns the stream
         if (settingsOpen) { touchSettings(e, act); return true; }   // v0.7: sliders/toggles own the stream
         if (screen == S_LEVEL && (paused || clearPanel || cardActive)) {
@@ -9508,7 +9517,7 @@ public class GameView extends View {
         float bw = W * 0.56f, bh = C * 3.9f, bx = (W - bw) / 2f, by = viewH * 0.24f;
         // v1.0 kit: the once-floating buttons now sit in a framed panel
         // with the PAUSED ribbon; button rects are exactly where they were.
-        drawPanelFrame(cv, bx - C * 3.4f, by - C * 2.6f, bw + C * 6.8f, C * 36.5f, "PAUSED");   // v1.2: frame grew for the GEAR row
+        drawPanelFrame(cv, bx - C * 3.4f, by - C * 2.6f, bw + C * 6.8f, C * 41.5f, "PAUSED");   // v1.2: frame grew for the GEAR row (v2.1: grew again for HELP)
         kitCursor(cv, bx - C * 1.9f, by + bh / 2f);
         pixelButton(cv, btnPauseResume, bx, by, bw, bh, "RESUME", th().btnOk, 0xFFFFFFFF);
         pixelButton(cv, btnPauseRestart, bx, by + C * 5.0f, bw, bh, "RESTART LEVEL", th().accent2, th().inkOnAccent);
@@ -9516,8 +9525,9 @@ public class GameView extends View {
         pixelButton(cv, btnPauseToggles, bx, by + C * 15.0f, bw, bh, "QUICK TOGGLES", th().pill, 0xFFFFFFFF);
         pixelButton(cv, btnPauseQuit, bx, by + C * 20.0f, bw, bh, "QUIT TO MAP", th().btnWarn, 0xFFFFFFFF);
         pixelButton(cv, btnPauseGear, bx, by + C * 25.0f, bw, bh, "GEAR  " + gearCount() + "/8", 0xFFFFD23F, 0xFF20180A);   // v1.2
+        pixelButton(cv, btnPauseHelp, bx, by + C * 30.0f, bw, bh, "HELP & HINTS", 0xFFFF9F1C, 0xFF20180A);   // v2.1
         if (ringerMuted)   // v0.95: say WHY it's quiet while the ringer gate is on
-            textPx(cv, "MUTED - PHONE ON SILENT", W / 2f, by + C * 30.6f, C * 1.15f, th().panelDim, Paint.Align.CENTER);
+            textPx(cv, "MUTED - PHONE ON SILENT", W / 2f, by + C * 35.8f, C * 1.15f, th().panelDim, Paint.Align.CENTER);
     }
 
     /** Level intro card: WORLD x-y, level + zone names, Pax and his hearts,
@@ -10259,6 +10269,7 @@ public class GameView extends View {
             else if (btnPauseSettings.contains(x, y)) { settingsOpen = true; settingsFrom = 0; sfx(Snd.TAP); buzzMenu(); }
             else if (btnPauseToggles.contains(x, y)) { togglesOpen = true; sfx(Snd.TAP); buzzMenu(); }   // v0.8
             else if (btnPauseGear.contains(x, y)) { gearOpen = true; gearSel = -1; sfx(Snd.TAP); buzzMenu(); }   // v1.2: pause stays up behind the panel
+            else if (btnPauseHelp.contains(x, y)) { openHelp(); }   // v2.1: pause stays up behind the hub
             else if (btnPauseQuit.contains(x, y)) { paused = false; sfx(Snd.TAP); buzzMenu(); screen = S_MAP; }
         }
     }
@@ -10373,6 +10384,7 @@ public class GameView extends View {
         }
         if (btnCast.contains(x, y)) { castOpen = true; sfx(Snd.TAP); buzzMenu(); return; }   // v0.9
         if (btnGearMap.contains(x, y)) { gearOpen = true; gearSel = -1; sfx(Snd.TAP); buzzMenu(); return; }   // v1.2
+        if (btnMapHelp.contains(x, y)) { openHelp(); return; }   // v2.1: HELP hub from the map
         if (hudClockRect.contains(x, y)) { openClockApp(); return; }   // v0.95 HUD actions
         if (hudBattRect.contains(x, y)) { openBatterySettings(); return; }
         if (btnSettings.contains(x, y)) { settingsOpen = true; settingsFrom = 1; sfx(Snd.TAP); buzzMenu(); return; }   // v0.7
@@ -10501,6 +10513,11 @@ public class GameView extends View {
         if (wheelOpen) { closeWheel(); return true; }            // v0.98
         if (castOpen) { castOpen = false; return true; }         // v0.9
         if (gearOpen) { gearOpen = false; return true; }         // v1.2
+        if (helpOpen) {   // v2.1: Back walks the hub out one layer at a time
+            if (helpLevel >= 0 || helpBoss >= 0) { helpBack(); return true; }
+            if (helpSection >= 0) { helpBack(); return true; }
+            helpOpen = false; return true;
+        }
         if (notifOpen) { notifOpen = false; return true; }       // v0.8
         if (settingsOpen) { settingsOpen = false; dragSlider = -1; saveSettings(); return true; }   // v0.7
         if (appsOpen) { closeAppsMenu(); return true; }   // v0.8: Back also cancels a dock pick (v0.95: and drops the search keyboard)
@@ -11875,9 +11892,9 @@ public class GameView extends View {
             if (!onboardDone && !onboardActive) startOnboarding(false);
         }
         if (onboardActive) return;   // cards own the screen; idle/intro timers stay parked
-        if (!appsOpen && !settingsOpen) {
+        if (!appsOpen && !settingsOpen && !helpOpen) {
             startIdleT += dt;
-            if (!introActive && startIdleT >= 10f && setIntro) startIntro();   // v0.7: INTRO setting gates the cinematic
+            if (!introActive && startIdleT >= 10f && setIntro) startIntro();   // v0.7: INTRO setting gates the cinematic (v2.1: HELP open parks it too)
         }
         if (introActive) {
             introFade = Math.min(1f, introFade + dt * 0.45f);   // ~2.2s fade-in behind the UI
@@ -12003,6 +12020,7 @@ public class GameView extends View {
             startAuto(0);
             return;
         }
+        if (btnStartHelp.contains(x, y)) { openHelp(); return; }   // v2.1: HELP hub from the start screen
         if (btnIntro.contains(x, y)) { if (!introActive) startIntro(); }
     }
 
@@ -12136,7 +12154,7 @@ public class GameView extends View {
             int shimmer = 200 + (int) (55 * Math.sin(time * 7f));
             textPx(cv, "LOADING...", W / 2f, by + C * 4.8f, C * 1.5f,
                     Color.argb(255, shimmer, shimmer, shimmer), Paint.Align.CENTER);
-            btnStart.set(0, 0, 0, 0); btnStartApps.set(0, 0, 0, 0); btnIntro.set(0, 0, 0, 0); btnSettings.set(0, 0, 0, 0); btnAutoStart.set(0, 0, 0, 0);
+            btnStart.set(0, 0, 0, 0); btnStartApps.set(0, 0, 0, 0); btnIntro.set(0, 0, 0, 0); btnSettings.set(0, 0, 0, 0); btnAutoStart.set(0, 0, 0, 0); btnStartHelp.set(0, 0, 0, 0);
         } else {
             float pulse = 1f + 0.018f * (float) Math.sin(time * 3.2f);
             float sw = W * 0.56f * pulse, sh = C * 4.2f;
@@ -12160,11 +12178,13 @@ public class GameView extends View {
             kitCursor(cv, (W - sw) / 2f - C * 3.4f, startY + sh / 2f);   // v1.0 kit cursor on START
             pixelButton(cv, btnStart, (W - sw) / 2f, startY, sw, sh, "START", th().accent2, th().inkOnAccent);
             float row2Y = startY + sh + deckH * 0.045f, row2H = C * 3.3f;
-            pixelButton(cv, btnStartApps, W * 0.06f, row2Y, W * 0.20f, row2H, "APPS", th().accent, th().inkOnAccent);
-            pixelButton(cv, btnIntro, W * 0.28f, row2Y, W * 0.20f, row2H, introActive ? "INTRO ON" : "INTRO", 0xFF7A5AE0, 0xFFFFFFFF);
-            pixelButton(cv, btnAutoStart, W * 0.50f, row2Y, W * 0.20f, row2H, "AUTO", 0xFF2EC4B6, 0xFF06231F);   // v2.0 (§4.2): the campaign, beside APPS / INTRO
+            // v2.1: the row is five buttons now — HELP joins APPS / INTRO / AUTO / SETTINGS.
+            pixelButton(cv, btnStartApps, W * 0.06f, row2Y, W * 0.165f, row2H, "APPS", th().accent, th().inkOnAccent);
+            pixelButton(cv, btnIntro, W * 0.24f, row2Y, W * 0.165f, row2H, introActive ? "INTRO ON" : "INTRO", 0xFF7A5AE0, 0xFFFFFFFF);
+            pixelButton(cv, btnAutoStart, W * 0.42f, row2Y, W * 0.165f, row2H, "AUTO", 0xFF2EC4B6, 0xFF06231F);   // v2.0 (§4.2): the campaign, beside APPS / INTRO
             autoTag(cv, btnAutoStart);
-            pixelButton(cv, btnSettings, W * 0.72f, row2Y, W * 0.22f, row2H, "SETTINGS", th().deckInk, 0xFFFFFFFF);   // v0.97: gear moved into the band too
+            pixelButton(cv, btnStartHelp, W * 0.60f, row2Y, W * 0.165f, row2H, "HELP", 0xFFFFD23F, 0xFF20180A);   // v2.1: the HELP hub
+            pixelButton(cv, btnSettings, W * 0.78f, row2Y, W * 0.16f, row2H, "SETTINGS", th().deckInk, 0xFFFFFFFF);   // v0.97: gear moved into the band too
             // v0.8 dock bar, now under the buttons inside the band
             float dockS = Math.min(C * 3.0f, deckH * 0.20f);
             float dockY = row2Y + row2H + deckH * 0.04f;
@@ -12296,9 +12316,10 @@ public class GameView extends View {
         pixelButton(cv, btnAutoMap, W * 0.595f, H - C * 5.2f, W * 0.17f, C * 3.6f, "AUTO", 0xFF2EC4B6, 0xFF06231F);   // v2.0 (§4.2): beside DEMO, distinct colour + tag so it never reads as DEMO
         autoTag(cv, btnAutoMap);
         pixelButton(cv, btnAppsMap, W * 0.78f, H - C * 5.2f, W * 0.20f, C * 3.6f, "ALL APPS", th().accent2, th().inkOnAccent);
-        pixelButton(cv, btnSettings, W * 0.795f, C * 0.7f, W * 0.185f, C * 3.0f, "SETTINGS", th().deckInk, 0xFFFFFFFF);   // v0.7 gear
-        pixelButton(cv, btnCast, W * 0.575f, C * 0.7f, W * 0.20f, C * 3.0f, "CAST", 0xFF7A5AE0, 0xFFFFFFFF);   // v0.9
-        pixelButton(cv, btnGearMap, W * 0.355f, C * 0.7f, W * 0.20f, C * 3.0f, "GEAR", 0xFFFFD23F, 0xFF20180A);   // v1.2
+        pixelButton(cv, btnSettings, W * 0.771f, C * 0.7f, W * 0.207f, C * 3.0f, "SETTINGS", th().deckInk, 0xFFFFFFFF);   // v0.7 gear
+        pixelButton(cv, btnCast, W * 0.629f, C * 0.7f, W * 0.135f, C * 3.0f, "CAST", 0xFF7A5AE0, 0xFFFFFFFF);   // v0.9
+        pixelButton(cv, btnGearMap, W * 0.487f, C * 0.7f, W * 0.135f, C * 3.0f, "GEAR", 0xFFFFD23F, 0xFF20180A);   // v1.2
+        pixelButton(cv, btnMapHelp, W * 0.345f, C * 0.7f, W * 0.135f, C * 3.0f, "HELP", 0xFFFF9F1C, 0xFF20180A);   // v2.1: the HELP hub joins the top row
         if (castOpen) drawCastPanel(cv);
         if (gearOpen) drawGearPanel(cv);   // v1.2
         if (wheelOpen) drawWheel(cv);   // v0.98: topmost on the map
@@ -12457,6 +12478,475 @@ public class GameView extends View {
         if (btnGearClose.contains(x, y)) { gearOpen = false; sfx(Snd.TAP); buzzMenu(); return; }
         for (int i = 0; i < 8; i++)
             if (gearCellRects[i].contains(x, y)) { gearSel = i; sfx(Snd.TAP); buzzMenu(); return; }
+    }
+
+    // ================= v2.1 HELP HUB =================
+    /** One in-game help system, reachable from the START deck band, the
+     *  MAP top row and the PAUSE menu: ABOUT, CONTROLS, HEROES, the GEAR
+     *  PATH, two-tier LEVEL HINTS for all 20 levels, BOSS cards and GAME
+     *  SYSTEMS — "all in one place" (Jeff, 2026-12-07). Every fact in the
+     *  copy below is grounded in the shipped game (README, the design
+     *  docs, BOSS_CFG, LV_REQ/LV_REC, GEAR_SOURCE, levelShardBits and the
+     *  harness tables) and is cross-checked by verify_help.py.
+     *  READ-ONLY: the hub writes no prefs and no game state — its only
+     *  state is view state (section/card/scroll), and the TELL ME tier
+     *  is per-card session state that resets whenever the hub closes or
+     *  the card changes. Not present in Safe Mode (deliberately). */
+    boolean helpOpen = false;
+    int helpSection = -1;      // -1 = the index; else 0..6 (HELP_SEC order)
+    int helpLevel = -1;        // HINTS: the open level card, else -1 (list)
+    int helpBoss = -1;         // BOSSES: the open boss card (BOSS_* index), else -1 (list)
+    boolean helpTell = false;  // the open hint card's TELL ME tier is revealed
+    float helpScroll = 0f, helpScrollVel = 0f, helpDownY = 0f;
+    boolean helpDragged = false;
+    final RectF btnHelpClose = new RectF(), btnHelpBack = new RectF(), btnHelpAct = new RectF(),
+            btnStartHelp = new RectF(), btnMapHelp = new RectF(), btnPauseHelp = new RectF();
+    final RectF[] helpRowRects = new RectF[24];
+    final int[] helpRowIdx = new int[24];
+    void ensureHelpRects() { if (helpRowRects[0] == null) for (int i = 0; i < 24; i++) helpRowRects[i] = new RectF(); }
+
+    static final String[] HELP_SEC = {"ABOUT THE GAME", "CONTROLS", "THE HEROES", "THE GEAR PATH", "LEVEL HINTS", "THE BOSSES", "GAME SYSTEMS"};
+    static final String[] HELP_SEC_SUB = {
+        "WHAT THIS IS, WHO IS IN IT, WHO MADE IT",
+        "EVERY BUTTON, ONE LIST",
+        "ABILITIES, GATES, AND HOW TO PLAY EACH HERO",
+        "ALL 8 PIECES, IN THE ORDER YOU EARN THEM",
+        "A NUDGE FOR EVERY LEVEL - SPOILERS ON REQUEST",
+        "READ THE CORE. THEN PUNISH IT",
+        "STARS, SHELLS, THE BUILDER, AUTO, UPDATES",
+    };
+    static final String[] HELP_SAY = {
+        "THE WHOLE STORY, SHORT.",
+        "EVERY BUTTON, ONE LIST.",
+        "FIVE HEROES. FIVE GATES.",
+        "EARNED, NEVER BOUGHT.",
+        "PICK A LEVEL. GENTLE FIRST.",
+        "READ THE CORE.",
+        "THE FINE PRINT, IN BIG PRINT.",
+    };
+    // Body copy encoding: first char is the style — H header, B body,
+    // G gold body, D dim body — then ':'. Wrapped at build time.
+    static final String[] HELP_ABOUT = {
+        "H:WHAT IS MATA BROS?",
+        "B:A 16-bit platformer that is also your phone's home screen. Your real apps float inside the levels as collectible clouds - tap one to open it. Clear levels, hunt secrets, earn gear, beat the bosses: the game and the launcher are the same world.",
+        "B:Nando the explorer and his brother Leo the robot cross five zones of the Nexus to reach the Final Star Gate, where King Gear, the Clockwork Tyrant, is winding the whole world too tight.",
+        "H:THE CAST",
+        "B:NANDO - the Nexus Explorer. Curious, brave, first to tap a mystery block. Double jump.",
+        "B:LEO - a cheerful little robot sidekick. Beeps when treasure is near. It is always near. Hover jets, and fire can't hurt him.",
+        "B:CAPTAIN NOVA - star-captain cat. Naps between galaxies; lands on her feet in all of them.",
+        "B:GEARBEARD - the oldest gear-turtle in the Depths. Grumpy, wise, and undefeated at shell chess.",
+        "B:VEX - Nando's rival. Fast, smug, and somehow always ahead - until the flag.",
+        "H:CREDITS",
+        "G:By Add Interactive Studio — created by Jeffrey Hunt — for the boys.",
+        "B:Mata Bros is modelled on Jeffrey's nephews, Nando and Leo.",
+        "D:Every sprite, song and sound in this game is original. The music and effects are synthesized in code - there are no audio files.",
+    };
+    static final String[] HELP_CONTROLS = {
+        "H:THE PAD",
+        "B:D-PAD LEFT / RIGHT - hold to run. Smooth acceleration; release and friction stops you.",
+        "B:A - JUMP. Tap for a hop, hold for the full jump. Jumps forgive: a moment of coyote time after an edge, and a press just before landing still counts.",
+        "B:DOWN on the pad - in the air, a fast-fall dive. On the ground, it is Gearbeard's shell guard. The pad's UP arm jumps too.",
+        "B:B - shells first: next to a still shell, B picks it up; B again throws it. Otherwise B is your hero's move - Vex's air dash. (Nova climbs by pressing INTO a wall, Leo hovers by HOLDING A while falling, Nando double-jumps by pressing A again mid-air.)",
+        "B:SELECT - opens ALL APPS. START - in a level it is PAUSE; the start screen's START button begins the game.",
+        "H:DOORS, TUBES, AND THE WORLD",
+        "B:DOORS + WARP TUBES - stand in front of one, on the ground, and press UP on the pad. An UP ENTER plaque shows when you are in range. A always jumps, so a door can never trap you.",
+        "B:MAP - long-press a level node and its apps open in a big ring in the centre of the screen. Tap an app to launch it; tap anywhere outside the ring to close it. The long-press never starts the level.",
+        "B:SWIPES - on the map and start screens, swipe up for ALL APPS and down for QUICK TOGGLES. In a level, swipes only count when they start in the very top HUD band.",
+        "B:TAP an app cloud in a level to open that app (+1 coin). Tap a Nexus block to bump it, or jump up under it.",
+        "H:MENUS",
+        "B:Everything in the menus is taps. Panels scroll by dragging. The phone's Back button closes the top panel first - in a level, Back pauses.",
+    };
+    static final String[] HELP_HEROES = {
+        "H:NANDO - DOUBLE JUMP",
+        "B:Press A again mid-air for a second jump at 85% power. It is a height tool: it slows your sideways speed, so jump straight up, then drift.",
+        "G:REQUIRED: Level 17, Starlight Ramparts - a floating plat 9 high over a 23-wide pit. Only the double jump reaches it.",
+        "H:LEO - HOVER JETS",
+        "B:Hold A while falling: the jets cap your fall for up to 2.2 seconds, and the meter refills when you land. Leo's metal body cannot be burned by fire vents - spikes and lava still hurt.",
+        "G:REQUIRED: Level 6, Copper Wire Deep - the 26-wide hover gap. No other hero's numbers reach across it.",
+        "H:CAPTAIN NOVA - WALL CLIMB",
+        "B:Press into solids, blocks and CLIMB WALL columns to climb at 7 cells a second; DOWN slides, A while climbing is a wall jump away. She also runs 12% faster than the boys.",
+        "G:REQUIRED: Level 9, Cloudstep Climb - a 15-high climb shaft, then a walk along its roof over the pit.",
+        "H:GEARBEARD - SHELL GUARD + GROUND POUND",
+        "B:Hold DOWN on the ground to guard: ALL enemy-contact damage is blocked - but never hazards, pits, shockwaves, or a boss's shove. DOWN in the air is the ground pound: 44 cells a second down, it breaks CRACKED FLOOR panels and lands as a stomp.",
+        "G:REQUIRED: Level 12, Aurora Airship Deck - pound through the cracked deck to the lower route.",
+        "H:VEX - AIR DASH",
+        "B:Press B: 0.25 seconds at 30 cells a second, gravity off, straight through enemies unharmed. One dash per jump, with a short cooldown on landing. If a shell is in reach, B serves the shell instead.",
+        "G:REQUIRED: Level 15, Clockwork Catacombs - the 19-wide dash chasm, with nothing to land on.",
+    };
+    static final String[] HELP_GEAR = {
+        "H:THE PATH, IN EARNING ORDER",
+        "D:Eight pieces. All passive, all always on once earned, no equipping, no shop, no shortcut. This is the order the game hands them to you - and the chain they make.",
+        "G:1. SPRING SOLES - LEVEL 2'S DOOR ROOM",
+        "B:Jumps are 6% stronger, everywhere, forever. The door near Level 2's start opens the Climb Vault: a plat staircase over a spike bed, the chest at the top. A shard rides the mid-tier on the way up.",
+        "G:2. GLOW LANTERN - LEVEL 3'S CLOUD VAULT",
+        "B:Light radius 11 in dark places (base is 5), and secret glints show from twice as far. The vault chest holds it, up the spring line marked by three arcing coins. Earn this BEFORE Level 8 - it is the light Voltclaw's dark arena fears.",
+        "G:3. MAGNET COIL - LEVEL 4, BEAT BRAMBLEBACK",
+        "B:Loose coins within 3.5 cells fly to you. The first sub-boss drop, and the plains are kinder forever after.",
+        "G:4. HEART TANK - LEVEL 7'S DOOR ROOM",
+        "B:Every run starts with 4 hearts. The Dark Gauntlet room earns it: vents light the way through the dark - the Lantern doubles your light if you brought it.",
+        "G:5. AEGIS PLATING - LEVEL 8, BEAT VOLTCLAW",
+        "B:The first hazard hit of each run costs no heart. Contact damage is never absorbed - it is a hazard shield, not armour against touch.",
+        "G:6. DRIFT FEATHER - LEVEL 12, BEAT GALEHAWK",
+        "B:Falls cap at glide speed and air steering is kinder. Honest limit: it will NOT cross Leo's hover gap or any hero gate - gates still need their hero.",
+        "G:7. FURNACE CHARM - LEVEL 16, BEAT THE FORGEMASTER",
+        "B:Fire vents can't burn you, any hero. This is the piece King Gear respects: his phase-3 floor vents simply stop mattering.",
+        "G:8. SECOND-STAR ANCHOR - LEVEL 18'S DOOR ROOM",
+        "B:One pit fall per run respawns free. Clear the room's 3-wave enemy arena to earn it. It never works inside a boss arena - boss pits are honest.",
+        "H:STAR SHARDS",
+        "B:Four hide in every zone: two in cloud vaults (follow a shard's glint and the arc of three coins - a vault spring waits below), one behind the zone's door room, and one in the sub-boss arena's high nook. Zone 5's nook rides King Gear's sky bridge.",
+        "B:Tiers pay out as your total grows: 5 = SHARD MAGNET (coins drift to you from 2 cells), 10 = SHARD HEART (+1 starting heart, max 5), 15 = SHARD SPARK (Star Sparks last 12 seconds), 20 = SHARD CROWN (+25 coins on every level clear). Finishing a zone's set of four pays 100 coins on the spot.",
+        "H:WARP TUBES",
+        "B:Three world links, permanent once discovered, drawn on the map: Level 3 to Level 11 (one end hides under a cracked panel in Level 3 - pound it open; the other floats in Level 11's cloud vault), Level 6 to Level 15 (both ends land past their hero gates), and Level 9 to Level 18 (the Level 9 end sits atop the climb shaft's roof; the far end steps into Level 18's door room).",
+        "B:A tube to a level you have not unlocked reads SEALED - CLEAR MORE LEVELS. In-level tube pairs in Levels 5, 11 and 19 skip a local hazard. No tube ever crosses a hero gate inside its own level - tubes save walking, never thinking.",
+    };
+    static final String[] HELP_SYSTEMS = {
+        "H:STARS AND PAR",
+        "B:Clear a level for 1 star. Lose at most 1 heart on the way for +1. Beat the level's par time for +1. Par is a brisk, flowing run - not a perfect one. Your best rating per level persists and shows under its map node. Custom-built levels earn no stars.",
+        "H:HEARTS AND HURT",
+        "B:You start with 3 hearts (4 with the Heart Tank; the 10-shard tier can add one more, up to 5). Hazards and enemy sides cost one heart, with knockback and a blink of mercy invincibility. A pit fall costs one and respawns you at the last safe ground. At zero hearts the level restarts - coins are kept.",
+        "H:SHELLS 101",
+        "B:Stomp a turtle and it leaves a STILL shell. Walk into a still shell to kick it sliding; press B next to one to pick it up, B again to throw. A sliding shell defeats everything it touches - even Spiky and a paused Gear-Bot - bounces off walls, and hurts YOU from the side: stomp it to stop it dead. A still shell wakes after about 12 seconds, wobbling for the last 2 as a warning.",
+        "H:POWER-UPS",
+        "B:STAR SPARK - 8 seconds invincible and faster (12 seconds once you hold 15 shards); enemies you touch flip away. HEART CAPSULE - +1 heart, or +5 coins when your hearts are full. POWER BERRY - grow about 30% for 20 seconds: one-stomp defeats, and the first hit shrinks you instead of costing a heart.",
+        "H:THE BUILDER",
+        "B:The red BUILD button on the map opens the full level editor: every object, stamps, doors with rooms behind them, TEST FROM HERE playtesting, and MB1. level codes to share what you make. Press VERIFY and the game studies your level the way its own AI sees it - THE MAP SAYS whether it can be beaten, and lists what is stranded. Work-in-progress autosaves to a draft, so a dead battery never eats your build.",
+        "H:AUTO CAMPAIGN",
+        "B:AUTO, on the start screen or the map, plays the whole campaign itself: 20 levels in order, each with its designed hero, all five bosses fought for real. Two rules, printed on its results card: AUTO SAVES NOTHING - your progress is untouched - and AUTO NEVER SKIPS: if a level burns all 5 attempts, the run stops there and the card says THIS ONE NEEDS A HUMAN.",
+        "H:UPDATES COLD-BOOT",
+        "B:Every update is a cold boot: a new version always opens on the loading screen and waits for your START tap. Only the 'where was I standing' snapshot is discarded - levels, stars, coins, gear and shards are never touched. On the same version there is no load screen: your home stays exactly where you left it.",
+        "H:IT IS ALSO YOUR HOME SCREEN",
+        "B:SET AS HOME on the map makes Mata Bros your launcher. The favourite dock, the MAIL signpost (your notifications), the calendar and weather boards, quick toggles and the widget billboard all live inside the world. Notification text only ever appears inside the MAIL panel - never on the start screen.",
+    };
+    static final String HELP_BOSS_INTRO =
+        "Every boss wears a glowing core, and the core speaks one language. GOLD: shells only - stomping a gold core hurts YOU. FLARED, bright and open: shells AND stomps - that is the window. DARK: nothing hurts it, do not waste the attempt. Boss arenas checkpoint at the gate: die, and you restart at the arena door with full hearts while the boss resets. Sub-boss arenas are stingier than King Gear: a Heart Capsule appears only after your third death, and never a Power Berry.";
+    static final String[] HELP_BOSS_LEVEL = {   // by BOSS_* index: 0 KG, 1 BRAMBLE, 2 VOLT, 3 GALE, 4 FORGE
+        "LEVEL 20 - FINAL STAR GATE - 9 HP, THREE PHASES",
+        "LEVEL 4 - PLAINS GATEHOUSE - 5 HP",
+        "LEVEL 8 - CRYSTAL CAPACITOR - 6 HP",
+        "LEVEL 12 - AURORA AIRSHIP DECK - 6 HP",
+        "LEVEL 16 - THE GREAT FLYWHEEL - 7 HP",
+    };
+    static final String[] HELP_BOSS_SIG = {
+        "Everything, escalating. Phase 1, RUSTY KING: charges and shells. Phase 2, OVERDRIVE: the double charge, gear tosses and air saws join. Phase 3, MELTDOWN: floor vents, a minion, and the Core Slam - he hangs flared in the air, slams down, shockwaves roll both ways, and his core sits exposed.",
+        "Growing vines. Cracks split the arena floor, sprout a warning, then a thorn column three and a half cells high stands for three seconds. Where you stand is a decision, all fight long.",
+        "Darkness and overcharge. The arena is lit only around you - and around him. On a timer he swells with charge for four seconds; what you do during those four seconds decides the fight.",
+        "Wind. Gusts blow across the deck on a rhythm, streamers warning a second before each one. Everyone slides - except a guarding Gearbeard, and anyone standing in the mast's lee.",
+        "The flare cycle. A heat gauge fills under his health bar; when it pulses red, the whole floor flames for a moment - except the two brass grates, the perches, and the air. The cycle shortens as he weakens: 12 seconds, then 11, then 10.",
+    };
+    static final String[] HELP_BOSS_WATCH = {
+        "The telegraphs. One mark means one charge. Two marks mean the DOUBLE CHARGE - and the first wall is only a scrape: sparks, no stun. Do not spend your shell on the scrape.",
+        "His charge, and the floor. A crack under your feet is a vine deciding to exist - move, or be somewhere the thorns are not.",
+        "The swelling core, and his shard tosses, which arc at where you were standing when he threw. Keep moving; keep a shell in reach.",
+        "His dive. His shadow on the deck is the tell - it shows exactly where the dive lands. Watch the shadow, not the bird.",
+        "The heat gauge more than the boss. When it pulses red you have a breath to be on a grate, a perch, or in the air. His gear tosses start in phase 2, on their own rhythm.",
+    };
+    static final String[] HELP_BOSS_PUNISH = {
+        "Stuns and the EXPOSED window after each Core Slam, played by the core language: shell the gold, stomp the flared, wait out the dark. The cracked deck mid-arena hides a reserve shell - a ground pound opens it.",
+        "Bait the charge into a wall. Stunned, his heart-flower blooms wide and FLARED - and every vine in the arena wilts with him. Every second stun, he seed-hops a Walker loose: free shell practice.",
+        "Shell him MID-CHARGE: the backfire stuns him FLARED for a long window, and earning it costs no damage at all. Let the charge finish instead and he discharges shockwaves along the floor - jump them, and take the smaller openings.",
+        "Bait the dive ACROSS THE MAST: if the dive clips it, he crashes to the deck, FLARED and stunned. Every third cycle he lands to taunt with a GOLD core - shells only, but he is standing still for them.",
+        "His stuns, by the core language - and fight the clock, not just the boss: plan your shell trips around the flare timer, and let the grates carry the dangerous seconds.",
+    };
+    static final String[] HELP_BOSS_DROP = {
+        "THE FLAG ITSELF - AND ZONE 5'S NOOK SHARD RIDES HIS SKY BRIDGE",
+        "DROPS THE MAGNET COIL - NOOK SHARD ON THE ARENA'S RIGHT PERCH",
+        "DROPS THE AEGIS PLATING - NOOK SHARD ON THE ARENA'S RIGHT PERCH",
+        "DROPS THE DRIFT FEATHER - NOOK SHARD ON THE ARENA'S RIGHT PERCH",
+        "DROPS THE FURNACE CHARM - NOOK SHARD ON THE ARENA'S RIGHT PERCH",
+    };
+    static final int[] HELP_BOSS_ORDER = {1, 2, 3, 4, 0};   // list order: the four sub-bosses, then the king
+    /** The boss a finale level hosts, as a BOSS_* index, or -1. */
+    static int helpFinaleBoss(int idx) {
+        switch (idx) {
+            case 3: return BOSS_BRAMBLE;
+            case 7: return BOSS_VOLT;
+            case 11: return BOSS_GALE;
+            case 15: return BOSS_FORGE;
+            case 19: return BOSS_KG;
+            default: return -1;
+        }
+    }
+    // ---- LEVEL HINTS: the gentle tier (a nudge, no outright spoilers) ----
+    static final String[] HELP_HINT = {
+        "A gentle meadow. Floating plaques teach as you go - running, jumping, stomping, shells - and each one retires the moment you have done the thing.",
+        "Brick hills with spring aids and a first sky route. And something in this level opens. Look for a door near the start.",
+        "A long, flat turtle playground - the shell-arts classroom. Practice here. And look up now and then: this level's sky pays.",
+        "The gatehouse at the end of the plains is occupied. Mind the floor in there - and bring shells.",
+        "The first cavern. Time the fire vents, ride the ferries - or bring the one hero the vents cannot burn.",
+        "A chasm at the heart of this level laughs at jumping. Exactly one hero crosses it - and something useful waits on the far side.",
+        "Charger country: conveyor rides, spring chains, and flat ground that belongs to chargers. Somewhere dark in this level there is a door, and behind it, a bigger heart.",
+        "The sneaky line is up high. And the keeper of this place fights in the dark - bring light if you have found any.",
+        "A wall the height of the sky, with a pit behind it. One hero treats walls as floors.",
+        "Ferries over long pits and a high sky route above them. This level's secret is indoors.",
+        "Winged flocks and spring chains. Two tubes hide in this level - one skips a pit, the other leaves the zone entirely.",
+        "The deck is cracked, the wind is rude, and something nests at the end of this level. Anchor yourself.",
+        "Vent fields and hot conveyor lines. Metal feet recommended.",
+        "Vertical movers, stacked tiers, spring shortcuts - and a door whose room fights back in waves.",
+        "A chasm with nothing underneath it. Here, speed is the bridge.",
+        "Gear-bot patrols and conveyor loops - and at the end, a floor that keeps time with a furnace.",
+        "A ledge floats nine cells high over a wide pit. It was built for exactly one pair of legs.",
+        "The gauntlet: every aid type, dense patrols, no free rides. The best room in the game is hidden in this one.",
+        "The hardest road: wide pits, saws, chargers, thin tiers. One hidden tube skips the worst stretch of it.",
+        "A gauntlet run, then the Tyrant. Everything you have earned was for this. His arena plays by its own checkpoint rules - learn them from the boss card.",
+    };
+    // ---- LEVEL HINTS: the TELL ME tier (walkthrough-grade) ----
+    static final String[] HELP_TELL = {
+        "Three small pits, your first turtles and your first power-up, one coin tier up high. No door, no vault and no shard hide in Level 1 - it is the classroom. Clear it once and the teaching plaques retire for good.",
+        "The door stands near the start of the level. Stand in front of it and press UP: the CLIMB VAULT room - a platform staircase over a spike bed. The chest at the top holds the SPRING SOLES (+6% jump, forever), and a shard rides the room's mid-tier.\nThe level's own cloud vault hides a second shard: find the spring under the arc of three coins and climb. Springs and the bridge aid cross the wide pits on the main road.",
+        "Stomp, kick, carry: this flat arena is shell practice, and Gearbeard's guard makes it safe practice. The cloud vault above hides a shard AND the chest with the GLOW LANTERN - take it before Level 8.\nUnder the shell arena's back tier, a cracked floor panel hides warp tube W0. Pound it open as Gearbeard: the tube leads to Level 11, once Level 11 is unlocked.",
+        "Mixed aids, the game's first saw, and a charger patrol on the tiers. Past the final pit, the arena gate slams: BRAMBLEBACK, 5 HP. Thorn vines sprout from floor cracks on a timer and wilt while he is stunned. Bait his charge into a wall and punish the flared bloom.\nHe drops the MAGNET COIL. The arena's right perch holds Zone 1's nook shard. Dying inside the arena restarts you at its door, full hearts, boss reset.",
+        "Leo is vent-proof, so the vent fields are a stroll for him and a timing game for everyone else. Ferries and a mover aid span the pits. A warp-tube pair planted here skips the ferry pit entirely.\nThe cloud vault (this zone's first) hides a shard up the three-coin arc.",
+        "The 26-wide hover gap needs LEO's hover jets - it is the one gate in the game the map itself calls single-hero: double jumps reach about 17, dashes about 22, the gap is 26.\nPast the gate, the far landing holds warp tube W1, the link to Level 15 - sealed until Level 15 is unlocked. No shard hides in Level 6; the zone's shards are in 5, 7 and 8.",
+        "Chargers own the flats - shell one mid-dash for style and safety. Conveyor rides and spring chains do the vertical work.\nThe door room is the DARK GAUNTLET: it is genuinely dark, vents light the way, and the Glow Lantern doubles your light circle. The far chest holds the HEART TANK - every run starts at 4 hearts from then on. A shard waits inside the room, and the cloud vault above the level hides another.",
+        "Saw runs patrol the low road; a spring-fed sky route runs above them and is the sneaky line. At the end, the arena is DARK: VOLTCLAW, 6 HP. Shell him while his core swells with charge and the backfire stuns him; let the charge finish and you jump discharge shockwaves instead.\nHe drops the AEGIS PLATING. The nook shard sits on the arena's right perch. Bring the Glow Lantern from Level 3's vault - it is the difference between a duel and a fumble.",
+        "NOVA's climb shaft is 15 cells high: press into the wall and climb, then walk the roof across the 18-wide pit. A double jump tops out near 11.6 high - the gate is doing its job.\nA warp tube (W2) sits on the shaft's roof platform; it lands inside Level 18's door room and stays sealed until Level 18 unlocks. The cloud vault hides a shard.",
+        "Mover ferries cross the long pits; the high sky route is slower but safer and richer.\nThe door room is a SHELL PUZZLE - think before you kick, because the room's chests pay a shard and a 30-coin stash, and the puzzle is the price.",
+        "Winged flocks, spring chains and double-tier platforms. An in-level tube pair skips the spring-aid pit.\nHigh in the cloud vault floats the far end of tube W0 from Level 3, next to the vault's shard - ride it home, or just take the shard and walk.",
+        "GEARBEARD pounds the cracked deck through to the lower route, then springs back out. At the end: GALEHAWK, 6 HP, in a wind that shoves everyone except a guarding Gearbeard. Bait his dive across the deck mast - clipping it crashes him, flared and stunned.\nHe drops the DRIFT FEATHER. The nook shard sits on the arena's right perch.",
+        "Leo walks the vent fields unburned; everyone else times the bursts. Saws patrol the hot conveyor lines - ride with the belt's direction in mind.\nThe cloud vault hides a shard up the coin arc.",
+        "Vertical movers and stacked tiers, with spring shortcuts that skip whole climbs.\nThe door room is an ENEMY ARENA, two waves: clear them and its chests spawn - a shard and a Star Spark. Until you take the chest, the arena re-arms on every run.",
+        "VEX's dash chasm is 19 wide with nothing to land on: press B with no shell in reach and fly it. Leo's hover can also cross - the intro card still asks for Vex, and the dash is the honest line.\nThe far landing past the gate holds tube W1, the link back to Level 6. The cloud vault hides a shard.",
+        "Gear-bot patrols (stomp them only while they move), conveyor loops, hard mixed pits. At the end: THE FORGEMASTER, 7 HP. Watch the heat gauge under his health bar - when it pulses red, be standing on a brass grate, a perch, or in the air.\nHe drops the FURNACE CHARM. The nook shard sits on the arena's right perch.",
+        "NANDO's gate: the landing plat floats 9 high across a 23-wide pit. The dash covers about 22.3 and stays level - only the double jump's arc gets up there.\nThe cloud vault hides a shard, and like every vault, plain springs and jumps reach it: vaults never ask for a specific hero.",
+        "Every aid type, dense patrols, no free rides - then the best room in the game. The door opens an ENEMY ARENA of three waves; clearing it pays the SECOND-STAR ANCHOR (one free pit rescue per run) plus a shard.\nTube W2 from Level 9 lands inside this room, if you have found it.",
+        "Wide pits, saws, chargers and thin tiers - the hardest road in the game. An in-level tube pair skips the mid-tier gauntlet.\nThe cloud vault hides Zone 5's last vault shard. Leo's hover earns its keep on the wide pits.",
+        "The gauntlet first, then the gate slams on KING GEAR: 9 HP, three phases. One telegraph mark means one charge; two marks mean the double charge, and only the SECOND wall stuns - the first is a scrape. Shell the gold core, stomp the flared one, wait out the dark. In Meltdown, jump the Core Slam's shockwaves and punish the EXPOSED core.\nThe cracked deck mid-arena hides a reserve shell - pound it open. Zone 5's nook shard rides his sky bridge. Die in the arena and you restart at its door: a Heart Capsule appears after your second death, a Power Berry after your third. Your Furnace Charm answers his phase-3 vents; the Anchor is banned in his arena - the fight is honest.",
+    };
+
+    // ---- HELP HUB logic: wrapped-line text views + kit row lists ----
+    static class HLine { String t; float sz; int col; float dy; HLine(String t, float sz, int col, float dy) { this.t = t; this.sz = sz; this.col = col; this.dy = dy; } }
+    final ArrayList<HLine> helpLines = new ArrayList<>();
+    int helpBuiltKey = Integer.MIN_VALUE;
+    float helpLinesH = 0f;
+    int helpKey() { return (helpSection + 2) * 100000 + (helpLevel + 2) * 1000 + (helpBoss + 2) * 10 + (helpTell ? 1 : 0); }
+    void helpPara(char kind, String text) {
+        float sz; int col; float gap;
+        switch (kind) {
+            case 'H': sz = C * 1.30f; col = 0xFFFFD23F; gap = C * 0.55f; break;
+            case 'G': sz = C * 1.08f; col = 0xFFFFD23F; gap = C * 0.30f; break;
+            case 'D': sz = C * 0.96f; col = th().panelDim; gap = C * 0.30f; break;
+            default:  sz = C * 1.08f; col = th().panelText; gap = C * 0.30f; break;
+        }
+        if (kind == 'H' && !helpLines.isEmpty()) helpLines.add(new HLine("", sz, col, C * 0.85f));
+        tp.setTextSize(sz);
+        float maxW = W * 0.90f - C * 3.4f;
+        String cur = "";
+        for (String w : text.split(" ")) {
+            String tryS = cur.isEmpty() ? w : cur + " " + w;
+            if (!cur.isEmpty() && tp.measureText(tryS) > maxW) { helpLines.add(new HLine(cur, sz, col, sz * 1.42f)); cur = w; }
+            else cur = tryS;
+        }
+        if (!cur.isEmpty()) helpLines.add(new HLine(cur, sz, col, sz * 1.42f));
+        if (!helpLines.isEmpty()) { HLine l = helpLines.get(helpLines.size() - 1); l.dy += gap + sz * 0.30f; }
+    }
+    void helpParas(String[] arr) { for (String s : arr) helpPara(s.charAt(0), s.substring(2)); }
+    void helpBuild() {
+        int key = helpKey();
+        if (key == helpBuiltKey) return;
+        helpBuiltKey = key;
+        helpLines.clear(); helpLinesH = 0f;
+        if (helpSection == 0) helpParas(HELP_ABOUT);
+        else if (helpSection == 1) helpParas(HELP_CONTROLS);
+        else if (helpSection == 2) helpParas(HELP_HEROES);
+        else if (helpSection == 3) helpParas(HELP_GEAR);
+        else if (helpSection == 6) helpParas(HELP_SYSTEMS);
+        else if (helpSection == 5 && helpBoss < 0) helpPara('B', HELP_BOSS_INTRO);
+        else if (helpSection == 5) {
+            int b = helpBoss;
+            helpPara('H', BOSS_NAME[b] + " - " + BOSS_SUB[b]);
+            helpPara('D', HELP_BOSS_LEVEL[b]);
+            helpPara('H', "THE SIGNATURE");
+            helpPara('B', HELP_BOSS_SIG[b]);
+            helpPara('H', "WATCH FOR");
+            helpPara('B', HELP_BOSS_WATCH[b]);
+            helpPara('H', "PUNISH IT");
+            helpPara('B', HELP_BOSS_PUNISH[b]);
+            helpPara('H', "WHAT IT DROPS");
+            helpPara('G', HELP_BOSS_DROP[b]);
+        } else if (helpSection == 4 && helpLevel >= 0) {
+            int i = helpLevel;
+            helpPara('H', "WORLD " + (i / 4 + 1) + "-" + (i % 4 + 1) + " - " + LEVELS[i].name.toUpperCase(Locale.US));
+            helpPara('D', LEVELS[i].zone + " - DESIGNED FOR " + CAST_NAMES[designChar(i)]
+                    + (LV_REQ[i] >= 0 ? " - NEEDS " + CAST_NAMES[LV_REQ[i]] : ""));
+            helpPara('H', "THE NUDGE");
+            helpPara('B', HELP_HINT[i]);
+            if (helpTell) {
+                helpPara('H', "THE WHOLE STORY");
+                for (String para : HELP_TELL[i].split("\n")) helpPara('B', para);
+                if (helpFinaleBoss(i) >= 0)
+                    helpPara('D', "This level's boss has its own card - the BOSS button below jumps straight to it.");
+            } else {
+                helpPara('D', "That is the gentle version. The full walkthrough - gates, doors, vaults, shards, boss plan - waits behind TELL ME. Secrets stay earned.");
+            }
+        }
+        float h = 0f; for (HLine l : helpLines) h += l.dy;
+        helpLinesH = h;
+    }
+    String helpSay() {
+        if (helpSection < 0) return CAST_NAMES[selChar] + " HERE - WHAT DO YOU NEED?";
+        if (helpSection == 4 && helpLevel >= 0) return "WORLD " + (helpLevel / 4 + 1) + "-" + (helpLevel % 4 + 1) + " - " + LEVELS[helpLevel].name.toUpperCase(Locale.US);
+        if (helpSection == 5 && helpBoss >= 0) return BOSS_NAME[helpBoss] + " - " + BOSS_SUB[helpBoss];
+        return HELP_SAY[helpSection];
+    }
+    String helpSub() {
+        if (helpSection < 0) return "EVERYTHING IN ONE PLACE";
+        if (helpSection == 4 && helpLevel >= 0)
+            return LEVELS[helpLevel].zone + " - DESIGNED FOR " + CAST_NAMES[designChar(helpLevel)]
+                    + (LV_REQ[helpLevel] >= 0 ? " - NEEDS " + CAST_NAMES[LV_REQ[helpLevel]] : "");
+        if (helpSection == 5 && helpBoss >= 0) return HELP_BOSS_LEVEL[helpBoss];
+        return HELP_SEC_SUB[helpSection];
+    }
+    void openHelp() {
+        helpOpen = true; helpSection = -1; helpLevel = -1; helpBoss = -1;
+        helpTell = false; helpScroll = 0f; helpScrollVel = 0f;
+        sfx(Snd.TAP); buzzMenu();
+    }
+    void closeHelp() {
+        helpOpen = false; helpSection = -1; helpLevel = -1; helpBoss = -1; helpTell = false;
+        sfx(Snd.TAP); buzzMenu();
+    }
+    void helpBack() {
+        if (helpLevel >= 0) { helpLevel = -1; helpTell = false; }
+        else if (helpBoss >= 0) { helpBoss = -1; }
+        else helpSection = -1;
+        helpScroll = 0f; helpScrollVel = 0f;
+        sfx(Snd.TAP); buzzMenu();
+    }
+    void helpAction() {
+        if (!helpTell) { helpTell = true; helpScroll = 0f; helpScrollVel = 0f; }
+        else {
+            int b = helpFinaleBoss(helpLevel);
+            if (b < 0) return;
+            helpSection = 5; helpBoss = b; helpLevel = -1; helpTell = false;
+            helpScroll = 0f; helpScrollVel = 0f;
+        }
+        sfx(Snd.TAP); buzzMenu();
+    }
+    void drawHelp(Canvas cv) {
+        ensureHelpRects();
+        helpBuild();
+        rectPx(cv, 0, 0, W, H, 0xC2000000);
+        float px = W * 0.05f, pw = W * 0.90f, py = H * 0.055f, ph = H * 0.87f;
+        drawPanelFrame(cv, px, py, pw, ph, helpSection < 0 ? "HELP & ABOUT" : HELP_SEC[helpSection]);
+        pixelButton(cv, btnHelpClose, px + pw - C * 5.6f, py + C * 1.0f, C * 4.4f, C * 3.6f, "X", th().btnWarn, 0xFFFFFFFF);
+        // mascot band: the current hero's portrait + the word
+        float bandBot = py + C * 6.8f;
+        if (castPortrait[selChar] != null) drawBmp(cv, castPortrait[selChar], (px + C * 3.8f) / C, bandBot / C - 0.3f, 5.0f, false);
+        else drawCharFigure(cv, selChar, (px + C * 3.8f) / C, bandBot / C - 0.3f, 5.0f, true);
+        String say = helpSay();
+        tp.setTextSize(C * 1.18f);
+        while (tp.measureText(say) > pw - C * 12.5f && say.length() > 4) say = say.substring(0, say.length() - 1);
+        textPx(cv, say, px + C * 7.0f, py + C * 3.7f, C * 1.18f, th().panelText, Paint.Align.LEFT);
+        String sub = helpSub();
+        tp.setTextSize(C * 0.95f);
+        while (tp.measureText(sub) > pw - C * 12.5f && sub.length() > 4) sub = sub.substring(0, sub.length() - 1);
+        textPx(cv, sub, px + C * 7.0f, py + C * 5.5f, C * 0.95f, th().panelDim, Paint.Align.LEFT);
+        float listTop = bandBot + C * 0.4f;
+        float listBot = py + ph - (helpSection >= 0 ? C * 6.4f : C * 1.2f);
+        cv.save();
+        cv.clipRect(px, listTop, px + pw, listBot);
+        if (helpSection < 0) drawHelpRows(cv, px, pw, listTop, listBot, 0);
+        else if (helpSection == 4 && helpLevel < 0) drawHelpRows(cv, px, pw, listTop, listBot, 1);
+        else if (helpSection == 5 && helpBoss < 0) {
+            drawHelpLines(cv, px, pw, listTop, listBot, 0f);
+            drawHelpRows(cv, px, pw, listTop, listBot, 2);
+        } else drawHelpLines(cv, px, pw, listTop, listBot, 0f);
+        cv.restore();
+        if (helpSection >= 0) {
+            float by = py + ph - C * 5.5f;
+            boolean card = helpSection == 4 && helpLevel >= 0;
+            float backW = card ? pw * 0.30f : pw - C * 1.6f;
+            pixelButton(cv, btnHelpBack, px + C * 0.8f, by, backW, C * 4.0f, "< BACK", th().pill, 0xFFFFFFFF);
+            btnHelpAct.set(0, 0, 0, 0);
+            if (card && !helpTell)
+                pixelButton(cv, btnHelpAct, px + C * 1.6f + backW, by, px + pw - C * 0.8f - (px + C * 1.6f + backW), C * 4.0f, "TELL ME - FULL HINT", 0xFFFFD23F, 0xFF20180A);
+            else if (card && helpFinaleBoss(helpLevel) >= 0)
+                pixelButton(cv, btnHelpAct, px + C * 1.6f + backW, by, px + pw - C * 0.8f - (px + C * 1.6f + backW), C * 4.0f, "BOSS CARD >", 0xFFFF9F1C, 0xFF20180A);
+        }
+    }
+    /** The wrapped-text views, scrolled. yOff shifts content below intro
+     *  text (the BOSSES list). Returns nothing; clamps helpScroll. */
+    void drawHelpLines(Canvas cv, float px, float pw, float listTop, float listBot, float yOff) {
+        float totalH = helpLinesH + yOff;
+        if (helpScroll > totalH - (listBot - listTop)) helpScroll = Math.max(0, totalH - (listBot - listTop));
+        float y = listTop + yOff - helpScroll;
+        for (HLine l : helpLines) {
+            if (l.t.length() > 0 && y + l.dy > listTop && y < listBot)
+                textPx(cv, l.t, px + C * 1.7f, y + l.sz * 1.05f, l.sz, l.col, Paint.Align.LEFT);
+            y += l.dy;
+        }
+    }
+    /** Row lists: kind 0 = section index, 1 = the 20 levels, 2 = the 5
+     *  bosses (drawn below the BOSSES intro text). Rects are recorded
+     *  for touchHelp; off-screen rows get empty rects. */
+    void drawHelpRows(Canvas cv, float px, float pw, float listTop, float listBot, int kind) {
+        float rowH = kind == 1 ? C * 5.2f : C * 6.4f, gap = C * 0.55f;
+        int n = kind == 0 ? 7 : kind == 1 ? 20 : 5;
+        float yOff = kind == 2 ? helpLinesH + C * 1.2f : 0f;
+        float totalH = yOff + n * (rowH + gap);
+        if (helpScroll > totalH - (listBot - listTop)) helpScroll = Math.max(0, totalH - (listBot - listTop));
+        for (int i = 0; i < 24; i++) { helpRowRects[i].set(0, 0, 0, 0); helpRowIdx[i] = -1; }
+        for (int i = 0; i < n; i++) {
+            float ry = listTop + yOff + i * (rowH + gap) - helpScroll;
+            if (ry + rowH < listTop || ry > listBot) continue;
+            RectF r = helpRowRects[i];
+            r.set(px + C * 1.2f, ry, px + pw - C * 1.2f, ry + rowH);
+            helpRowIdx[i] = kind == 2 ? HELP_BOSS_ORDER[i] : i;
+            rectPx(cv, r.left, r.top, r.width(), r.height(), withAlpha(th().panelDim, 26));
+            rectPx(cv, r.left, r.top, r.width(), Math.max(2f, C * 0.18f), 0x2EFFFFFF);
+            if (kind == 0) {
+                textPx(cv, HELP_SEC[i], r.left + C * 1.4f, r.top + C * 2.9f, C * 1.35f, th().panelText, Paint.Align.LEFT);
+                textPx(cv, HELP_SEC_SUB[i], r.left + C * 1.4f, r.top + C * 5.1f, C * 0.92f, th().panelDim, Paint.Align.LEFT);
+                textPx(cv, ">", r.right - C * 1.6f, r.top + C * 3.6f, C * 1.6f, th().accent, Paint.Align.CENTER);
+            } else if (kind == 1) {
+                rectPx(cv, r.left + C * 0.7f, r.top + C * 0.9f, C * 5.6f, C * 3.4f, i < unlocked ? 0xFF2FA84F : 0xFF5A6272);
+                textPx(cv, (i / 4 + 1) + "-" + (i % 4 + 1), r.left + C * 3.5f, r.top + C * 3.3f, C * 1.25f, 0xFFFFFFFF, Paint.Align.CENTER);
+                textPx(cv, LEVELS[i].name.toUpperCase(Locale.US), r.left + C * 7.2f, r.top + C * 2.5f, C * 1.12f, th().panelText, Paint.Align.LEFT);
+                String meta = CAST_NAMES[designChar(i)] + (LV_REQ[i] >= 0 ? " - NEEDS " + CAST_NAMES[LV_REQ[i]] : "")
+                        + (helpFinaleBoss(i) >= 0 ? " - BOSS" : "");
+                textPx(cv, meta, r.left + C * 7.2f, r.top + C * 4.3f, C * 0.88f, th().panelDim, Paint.Align.LEFT);
+            } else {
+                int b = HELP_BOSS_ORDER[i];
+                textPx(cv, BOSS_NAME[b], r.left + C * 1.4f, r.top + C * 2.9f, C * 1.35f, th().panelText, Paint.Align.LEFT);
+                textPx(cv, BOSS_SUB[b] + " - " + HELP_BOSS_LEVEL[b], r.left + C * 1.4f, r.top + C * 5.1f, C * 0.92f, th().panelDim, Paint.Align.LEFT);
+                textPx(cv, ">", r.right - C * 1.6f, r.top + C * 3.6f, C * 1.6f, th().accent, Paint.Align.CENTER);
+            }
+        }
+    }
+    boolean touchHelp(MotionEvent e, int act) {
+        float x = e.getX(), y = e.getY();
+        if (act == MotionEvent.ACTION_DOWN) { helpDownY = y; helpDragged = false; return true; }
+        if (act == MotionEvent.ACTION_MOVE) {
+            float dy = helpDownY - y;
+            if (Math.abs(dy) > 2) helpDragged = true;
+            helpScroll += dy; helpScrollVel = Math.max(-C * 2.2f, Math.min(C * 2.2f, dy));
+            helpDownY = y;
+            if (helpScroll < 0) helpScroll = 0;
+            return true;
+        }
+        if (act == MotionEvent.ACTION_UP) {
+            if (!helpDragged) {
+                if (btnHelpClose.contains(x, y)) { closeHelp(); return true; }
+                if (helpSection >= 0 && btnHelpBack.contains(x, y)) { helpBack(); return true; }
+                if (btnHelpAct.width() > 0 && btnHelpAct.contains(x, y)) { helpAction(); return true; }
+                int kind = helpSection < 0 ? 0 : helpSection == 4 && helpLevel < 0 ? 1 : helpSection == 5 && helpBoss < 0 ? 2 : -1;
+                if (kind >= 0) {
+                    ensureHelpRects();
+                    for (int i = 0; i < 24; i++) {
+                        if (helpRowIdx[i] < 0 || !helpRowRects[i].contains(x, y)) continue;
+                        int v = helpRowIdx[i];
+                        if (kind == 0) { helpSection = v; }
+                        else if (kind == 1) { helpLevel = v; helpTell = false; }
+                        else { helpBoss = v; }
+                        helpScroll = 0f; helpScrollVel = 0f;
+                        sfx(Snd.TAP); buzzMenu();
+                        return true;
+                    }
+                }
+            }
+            return true;
+        }
+        return true;
     }
 
     /** v0.8 signposts: MAIL (unread count -> notifications panel) and NEXT

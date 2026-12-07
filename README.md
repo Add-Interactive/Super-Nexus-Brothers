@@ -2098,3 +2098,68 @@ already proved every seeded level clearable by its designed hero on
 paper; AUTO is that claim, run live. Where it walls on a real phone
 is a finding about the AI, not the levels — and the card will say
 which level, so it can be reported exactly.
+
+## v2.1 — THE HELP HUB: ABOUT, HINTS, AND THE GEAR PATH (2026-12-07)
+
+Everything Gizmo has been telling Jeff, in the game, in one place
+(Jeff's directive, 2026-12-07 16:46). A **HELP** button now sits in
+the start screen's deck band (the row is five buttons: APPS / INTRO /
+AUTO / HELP / SETTINGS), in the map's top row (HELP / GEAR / CAST /
+SETTINGS), and in the pause menu (**HELP & HINTS**, under GEAR — the
+pause frame grew to fit). All three open the same kit-styled hub,
+with the current hero's portrait as mascot, themed like every other
+panel, scrollable with the same momentum feel as the notifications
+panel, frozen-modal like the GEAR panel, and Back walking out one
+layer at a time. It is deliberately **not** in Safe Mode.
+
+**The seven sections:**
+
+1. **ABOUT THE GAME** — what Mata Bros is (the platformer that is
+   your home screen), the premise, the cast with their one-liners,
+   and the credits, in Jeff's words: *"By Add Interactive Studio —
+   created by Jeffrey Hunt — for the boys."* — plus the line that
+   the game is modelled on his nephews, Nando and Leo.
+2. **CONTROLS** — the whole control language in one list: the pad
+   (variable jump, coyote time, jump buffering), B's shell-first
+   rule, SELECT/START, the ▲-claim for doors and tubes, the
+   long-press app wheel, the swipe rules, and how menus behave.
+3. **THE HEROES** — each hero's ability in numbers, the level that
+   REQUIRES them (from `LV_REQ`), and a play tip.
+4. **THE GEAR PATH** — the centrepiece: the eight pieces in earning
+   order (Spring Soles → Glow Lantern → Magnet Coil → Heart Tank →
+   Aegis Plating → Drift Feather → Furnace Charm → Second-Star
+   Anchor), each with its effect and its source, and the chain made
+   explicit — the Lantern before Voltclaw's dark arena, the Charm
+   answering King Gear's phase-3 vents. The shard economy (4 per
+   zone: 2 vaults, 1 door room, 1 arena nook; tiers at 5/10/15/20)
+   and the tube map (the three world links and the sealed rule) are
+   told in the same path language.
+5. **LEVEL HINTS** — all 20 levels (world number, name, designed
+   hero, NEEDS marker, BOSS marker). Each card opens on the gentle
+   **nudge**; a **TELL ME** button reveals the walkthrough tier —
+   gate solutions, door/vault/shard/nook locations, tube ends, boss
+   plans. Finale cards grow a **BOSS CARD** button that jumps to the
+   boss's own entry. TELL ME state is per-card and session-only:
+   closing the hub re-hides every spoiler. Secrets stay earned-ish.
+6. **THE BOSSES** — the core language once (GOLD = shells only,
+   FLARED = shells + stomps, DARK = nothing; arena checkpoints and
+   the sub-boss stinginess rule), then a card per boss: signature,
+   what to watch for, how to punish it, what it drops.
+7. **GAME SYSTEMS** — stars + par, hearts + hurt, Shells 101,
+   power-ups, the builder in five lines (VERIFY and MB1. codes
+   included), AUTO's two rules, the update cold-boot rule, and the
+   home-screen integrations.
+
+**Facts are grounded, not remembered**: the copy was written from
+the shipped game's own tables (`BOSS_CFG`, `LV_REQ`/`LV_REC`,
+`GEAR_SOURCE`, `levelShardBits`, the authored rooms/vaults/tubes)
+and the design docs, and a new harness — `hidden_files/verify_help.py`
+— cross-checks it mechanically: both tiers exist for all 20 levels,
+every gear entry names the source level `GEAR_SOURCE` declares,
+boss cards match `BOSS_CFG` levels/HP and the drops `GEAR_SOURCE`
+implies, gate-level TELLs name their required hero, the credits are
+verbatim, all three entry points are wired in draw + touch, and no
+help-system function writes prefs or game state. The hub is
+read-only: its only state is view state, and it touches no gameplay
+code path. All nine harnesses pass (gen / ai / migration / enemy
+physics / gear / boot / editor / beatability / help).
