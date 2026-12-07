@@ -374,8 +374,9 @@ public class GameView extends View {
     final RectF btnHome = new RectF(), btnAppsMap = new RectF(), btnBuild = new RectF(), btnDemo = new RectF();
 
     // ---------- v0.5 AUTO-PLAY (AI driver over the same pad inputs) ----------
-    int aiMode = 0;                // 0 off, 1 builder WATCH, 2 map DEMO, 3 ATTRACT, 4 START-SCREEN INTRO
+    int aiMode = 0;                // 0 off, 1 builder WATCH, 2 map DEMO, 3 ATTRACT, 4 START-SCREEN INTRO, 5 AUTO CAMPAIGN
     static final int AI_INTRO = 4;
+    static final int AI_AUTO = 5;
     boolean demoMode = false;      // demo/attract: no unlocks, coins restored on exit
     int aiFails = 0;               // failed attempts this level (pit falls + wipeouts)
     int aiCoinsSave = 0;           // coin snapshot taken when a demo session starts
@@ -384,6 +385,26 @@ public class GameView extends View {
     final List<Float> aiDeathPits = new ArrayList<>();   // pit-start x where the AI fell in
     final List<Float> aiHurtSpots = new ArrayList<>();   // x where the AI took a hit
     long lastTouchMs = System.currentTimeMillis();       // attract idle timer
+
+    // ---------- v2.0 AUTO CAMPAIGN (BUILDER2_DESIGN §4) ----------
+    // The AI sits down and plays the shipped game 1 -> 20, in order, each
+    // level with its designed hero, and reports honestly how far it got.
+    // It is the strictest consumer of the aiMode != 0 gates: gear off,
+    // earning off, session saving off — and it writes NOTHING to game
+    // progress (the one allowed write is auto_best, a statistic about
+    // AUTO itself, §4.5). A level it cannot beat in 5 attempts STOPS the
+    // campaign — AUTO never skips (§4.3).
+    static final long AUTO_CAP_MS = 45L * 60L * 1000L;   // §4.3: 45-minute wall-clock safety cap
+    int autoFrom = 1;              // launch point: 0 = start screen, 1 = world map
+    int autoAttempt = 1;           // current attempt at the current level (1..5)
+    int autoClearedN = 0, autoDeathsN = 0, autoAttemptsN = 0, autoFlawlessN = 0;
+    int autoEnd = 0;               // 0 running, 1 cleared all 20, 2 wall, 3 stopped by the player, 4 time cap
+    int autoWall = -1;             // level index the campaign stopped at (wall / stop / time)
+    int autoSpeed = 1;             // 1x / 2x — 2x is two dt/2 substeps, never dt*2 (§4.4)
+    long autoStartMs = 0, autoElapsedMs = 0;
+    boolean autoCard = false;      // the results card is up (world frozen behind it)
+    final RectF btnAutoStart = new RectF(), btnAutoMap = new RectF(), autoChip = new RectF(),
+            btnAutoAgain = new RectF(), btnAutoDone = new RectF();
 
     // ---------- v0.6 START SCREEN + INTRO CINEMATIC ----------
     // S_LOAD is now a game start screen: it never auto-advances. loadT is the
@@ -2628,8 +2649,13 @@ public class GameView extends View {
      *  reschedule while hidden) and snapshot the session for restore. */
     void onHostPause() {
         hostVisible = false;
+        // v2.0 (§4.6/§4.7): app pause is an AUTO exit path — the campaign
+        // ends (coins restored inside endAuto, results card waiting on
+        // return) and AUTO writes NO session: the pre-AUTO snapshot stays
+        // on disk, so a dead app restores the map/start, never a campaign.
+        if (aiMode == AI_AUTO) endAuto(3);
         if (screen == S_EDIT && edDirty) writeDraftNow();   // v1.8 (§3.13): autosave on pause — an edit survives the app dying
-        saveSession();
+        if (!autoCard) saveSession();
         if (snd != null) snd.stop();
     }
 
@@ -6058,7 +6084,7 @@ public class GameView extends View {
      *  star pop-in) and keep full rate.) */
     boolean modalFrozen() {
         return paused || settingsOpen || sheetApp != null || togglesOpen || wheelOpen
-                || notifOpen || castOpen || hiddenOpen || onboardActive || appsOpen || gearOpen;   // v1.2: the GEAR panel freezes too
+                || notifOpen || castOpen || hiddenOpen || onboardActive || appsOpen || gearOpen || autoCard;   // v1.2: the GEAR panel freezes too (v2.0: + AUTO results card)
     }
 
     int overlaySig() {
@@ -6074,6 +6100,7 @@ public class GameView extends View {
         if (castOpen) s |= 1 << 11;
         if (onboardActive) s |= 1 << 12;
         if (gearOpen) s |= 1 << 13;              // v1.2
+        if (autoCard) s |= 1 << 21;              // v2.0: the AUTO results card is a frozen modal too
         s |= (gearSel + 1) << 14;                // v1.2: a selection change repaints at full rate once
         return s;
     }
@@ -6172,7 +6199,7 @@ public class GameView extends View {
         {
             int sig = overlaySig();
             if (sig != lastOverlaySig) { lastOverlaySig = sig; overlayChangeMs = nowMs0; }
-            if (screen == S_LEVEL && aiMode == 0 && nowMs0 - lastSessionSaveMs > 5000) {
+            if (screen == S_LEVEL && aiMode == 0 && !autoCard && nowMs0 - lastSessionSaveMs > 5000) {   // v2.0 (§4.6): no session writes while the AUTO results card is up either
                 lastSessionSaveMs = nowMs0;
                 saveSession();
             }
@@ -6211,12 +6238,17 @@ public class GameView extends View {
             // freeze play the same way (the level timer lives in updateLevel,
             // so it pauses in menus too, as specced).
             boolean frozen = appsOpen || paused || settingsOpen || cardActive || clearPanel || togglesOpen
-                    || sheetApp != null || hiddenOpen;   // v0.95: the new menus freeze play too
+                    || sheetApp != null || hiddenOpen || autoCard;   // v0.95: the new menus freeze play too (v2.0: + the AUTO results card)
             if (!frozen) {
                 // v0.95: player runs step every frame; self-play steps only
                 // on gate frames (but still DRAWS every frame — see header).
                 if (aiMode == 0) updateLevel(dt);
-                else if (stepWorld) updateLevel(stepDt);
+                else if (stepWorld) {
+                    // v2.0 (§4.4): AUTO at 2x runs two physics substeps of
+                    // dt/2 — never dt*2, which would tunnel at the fall cap.
+                    if (aiMode == AI_AUTO && autoSpeed == 2) { updateLevel(stepDt / 2f); updateLevel(stepDt / 2f); }
+                    else updateLevel(stepDt);
+                }
             }
             if (cardActive) { cardT -= dt; if (cardT <= 0 && !cardBlocked()) cardActive = false; }   // v0.9: a blocked card waits for the right hero
             if (clearPanel) clearT += dt;
@@ -7192,7 +7224,9 @@ public class GameView extends View {
             if (clearArmed && doneT >= 1.0f) { clearPanel = true; clearArmed = false; clearT = 0f; }
             else if (!clearPanel && doneT > 1.8f) {
                 levelDone = false;
-                if (aiMode == AI_INTRO) advanceIntro();                  // v0.6.1 teaser: clear advances the rotation
+                if (autoCard) { /* v2.0: the campaign already ended over this clear (time cap) — the results card owns the screen */ }
+                else if (aiMode == AI_INTRO) advanceIntro();                  // v0.6.1 teaser: clear advances the rotation
+                else if (aiMode == AI_AUTO) autoLevelClear();           // v2.0 (§4.3): campaign clear — tally, next level in order
                 else if (aiMode == 2 || aiMode == 3) advanceDemo();      // demo/attract: rotate on
                 else if (aiMode == 1) { aiMode = 0; testMode = false; if (verifyAiRun) verifyAiLine = "THE AI CLEARED IT IN " + (aiFails + 1) + (aiFails == 0 ? " TRY" : " TRIES"); enterEditor(editLevel); }  // watch: back to builder (v1.9: VERIFY's RUN THE AI reports its tries)
                 else if (testMode) { testMode = false; enterEditor(editLevel); }
@@ -7313,6 +7347,7 @@ public class GameView extends View {
         }
         hearts--;
         heartsLost++;   // v0.7: pit falls count against the clean-run star
+        if (aiMode == AI_AUTO) autoDeathsN++;   // v2.0 (§4.5): the campaign counts every heart lost
         sfx(Snd.PIT);
         buzz(150);      // v0.7: long falling pulse (suppressed in self-play by buzz())
         dropCarriedShell(lastSafeX, lastSafeY);
@@ -7326,6 +7361,7 @@ public class GameView extends View {
         if (hearts <= 0) {
             showToast("DOWN THE PIT! TRY AGAIN");
             hearts = runStartHearts();   // v1.2 G3 (gearOn keeps AI/test at 3)
+            if (aiMode == AI_AUTO) { autoAttemptFail(); return; }                        // v2.0 (§4.3): a wipeout burns the attempt
             if (aiMode == AI_INTRO) advanceIntro();                                      // v0.6.1 teaser: wipeout advances the rotation
             else if (testMode && aiMode < 2) buildCustomRuntime(edObjs, curLevel, edWorldW);   // editor TEST/WATCH
             else if (bossCheckpointRespawn()) { /* v1.1 §5: back to the gate, boss reset */ }
@@ -7408,6 +7444,7 @@ public class GameView extends View {
         }
         hearts--;
         heartsLost++;   // v0.7 star bookkeeping
+        if (aiMode == AI_AUTO) autoDeathsN++;   // v2.0 (§4.5): the campaign counts every heart lost
         sfx(Snd.HURT);
         buzzWave(new long[]{0, 60, 50, 60}, new int[]{0, 220, 0, 220});   // v0.7: double-pulse hurt
         if (aiMode != 0) aiHurtSpots.add(hx);        // v0.5 AI learning: remember the spot
@@ -7417,6 +7454,7 @@ public class GameView extends View {
         for (int i = 0; i < 8; i++) spawnSpark(hx, hy - 2.4f, 0xFFE63946);
         if (hearts <= 0) {
             if (aiMode != 0) aiFails++;
+            if (aiMode == AI_AUTO) { autoAttemptFail(); return; }   // v2.0 (§4.3): a wipeout burns the attempt
             showToast("OUCH! TRY AGAIN");
             hearts = runStartHearts();   // v1.2 G3 (gearOn keeps AI/test at 3)
             if (aiMode == AI_INTRO) advanceIntro();
@@ -7439,8 +7477,21 @@ public class GameView extends View {
      *  (recorded pit falls -> jump earlier; recorded hurt spots -> leap over
      *  instead of stomping). */
     void aiThink(float dt) {
+        // v2.0 (§4.3): AUTO keeps its own books — the 45-minute cap ends
+        // the campaign, and >= 8s without progress (the aiStuckT sampling
+        // below) burns an attempt. The 3-fail rotation under this is for
+        // WATCH / DEMO / INTRO only and must never fire for AUTO.
+        if (aiMode == AI_AUTO) {
+            if (System.currentTimeMillis() - autoStartMs >= AUTO_CAP_MS) {
+                // a clear already in its celebration when the cap lands
+                // still counts — the flag was touched first (§4.3)
+                if (levelDone) autoLevelClear(); else endAuto(4);
+                return;
+            }
+            if (aiStuckT >= 8f) { autoAttemptFail(); return; }
+        }
         // fail limit: 3 failed attempts ends a WATCH, rotates a DEMO onward
-        if (aiFails >= 3) {
+        if (aiFails >= 3 && aiMode != AI_AUTO) {
             if (aiMode == 1) {
                 aiMode = 0; testMode = false;
                 if (verifyAiRun) verifyAiLine = "THE AI COULDN'T FINISH IT — IT GAVE UP AFTER 3 TRIES";
@@ -7812,9 +7863,193 @@ public class GameView extends View {
         showToast("DEMO - LEVEL " + (nx + 1) + " " + LEVELS[nx].name.toUpperCase(Locale.US));
     }
 
+    // ================= v2.0 AUTO CAMPAIGN (§4) =================
+    /** Start the AUTO campaign (§4.2): entered ONLY from the start screen
+     *  or the map. Seeded layouts only (buildSeededRun — a custom file is
+     *  never even loaded), levels 1 -> 20 in order, unlocks ignored, each
+     *  level run by its designed hero (buildSeededRun sets heroChar from
+     *  designChar; the player's char pref is never written). testMode +
+     *  demoMode are set from the first frame (§4.6). */
+    void startAuto(int from) {
+        autoFrom = from;
+        if (introActive) stopIntro();   // §4.2: from the start screen, AUTO replaces the cinematic cleanly
+        aiCoinsSave = coins;
+        aiMode = AI_AUTO; demoMode = true; testMode = true;
+        autoAttempt = 1; autoClearedN = 0; autoDeathsN = 0; autoAttemptsN = 0; autoFlawlessN = 0;
+        autoEnd = 0; autoWall = -1; autoSpeed = 1; autoCard = false;
+        autoStartMs = System.currentTimeMillis(); autoElapsedMs = 0;
+        autoRunLevel(0);
+        screen = S_LEVEL;
+        showToast("AUTO CAMPAIGN - LEVEL 1 OF 20");
+    }
+
+    /** Build (or rebuild) a campaign level: the coin snapshot is restored
+     *  — value AND prefs — on this path too (§4.6: level advance is an
+     *  exit path), the AI's within-level learning is cleared (the
+     *  advanceDemo pattern), and the attempt is counted. */
+    void autoRunLevel(int idx) {
+        coins = aiCoinsSave;
+        prefs.edit().putInt("coins", coins).apply();
+        autoAttemptsN++;
+        aiFails = 0; aiStuckT = 0f; aiThinkT = 0f; aiSampleT = 0f;
+        aiDeathPits.clear(); aiHurtSpots.clear();
+        buildSeededRun(idx);
+        hearts = 3; testMode = true; demoMode = true;
+        aiLastX = hx;
+    }
+
+    /** A wipeout or an 8-second stall burns the attempt (§4.3). Five
+     *  burned attempts STOP the campaign on this level — never a skip:
+     *  skipping would falsify the answer to "can it get through ALL the
+     *  levels?" */
+    void autoAttemptFail() {
+        if (autoAttempt >= 5) { autoWall = curLevel; endAuto(2); return; }
+        autoAttempt++;
+        showToast("AUTO - ATTEMPT " + autoAttempt + " OF 5");
+        autoRunLevel(curLevel);
+    }
+
+    /** A campaign clear: tally it (flawless = attempt 1) and move on in
+     *  order. Clearing Level 20 — King Gear included, via aiBossDrive —
+     *  finishes the campaign. */
+    void autoLevelClear() {
+        autoClearedN++;
+        if (autoAttempt == 1) autoFlawlessN++;
+        if (curLevel >= 19) { autoWall = 19; endAuto(1); return; }
+        autoAttempt = 1;
+        showToast("AUTO CLEARED LEVEL " + (curLevel + 1) + "!");
+        autoRunLevel(curLevel + 1);
+    }
+
+    /** EVERY campaign exit funnels through here (§4.4/§4.6): clear, wall,
+     *  player stop, time cap, app pause. Coins restored (value + prefs),
+     *  pad cleared, results card up over the frozen level. The only pref
+     *  written beyond the coin restore is auto_best (§4.5) — a statistic
+     *  about AUTO itself, read by no progression system.
+     *  NOTE: testMode/demoMode stay LATCHED while the card is up — this
+     *  call can land mid-updateLevel (the time cap fires inside aiThink),
+     *  and the star/unlock gates later in that same call key on testMode.
+     *  dismissAutoCard clears them; a player run clears them itself in
+     *  buildLevel, so they can never leak into real play. */
+    void endAuto(int kind) {
+        autoEnd = kind;
+        autoElapsedMs = System.currentTimeMillis() - autoStartMs;
+        if (kind != 1 && autoWall < 0) autoWall = curLevel;
+        aiMode = 0;
+        coins = aiCoinsSave;
+        prefs.edit().putInt("coins", coins).apply();
+        if (autoClearedN > prefs.getInt("auto_best", 0))
+            prefs.edit().putInt("auto_best", autoClearedN).apply();
+        clearPad();
+        autoCard = true;
+    }
+
+    /** Leave the results card: AGAIN starts a fresh campaign, DONE goes
+     *  back to the launch point. The coin snapshot is restored one last
+     *  time here (§4.6) — even a flag touch in the same frame as endAuto
+     *  cannot leak coins past the card — and the demo/test latches that
+     *  endAuto deliberately kept are released. */
+    void dismissAutoCard(boolean again) {
+        coins = aiCoinsSave;
+        prefs.edit().putInt("coins", coins).apply();
+        autoCard = false;
+        testMode = false; demoMode = false;
+        if (again) { startAuto(autoFrom); return; }
+        if (autoFrom == 0) { screen = S_LOAD; loadT = 0f; startReady = true; introActive = false; aiMode = 0; }
+        else screen = S_MAP;
+    }
+
+    String autoTimeText(long ms) {
+        long s = ms / 1000L;
+        return (s / 60) + ":" + (s % 60 < 10 ? "0" : "") + (s % 60);
+    }
+
+    /** The results card's two buttons (§4.5): AGAIN restarts the campaign
+     *  from Level 1 (there is no resume — a stopped campaign is over);
+     *  DONE returns to wherever AUTO was launched from. */
+    void tapAutoCard(float x, float y) {
+        if (btnAutoAgain.contains(x, y)) { sfx(Snd.TAP); buzzMenu(); dismissAutoCard(true); return; }
+        if (btnAutoDone.contains(x, y)) { sfx(Snd.TAP); buzzMenu(); dismissAutoCard(false); return; }
+    }
+
+    /** v2.0 (§4.2/§4.5): the little gold tag over an AUTO button — "1→20"
+     *  until AUTO has a best run, then "BEST n/20" (AUTO's own statistic,
+     *  the one pref it is allowed to write). */
+    void autoTag(Canvas cv, RectF b) {
+        int best = prefs.getInt("auto_best", 0);
+        String tag = best > 0 ? "BEST " + best + "/20" : "1→20";
+        float tw = C * (tag.length() * 0.72f + 1.4f), th2 = C * 1.5f;
+        float tx = b.centerX() - tw / 2f, ty = b.top - th2 - C * 0.3f;
+        rectPx(cv, tx, ty, tw, th2, 0xFFFFD23F);
+        textPx(cv, tag, b.centerX(), ty + th2 * 0.72f, C * 1.02f, 0xFF5A3400, Paint.Align.CENTER);
+    }
+
+    /** v2.0 (§4.5): the campaign ribbon — level + name + hero, the five
+     *  attempt pips (spent ones dim), elapsed time, the standing stop
+     *  line, and the speed chip at the right end (its pixel rect is the
+     *  hit-test exception in touchEventImpl). Boss banners draw over the
+     *  ribbon briefly, as they do over everything; the boss HP bar steps
+     *  below it while AUTO runs (drawBossBar). */
+    void drawAutoHud(Canvas cv) {
+        rect(cv, 0.3f, 4.95f, COLS - 0.6f, 3.15f, 0xD8101420);
+        rect(cv, 0.3f, 4.95f, COLS - 0.6f, 0.28f, 0xFF2EC4B6);
+        drawCharFigure(cv, heroChar, 2.5f, 7.95f, 2.7f, true);
+        text(cv, "AUTO " + (curLevel + 1) + "/20 - " + LEVELS[curLevel].name.toUpperCase(Locale.US)
+                + " - " + CAST_NAMES[heroChar], 4.6f, 6.35f, 1.15f, 0xFFFFFFFF, Paint.Align.LEFT);
+        for (int i = 0; i < 5; i++)
+            rect(cv, 4.6f + i * 1.15f, 6.85f, 0.85f, 0.85f, i < autoAttempt - 1 ? 0xFF4A5468 : 0xFFFFD23F);
+        text(cv, "ATTEMPT " + autoAttempt + "/5    TIME " + autoTimeText(System.currentTimeMillis() - autoStartMs)
+                + "    TOUCH ANYWHERE TO STOP", 10.6f, 7.62f, 0.92f, 0xFF9FD8FF, Paint.Align.LEFT);
+        autoChip.set((COLS - 5.6f) * C, 5.25f * C, (COLS - 0.9f) * C, 7.8f * C);
+        rect(cv, COLS - 5.6f, 5.25f, 4.7f, 2.55f, autoSpeed == 2 ? 0xFFFFD23F : 0xFF2EC4B6);
+        text(cv, autoSpeed + "x", COLS - 3.25f, 7.3f, 1.5f, 0xFF10131A, Paint.Align.CENTER);
+    }
+
+    /** v2.0 (§4.5): the results card — kit-framed, mascot-delivered, and
+     *  always carrying the integrity line. A wall is reported as an
+     *  AI-skill finding ("THIS ONE NEEDS A HUMAN"), never blamed on the
+     *  level: the seeded levels are budget-proven clearable (§5). */
+    void drawAutoCard(Canvas cv) {
+        rectPx(cv, 0, 0, W, H, 0xB3000000);
+        float px = W * 0.06f, pw = W * 0.88f, py = H * 0.12f, ph = C * 35f;
+        drawPanelFrame(cv, px, py, pw, ph, "AUTO CAMPAIGN");
+        drawCharFigure(cv, heroChar, (px + C * 5.4f) / C, (py + C * 11.4f) / C, 5.6f, true);
+        String head = autoEnd == 1 ? "AUTO CLEARED ALL 20!"
+                : autoEnd == 2 ? "AUTO STOPPED AT LEVEL " + (autoWall + 1)
+                : autoEnd == 4 ? "TIME - AUTO RESTS"
+                : "STOPPED BY YOU AT LEVEL " + (autoWall + 1);
+        textPx(cv, head, px + C * 9.4f, py + C * 8.2f, C * 1.85f, 0xFFFFD23F, Paint.Align.LEFT);
+        float ly = py + C * 14.6f;
+        textPx(cv, "LEVELS CLEARED " + autoClearedN + "/20", W / 2f, ly, C * 1.45f, th().panelText, Paint.Align.CENTER);
+        ly += C * 2.5f;
+        textPx(cv, "ATTEMPTS " + autoAttemptsN + "    DEATHS " + autoDeathsN + "    FLAWLESS " + autoFlawlessN,
+                W / 2f, ly, C * 1.3f, th().panelText, Paint.Align.CENTER);
+        ly += C * 2.5f;
+        textPx(cv, "TOTAL TIME " + autoTimeText(autoElapsedMs), W / 2f, ly, C * 1.3f, th().panelText, Paint.Align.CENTER);
+        ly += C * 2.9f;
+        if (autoEnd == 2) {
+            textPx(cv, "LEVEL " + (autoWall + 1) + " - " + LEVELS[autoWall].name.toUpperCase(Locale.US) + ": 5 ATTEMPTS.",
+                    W / 2f, ly, C * 1.25f, 0xFFFF9F1C, Paint.Align.CENTER);
+            ly += C * 2.2f;
+            textPx(cv, "THIS ONE NEEDS A HUMAN.", W / 2f, ly, C * 1.45f, 0xFFFF9F1C, Paint.Align.CENTER);
+            ly += C * 2.7f;
+        }
+        int best = prefs.getInt("auto_best", 0);
+        if (best > 0) {
+            textPx(cv, "AUTO BEST: " + best + "/20", W / 2f, ly, C * 1.15f, th().panelDim, Paint.Align.CENTER);
+            ly += C * 2.2f;
+        }
+        textPx(cv, "AUTO RAN UNGEARED - NO DOORS, CHESTS OR WARPS.", W / 2f, ly, C * 1.05f, th().panelDim, Paint.Align.CENTER);
+        ly += C * 2.1f;
+        textPx(cv, "AUTO SAVES NOTHING - YOUR PROGRESS IS UNTOUCHED.", W / 2f, ly, C * 1.15f, 0xFF2EC4B6, Paint.Align.CENTER);
+        pixelButton(cv, btnAutoAgain, px + C * 1.2f, py + ph - C * 5.4f, pw * 0.42f, C * 3.8f, "AGAIN", 0xFF2EC4B6, 0xFF06231F);
+        pixelButton(cv, btnAutoDone, px + pw - C * 1.2f - pw * 0.42f, py + ph - C * 5.4f, pw * 0.42f, C * 3.8f, "DONE", th().accent2, th().inkOnAccent);
+    }
+
     /** Any touch (or Back) ends an auto-play session immediately. */
     void exitAi() {
         if (aiMode == AI_INTRO) return;   // v0.6: the start-screen intro ends via stopIntro() (START tap)
+        if (aiMode == AI_AUTO) { endAuto(3); return; }   // v2.0 (§4.4): stopping is not failure — the results card tells the story
         if (aiMode == 1) {
             aiMode = 0; testMode = false;
             enterEditor(editLevel);
@@ -8951,6 +9186,16 @@ public class GameView extends View {
         }
         int idx = e.getActionIndex();
         lastTouchMs = System.currentTimeMillis();          // attract idle timer
+        if (autoCard && screen == S_LEVEL) {   // v2.0: the AUTO results card owns the stream
+            if (act == MotionEvent.ACTION_UP) tapAutoCard(e.getX(), e.getY());
+            return true;
+        }
+        if (aiMode == AI_AUTO && screen == S_LEVEL && act == MotionEvent.ACTION_DOWN
+                && autoChip.contains(e.getX(), e.getY())) {
+            autoSpeed = autoSpeed == 1 ? 2 : 1;   // v2.0 (§4.4): the speed chip is the ONE touch that doesn't stop the campaign (hit-tested before the stop-anywhere rule)
+            sfx(Snd.TAP);
+            return true;
+        }
         if (aiMode != 0 && screen == S_LEVEL && act == MotionEvent.ACTION_DOWN) {
             exitAi();                                       // any touch ends auto-play
             return true;
@@ -10148,6 +10393,7 @@ public class GameView extends View {
         if (btnAppsMap.contains(x, y)) { appsOpen = true; appScroll = 0; return; }
         if (btnBuild.contains(x, y)) { enterEditor(Math.min(Math.max(curLevel, 0), 19)); return; }
         if (btnDemo.contains(x, y)) { startDemo(Math.min(Math.max(unlocked - 1, 0), 19), 2); return; }
+        if (btnAutoMap.contains(x, y)) { sfx(Snd.TAP); buzzMenu(); startAuto(1); return; }   // v2.0 (§4.2)
         for (int i = 0; i < 20; i++) {
             float ddx = x - nodeX[i], ddy = y - nodeY[i];
             if (ddx * ddx + ddy * ddy <= (C * 2.6f) * (C * 2.6f)) {
@@ -10258,6 +10504,7 @@ public class GameView extends View {
         if (notifOpen) { notifOpen = false; return true; }       // v0.8
         if (settingsOpen) { settingsOpen = false; dragSlider = -1; saveSettings(); return true; }   // v0.7
         if (appsOpen) { closeAppsMenu(); return true; }   // v0.8: Back also cancels a dock pick (v0.95: and drops the search keyboard)
+        if (autoCard) { dismissAutoCard(false); return true; }   // v2.0: Back leaves the AUTO results card like DONE
         if (aiMode != 0 && screen == S_LEVEL) { exitAi(); return true; }   // v0.5: Back ends auto-play too
         if (screen == S_LEVEL) {
             if (clearPanel) { clearPanel = false; levelDone = false; screen = S_MAP; return true; }   // v0.7
@@ -11748,6 +11995,14 @@ public class GameView extends View {
             return;
         }
         if (btnStartApps.contains(x, y)) { appsOpen = true; appScroll = 0; appScrollVel = 0; return; }
+        if (btnAutoStart.contains(x, y)) {
+            // v2.0 (§4.2): if the intro cinematic is running, the first tap
+            // ends it (the standing any-touch rule) — the second starts AUTO.
+            if (introActive) { stopIntro(); return; }
+            sfx(Snd.TAP); buzzMenu();
+            startAuto(0);
+            return;
+        }
         if (btnIntro.contains(x, y)) { if (!introActive) startIntro(); }
     }
 
@@ -11881,7 +12136,7 @@ public class GameView extends View {
             int shimmer = 200 + (int) (55 * Math.sin(time * 7f));
             textPx(cv, "LOADING...", W / 2f, by + C * 4.8f, C * 1.5f,
                     Color.argb(255, shimmer, shimmer, shimmer), Paint.Align.CENTER);
-            btnStart.set(0, 0, 0, 0); btnStartApps.set(0, 0, 0, 0); btnIntro.set(0, 0, 0, 0); btnSettings.set(0, 0, 0, 0);
+            btnStart.set(0, 0, 0, 0); btnStartApps.set(0, 0, 0, 0); btnIntro.set(0, 0, 0, 0); btnSettings.set(0, 0, 0, 0); btnAutoStart.set(0, 0, 0, 0);
         } else {
             float pulse = 1f + 0.018f * (float) Math.sin(time * 3.2f);
             float sw = W * 0.56f * pulse, sh = C * 4.2f;
@@ -11905,9 +12160,11 @@ public class GameView extends View {
             kitCursor(cv, (W - sw) / 2f - C * 3.4f, startY + sh / 2f);   // v1.0 kit cursor on START
             pixelButton(cv, btnStart, (W - sw) / 2f, startY, sw, sh, "START", th().accent2, th().inkOnAccent);
             float row2Y = startY + sh + deckH * 0.045f, row2H = C * 3.3f;
-            pixelButton(cv, btnStartApps, W * 0.06f, row2Y, W * 0.27f, row2H, "APPS", th().accent, th().inkOnAccent);
-            pixelButton(cv, btnIntro, W * 0.365f, row2Y, W * 0.27f, row2H, introActive ? "INTRO ON" : "INTRO", 0xFF7A5AE0, 0xFFFFFFFF);
-            pixelButton(cv, btnSettings, W * 0.69f, row2Y, W * 0.25f, row2H, "SETTINGS", th().deckInk, 0xFFFFFFFF);   // v0.97: gear moved into the band too
+            pixelButton(cv, btnStartApps, W * 0.06f, row2Y, W * 0.20f, row2H, "APPS", th().accent, th().inkOnAccent);
+            pixelButton(cv, btnIntro, W * 0.28f, row2Y, W * 0.20f, row2H, introActive ? "INTRO ON" : "INTRO", 0xFF7A5AE0, 0xFFFFFFFF);
+            pixelButton(cv, btnAutoStart, W * 0.50f, row2Y, W * 0.20f, row2H, "AUTO", 0xFF2EC4B6, 0xFF06231F);   // v2.0 (§4.2): the campaign, beside APPS / INTRO
+            autoTag(cv, btnAutoStart);
+            pixelButton(cv, btnSettings, W * 0.72f, row2Y, W * 0.22f, row2H, "SETTINGS", th().deckInk, 0xFFFFFFFF);   // v0.97: gear moved into the band too
             // v0.8 dock bar, now under the buttons inside the band
             float dockS = Math.min(C * 3.0f, deckH * 0.20f);
             float dockY = row2Y + row2H + deckH * 0.04f;
@@ -12033,10 +12290,12 @@ public class GameView extends View {
         // v0.8: the favorite DOCK bar sits above the map's button row
         layoutDockRow(dockBarRects, W / 2f, H - C * 10.6f, C * 3.3f);
         drawDockRow(cv, dockBarRects, 1);
-        pixelButton(cv, btnHome, W * 0.02f, H - C * 5.2f, W * 0.225f, C * 3.6f, "SET AS HOME", th().accent, th().inkOnAccent);
-        pixelButton(cv, btnBuild, W * 0.2625f, H - C * 5.2f, W * 0.225f, C * 3.6f, "BUILD", th().btnWarn, 0xFFFFFFFF);
-        pixelButton(cv, btnDemo, W * 0.505f, H - C * 5.2f, W * 0.225f, C * 3.6f, "DEMO", 0xFF7A5AE0, 0xFFFFFFFF);
-        pixelButton(cv, btnAppsMap, W * 0.7475f, H - C * 5.2f, W * 0.225f, C * 3.6f, "ALL APPS", th().accent2, th().inkOnAccent);
+        pixelButton(cv, btnHome, W * 0.01f, H - C * 5.2f, W * 0.20f, C * 3.6f, "SET AS HOME", th().accent, th().inkOnAccent);
+        pixelButton(cv, btnBuild, W * 0.225f, H - C * 5.2f, W * 0.17f, C * 3.6f, "BUILD", th().btnWarn, 0xFFFFFFFF);
+        pixelButton(cv, btnDemo, W * 0.41f, H - C * 5.2f, W * 0.17f, C * 3.6f, "DEMO", 0xFF7A5AE0, 0xFFFFFFFF);
+        pixelButton(cv, btnAutoMap, W * 0.595f, H - C * 5.2f, W * 0.17f, C * 3.6f, "AUTO", 0xFF2EC4B6, 0xFF06231F);   // v2.0 (§4.2): beside DEMO, distinct colour + tag so it never reads as DEMO
+        autoTag(cv, btnAutoMap);
+        pixelButton(cv, btnAppsMap, W * 0.78f, H - C * 5.2f, W * 0.20f, C * 3.6f, "ALL APPS", th().accent2, th().inkOnAccent);
         pixelButton(cv, btnSettings, W * 0.795f, C * 0.7f, W * 0.185f, C * 3.0f, "SETTINGS", th().deckInk, 0xFFFFFFFF);   // v0.7 gear
         pixelButton(cv, btnCast, W * 0.575f, C * 0.7f, W * 0.20f, C * 3.0f, "CAST", 0xFF7A5AE0, 0xFFFFFFFF);   // v0.9
         pixelButton(cv, btnGearMap, W * 0.355f, C * 0.7f, W * 0.20f, C * 3.0f, "GEAR", 0xFFFFD23F, 0xFF20180A);   // v1.2
@@ -13052,6 +13311,7 @@ public class GameView extends View {
             rectPx(cv, 0, 0, W, viewH, Color.argb((int) (0xC8 * teaserVeil), 4, 6, 16));
         if (aiMode == 1) text(cv, "AUTO-PLAY WATCH - TOUCH TO STOP", COLS / 2f, 6.6f, 1.2f, 0xFF2EC4B6, Paint.Align.CENTER);
         else if (aiMode == 3) text(cv, "TEASER - WORLD " + (curLevel / 4 + 1) + "-" + (curLevel % 4 + 1) + " - " + LEVELS[curLevel].name.toUpperCase(Locale.US) + " - " + CAST_NAMES[designChar(curLevel)] + " - TOUCH TO PLAY", COLS / 2f, 6.6f, 1.0f, 0xFF2EC4B6, Paint.Align.CENTER);
+        else if (aiMode == AI_AUTO) drawAutoHud(cv);   // v2.0 (§4.5): the campaign ribbon replaces the caption
         else if (aiMode >= 2) text(cv, "DEMO - TOUCH TO PLAY", COLS / 2f, 6.6f, 1.2f, 0xFF2EC4B6, Paint.Align.CENTER);
         else if (testMode) text(cv, "TEST MODE", COLS / 2f, 6.6f, 1.2f, 0xFFFF9F1C, Paint.Align.CENTER);
         drawDeck(cv);
@@ -13061,6 +13321,7 @@ public class GameView extends View {
         if (clearPanel) drawClear(cv);
         if (paused) drawPause(cv);
         if (gearOpen) drawGearPanel(cv);   // v1.2: over the pause menu when opened from it
+        if (autoCard) drawAutoCard(cv);    // v2.0: the AUTO results card, topmost in the level
     }
 
     /** v1.1 (BOSS_DESIGN §6.1): the boss HP bar — nine gear-tooth segments
@@ -13070,7 +13331,7 @@ public class GameView extends View {
      *  bar steps down a row so the two never collide. */
     void drawBossBar(Canvas cv) {
         if (!boss.present || !boss.active || boss.dead) return;
-        float y = bossBannerT > 0 ? 8.55f : aiMode != 0 ? 7.35f : 5.95f;   // aiMode: step under the TEASER/AUTO caption
+        float y = bossBannerT > 0 ? 8.55f : aiMode == AI_AUTO ? 8.85f : aiMode != 0 ? 7.35f : 5.95f;   // aiMode: step under the TEASER/AUTO caption (v2.0: AUTO's ribbon is taller — step under it)
         int ph = bossPhase();
         // v1.4: the bar scales to the boss's HP (§2.0); the king keeps his
         // phase colours, the subs wear their own (thicket green / capacitor teal)

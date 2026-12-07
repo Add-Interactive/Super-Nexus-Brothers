@@ -2045,3 +2045,56 @@ holds.
 **Coming next (not in this build)**: P3 / v2.0 — the AUTO campaign:
 pick AUTO on the map and a designed hero attempts the whole game
 level by level, stopping honestly at the first level it can't beat.
+
+## v2.0 — AUTO CAMPAIGN (2026-12-07)
+
+The AI sits down and plays the whole game. Tap **AUTO** — on the
+start screen beside APPS / INTRO, or on the world map beside DEMO
+(teal, with a gold "1→20" tag, so it never reads as DEMO) — and the
+campaign runs the shipped game in order, Level 1 to Level 20, each
+level played by the hero it was designed for, all five bosses fought
+with the same phase-aware boss AI the teasers use. Locked levels are
+played too: AUTO is a demonstration, not a progression.
+
+**The two rules, plainly:**
+
+1. **AUTO stops at a level it cannot beat — it never skips.** Each
+   level gets 5 attempts; a wipeout, or 8 seconds with no progress,
+   burns one. Run out and the campaign ends there, and the results
+   card names the level and says so: *"THIS ONE NEEDS A HUMAN."* A
+   45-minute safety cap ends a runaway campaign the same honest way.
+2. **AUTO saves nothing.** It plays under the demo/test latches from
+   the first frame, its coins are snapshotted and restored on every
+   way out (clearing a level, stopping, hitting the wall, the app
+   pausing), and it cannot earn unlocks, stars, gear, shards or warp
+   discoveries — those systems are closed to it by the same gates
+   that keep the teasers honest. It never uses doors, tubes or
+   chests, so it runs every level **ungeared**, exactly as the game
+   was designed to be beaten. The results card says all of this,
+   ending with the line that matters: **"AUTO SAVES NOTHING — YOUR
+   PROGRESS IS UNTOUCHED."** The single thing AUTO ever writes is
+   its own best score (`auto_best`, shown on the AUTO buttons as
+   "BEST n/20") — a statistic about AUTO, not about you.
+
+**While it runs**: a ribbon across the level shows the level and
+hero, five attempt pips, and the clock. Tap the **1x/2x chip** to
+double the speed (two half-steps per frame — the physics are
+identical, just twice as often); tap **anywhere else** (or press
+Back) to stop — stopping is not failing, and the results card still
+appears with the run's numbers: levels cleared, attempts, deaths,
+flawless levels, total time. There is no resume: a stopped campaign
+is over, and AGAIN starts a fresh one from Level 1. If the app is
+put away mid-campaign, the campaign ends cleanly and your last
+pre-AUTO place is what comes back — AUTO leaves no half-finished
+state behind.
+
+**Verification**: verify_ai gains the §4 integrity assertions
+(seeded-only builds, latched gates, coin restore on every exit
+path, no progression or session writes reachable from AUTO, the
+5 / 8s / 45-min constants, substep 2x, the chip-before-stop touch
+order) and all eight harnesses pass — gen / ai / migration / enemy
+physics / gear / boot / editor / beatability. The beatability gate
+already proved every seeded level clearable by its designed hero on
+paper; AUTO is that claim, run live. Where it walls on a real phone
+is a finding about the AI, not the levels — and the card will say
+which level, so it can be reported exactly.
