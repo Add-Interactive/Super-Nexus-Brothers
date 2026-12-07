@@ -281,8 +281,9 @@ public class GameView extends View {
     }
 
     // ---------- library ----------
-    static final int CAT_LAND = 0, CAT_BLOCKS = 1, CAT_HAZ = 2, CAT_ENEMY = 3, CAT_DECOR = 4, CAT_APPS = 5, CAT_SPECIAL = 6;
-    static final String[] CAT_NAMES = {"LAND", "BLOCKS", "HAZARDS", "ENEMIES", "DECOR", "APPS", "SPECIAL"};
+    static final int CAT_LAND = 0, CAT_BLOCKS = 1, CAT_HAZ = 2, CAT_ENEMY = 3, CAT_DECOR = 4, CAT_APPS = 5, CAT_SPECIAL = 6,
+            CAT_STAMPS = 7;   // v1.9 (Builder 2.0 P2, §3.5): prefab chunks — not LibItems, the tray draws stamp tiles instead
+    static final String[] CAT_NAMES = {"LAND", "BLOCKS", "HAZARDS", "ENEMIES", "DECOR", "APPS", "SPECIAL", "STAMPS"};
     static class LibItem { int cat, type, variant, w; String name; }
     static final List<LibItem> LIB = new ArrayList<>();
     static LibItem li(int cat, int type, int variant, int w, String name) {
@@ -1229,6 +1230,1007 @@ public class GameView extends View {
             edBtnLibClose = new RectF();
     boolean miniDrag = false;
 
+    // ================= v1.9 BUILDER 2.0 P2 (§3.5/§3.7/§3.8/§3.9/§3.11/§3.12) =================
+    final RectF edBtnSettings = new RectF(), edTitleRect = new RectF(), edBtnVerify = new RectF();
+    String edTitleText() {
+        String nm = edMeta != null && !edMeta.name.isEmpty() ? edMeta.name.toUpperCase(Locale.US)
+                : LEVELS[editLevel].name.toUpperCase(Locale.US);
+        return (editLevel + 1) + " " + nm + (customSet.contains(editLevel) ? " *" : "");
+    }
+    // ---- TEST FROM HERE (§3.7): session-only spawn override ----
+    boolean edTestHeld = false, edTestLpFired = false; long edTestDownMs = 0;
+    boolean spawnPlacing = false, testSpawnSet = false;
+    int spawnRoom = -1; float spawnX = 0f, spawnY = 0f;
+    // ---- STAMPS (§3.5) ----
+    int stampArmed = -1;
+    static class StampDef {
+        final String name, tip; final List<LObj> objs; final float minDx, spanW, up;
+        StampDef(String n, String t, List<LObj> o, float mn, float sw, float up) {
+            name = n; tip = t; objs = o; minDx = mn; spanW = sw; this.up = up;
+        }
+    }
+    static LObj so(int type, float dx, float dy, int variant, int w, float rng) {
+        LObj o = new LObj(type, dx, dy); o.variant = variant; o.w = w; o.rng = rng; return o;
+    }
+    static final List<StampDef> STAMPS = buildStamps();
+    static List<StampDef> buildStamps() {
+        List<StampDef> out = new ArrayList<>();
+        { List<LObj> o = new ArrayList<>();
+          o.add(so(O_PLAT, 0.5f, -4.2f, 6, 4, 0)); o.add(so(O_PLAT, 5.5f, -4.2f, 6, 4, 0));
+          o.add(so(O_COIN, 3, -5.8f, 0, 1, 0)); o.add(so(O_COIN, 5, -5.8f, 0, 1, 0)); o.add(so(O_COIN, 7, -5.8f, 0, 1, 0));
+          out.add(new StampDef("PIT AID — CHAIN", "CHAIN SET! HOP THE PLATFORMS — MOVE IT OVER ANY PIT", o, 0, 10, 5.8f)); }
+        { List<LObj> o = new ArrayList<>();
+          o.add(so(O_MOVING, 2, -3.2f, 0, 6, 0));
+          o.add(so(O_COIN, 3, -5, 0, 1, 0)); o.add(so(O_COIN, 5, -5, 0, 1, 0)); o.add(so(O_COIN, 7, -5, 0, 1, 0));
+          out.add(new StampDef("PIT AID — FERRY", "FERRY SET! RIDE IT ACROSS — IT SWEEPS 6 CELLS EACH WAY", o, 0, 10, 5)); }
+        { List<LObj> o = new ArrayList<>();
+          o.add(so(O_STAIRS, 0, 0, 0, 6, 0)); o.add(so(O_PLAT, -2, -3.4f, 6, 12, 0));
+          o.add(so(O_COIN, 1, -5.2f, 0, 1, 0)); o.add(so(O_COIN, 3, -5.2f, 0, 1, 0)); o.add(so(O_COIN, 5, -5.2f, 0, 1, 0));
+          out.add(new StampDef("STAIR SET", "STAIRS + BRIDGE! CLIMB UP, CROSS OVER", o, -2, 12, 5.2f)); }
+        { List<LObj> o = new ArrayList<>();
+          o.add(so(O_GROUND, 0, 0, 0, 5, 0)); o.add(so(O_TUBE, 1, 0, 1, 3, 0));
+          o.add(so(O_GROUND, 12, 0, 0, 5, 0)); o.add(so(O_TUBE, 13, 0, 1, 3, 0));
+          out.add(new StampDef("TUBE PAIR", "TUBE PAIR! SAME VARIANT = PARTNERS — TAP ▲ ON ONE TO RIDE", o, 0, 17, 4)); }
+        { List<LObj> o = new ArrayList<>();
+          o.add(so(O_SPRING, 0, 0, 0, 3, 0));
+          o.add(so(O_PLAT, -1, -11.5f, 1, 8, 0)); o.add(so(O_PLAT, 6, -16.5f, 1, 8, 0)); o.add(so(O_PLAT, 13, -21, 1, 12, 0));
+          o.add(so(O_SHARD, 18, -21, 0, 2, 0));
+          o.add(so(O_COIN, 1.5f, -6, 0, 1, 0)); o.add(so(O_COIN, 1.5f, -11, 0, 1, 0)); o.add(so(O_COIN, 1.5f, -15.5f, 0, 1, 0));
+          out.add(new StampDef("VAULT STARTER", "VAULT SET! BOUNCE THE SPRING, CLIMB THE PLATS, CLAIM THE SHARD", o, -1, 26, 21)); }
+        { List<LObj> o = new ArrayList<>();
+          o.add(so(O_GROUND, 0, 0, 0, 44, 0));
+          o.add(so(O_SOLID, 2, -3, 0, 3, 0)); o.add(so(O_SOLID, 4, -3, 0, 3, 0)); o.add(so(O_SOLID, 4, -6, 0, 3, 0));
+          o.add(so(O_PLAT, 7, -6.8f, 1, 7, 0));
+          o.add(so(O_SOLID, 40, -3, 0, 3, 0)); o.add(so(O_SOLID, 37, -3, 0, 3, 0)); o.add(so(O_SOLID, 37, -6, 0, 3, 0));
+          o.add(so(O_PLAT, 30, -6.8f, 1, 7, 0));
+          o.add(so(O_SOLID, 44, -3, 0, 3, 0)); o.add(so(O_SOLID, 44, -6, 0, 3, 0)); o.add(so(O_SOLID, 44, -9, 0, 3, 0));
+          out.add(new StampDef("ARENA SHELL", "ARENA SHELL! A FIGHT PIT WITH PERCHES — CUSTOMS GET NO BOSS, SO STOCK IT WITH ENEMIES", o, 0, 47, 9)); }
+        { List<LObj> o = new ArrayList<>();
+          float[] dys = {-2, -4, -5.5f, -6, -5.5f, -4, -2};
+          for (int i = 0; i < 7; i++) o.add(so(O_COIN, i * 2, dys[i], 0, 1, 0));
+          out.add(new StampDef("COIN ARC", "COIN ARC! A RAINBOW OF COINS — ARC IT OVER A JUMP", o, 0, 13, 6)); }
+        return out;
+    }
+    int stampIndexAt(float x, float y) {
+        float box = itemBox(), gap = C * 0.8f;
+        float ix = C * 0.7f - trayScroll;
+        for (int i = 0; i < STAMPS.size(); i++) {
+            if (x >= ix && x <= ix + box && y >= trayStripY() && y <= trayStripY() + box) return i;
+            ix += box + gap;
+        }
+        return -1;
+    }
+    /** The stamp origin (its ground-line cell) for a tapped cell, clamped
+     *  so the whole chunk lands inside the edited space. */
+    float[] stampOrigin(StampDef d, float cx, float cy) {
+        float ox = Math.max(-d.minDx, Math.min(edWorldW - d.minDx - d.spanW, snap(cx)));
+        float oy = Math.max(d.up + 2, Math.min(rows - 2, snap(cy)));
+        return new float[]{ox, oy};
+    }
+    /** Placement (§3.5): the stamp expands to ordinary objects — one undo
+     *  step, the placed group becomes the selection, nothing about the
+     *  JSON changes (a stamp is just objects). */
+    void placeStamp(int si, float cx, float cy) {
+        StampDef d = STAMPS.get(si);
+        float[] or = stampOrigin(d, cx, cy);
+        pushUndo();
+        clearEdSel();
+        for (LObj s : d.objs) {
+            LObj o = s.copy(); o.x += or[0]; o.y += or[1];
+            if (o.type == O_GROUND) o.y = groundY;
+            edObjs.add(o);
+            edSelSet.add(edObjs.size() - 1);
+        }
+        edSel = edObjs.size() - 1;
+        markDirty(); edTap(); editorRebuild();
+        showToast(d.tip);
+    }
+    void drawStampPreview(Canvas cv, StampDef d, float bx, float by, float box) {
+        float minX = 1e9f, minY = 1e9f, maxX = -1e9f, maxY = -1e9f;
+        List<float[]> boxes = new ArrayList<>();
+        for (LObj s : d.objs) {
+            LObj t = s.copy(); t.x = s.x; t.y = s.y + 24;   // lift into positive space for bboxOf
+            float[] bb = bboxOf(t);
+            boxes.add(bb);
+            minX = Math.min(minX, bb[0]); minY = Math.min(minY, bb[1]);
+            maxX = Math.max(maxX, bb[0] + bb[2]); maxY = Math.max(maxY, bb[1] + bb[3]);
+        }
+        float fit = Math.max(maxX - minX, maxY - minY) + 1.2f;
+        float sc = (box * 0.92f) / (fit * C);
+        cv.save();
+        cv.clipRect(bx, by, bx + box, by + box);
+        cv.translate(bx + box / 2f, by + box / 2f);
+        cv.scale(sc, sc);
+        cv.translate(-(minX + maxX) / 2f * C, -(minY + maxY) / 2f * C);
+        for (LObj s : d.objs) { LObj t = s.copy(); t.y = s.y + 24; drawObjStandalone(cv, t); }
+        cv.restore();
+    }
+    // ---- TEST FROM HERE (§3.7) ----
+    /** The surface a spawn marker drops to: the highest standable top at
+     *  or below the tapped cell, within 12 cells (the checker's own
+     *  surface extraction, so the editor and VERIFY agree). */
+    float spawnSurfaceAt(List<LObj> objs, float cx, float cy) {
+        List<float[]> sp = new ArrayList<>(), cl = new ArrayList<>();
+        List<VSurf> surfs = verifySurfaces(objs, sp, cl);
+        float best = Float.NaN;
+        for (VSurf s : surfs) {
+            float topY = groundY - s.h;
+            if (cx >= s.x0 - 0.5f && cx <= s.x1 + 0.5f && topY >= cy - 0.01f && topY <= cy + 12f)
+                if (Float.isNaN(best) || topY < best) best = topY;
+        }
+        return best;
+    }
+    void setSpawnMarker(float cx, float cy) {
+        float sy = spawnSurfaceAt(edObjs, cx, cy);
+        if (Float.isNaN(sy)) { showToast("NO GROUND BELOW — PICK ANOTHER SPOT"); sfx(Snd.BUMP); return; }
+        spawnRoom = edRoomMode ? edRoomId : -1;
+        spawnX = cx; spawnY = sy;
+        testSpawnSet = true; spawnPlacing = false;
+        edTap();
+        showToast("SPAWN SET — TAP TEST TO PLAY FROM HERE");
+    }
+    /** Apply the spawn override AFTER a TEST/WATCH build. Session-only:
+     *  the level file is never touched (§3.7). */
+    boolean applySpawn() {
+        if (!testSpawnSet) return true;
+        if (spawnRoom >= 0) {
+            DoorR target = null;
+            for (DoorR d : doors) if (!d.exit && d.roomId == spawnRoom) { target = d; break; }
+            if (target == null) return false;
+            enterRoom(target);
+            hx = roomX0 + spawnX; hy = spawnY;
+        } else {
+            hx = spawnX; hy = spawnY;
+        }
+        prevHy = hy; hvx = 0; hvy = 0; hOnGround = true; standPlat = null;
+        lastSafeX = hx; lastSafeY = hy;
+        camX = inRoom ? roomX0 : Math.max(0, Math.min(Math.max(0, worldW - COLS), hx - COLS * 0.40f));
+        return true;
+    }
+    // ---- SETTINGS (§3.9) ----
+    boolean edSettingsOpen = false;
+    String settingsHint = "EVERY ROW IS OPTIONAL — DEFAULT KEEPS THE SLOT'S OWN.";
+    final RectF setNameRow = new RectF(), setParRow = new RectF(),
+            setBtnDup = new RectF(), setBtnDel = new RectF(), setBtnExport = new RectF(), setBtnClose = new RectF();
+    boolean parDragging = false;
+    public void onLevelNameText(String s) {
+        if (!edSettingsOpen) return;
+        String clean = s == null ? "" : s.trim();
+        if (clean.length() > 24) clean = clean.substring(0, 24);
+        edMeta.name = clean;
+        markDirty(); edTap();
+        settingsHint = clean.isEmpty() ? "NAME CLEARED — THE SLOT'S NAME SHOWS AGAIN."
+                : "NAMED! THE MAP, THE CARD AND THE PICKER ALL SAY IT.";
+        showToast(clean.isEmpty() ? "NAME CLEARED" : "LEVEL NAMED: " + clean.toUpperCase(Locale.US));
+    }
+    // ---- PICKER (§3.11) + IMPORT (§3.12) ----
+    boolean pickerOpen = false;
+    int pickerMode = 0;              // 0 open a level, 1 duplicate target, 2 import target
+    int pickerSource = -1;
+    int pickerDownIdx = -1; long pickerDownMs = 0; boolean pickerLpFired = false;
+    List<LObj>[] pickerCache = null; float[] pickerW = null;
+    int pendingDupTarget = -1, pendingImportTarget = -1;
+    List<LObj> impObjs = null; List<LObj>[] impRooms = null; Meta impMeta = null; float impWorldW = COLS;
+    final RectF pickerBtnImport = new RectF(), pickerBtnClose = new RectF();
+    void openPicker(int mode, int source) {
+        pickerOpen = true; pickerMode = mode; pickerSource = source;
+        pickerDownIdx = -1; pickerLpFired = false;
+        pickerCache = null;   // rebuilt lazily by the draw (fresh files, fresh thumbs)
+    }
+    void ensurePickerCache() {
+        if (pickerCache != null) return;
+        @SuppressWarnings("unchecked") List<LObj>[] cache = new List[20];
+        pickerW = new float[20];
+        for (int i = 0; i < 20; i++) {
+            List<LObj> c = loadCustomOrSeeded(i);
+            if (c != null) { cache[i] = c; pickerW[i] = customWorldW(i); }
+            else { cache[i] = wideSeededObjs(i); pickerW[i] = COLS * 5f; }
+        }
+        pickerCache = cache;
+    }
+    /** The picker's per-slot minimap: drawMinimap's block language,
+     *  parameterised over an arbitrary object list + rect. */
+    void drawMiniInto(Canvas cv, List<LObj> objs, float ww, RectF r) {
+        rectPx(cv, r.left, r.top, r.width(), r.height(), th().panel);
+        p.setColor(th().edge); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(2);
+        cv.drawRect(r.left, r.top, r.right, r.bottom, p);
+        p.setStyle(Paint.Style.FILL);
+        float sx = r.width() / Math.max(1f, ww);
+        float gy = r.top + r.height() * 0.62f, gh = r.height() * 0.3f;
+        boolean anyGround = false;
+        for (LObj o : objs) if (o.type == O_GROUND) { anyGround = true; break; }
+        if (!anyGround) rectPx(cv, r.left + 2, gy, r.width() - 4, gh, 0xFF2E7A3A);
+        for (LObj o : objs) {
+            float mx = r.left + o.x * sx;
+            switch (o.type) {
+                case O_GROUND: rectPx(cv, mx, gy, Math.max(2.5f, o.w * sx), gh, 0xFF46C93C); break;
+                case O_FLAG: rectPx(cv, mx, r.top + 3, 3, r.height() - 6, 0xFFFFD23F); break;
+                case O_START: rectPx(cv, mx, r.top + 3, 3, r.height() - 6, 0xFF2EC4B6); break;
+                case O_ENEMY: rectPx(cv, mx, gy - 5, 3, 4, 0xFFE63946); break;
+                case O_PLAT: case O_MOVING: case O_CONVEYOR: case O_STAIRS:
+                    rectPx(cv, mx, r.top + r.height() * (o.y / Math.max(1f, rows)) - 2, Math.max(2.5f, o.w * sx), 3, 0xFF8A93A6); break;
+                case O_STAR: case O_HEART: case O_BERRY: rectPx(cv, mx, gy - 8, 3, 3, 0xFFFFD23F); break;
+                default: break;
+            }
+        }
+    }
+    String pickerSlotName(int i) {
+        if (customSet.contains(i)) {
+            Meta m = loadMeta(customFile(i));
+            if (!m.name.isEmpty()) return m.name.toUpperCase(Locale.US);
+        }
+        return LEVELS[i].name.toUpperCase(Locale.US);
+    }
+    void pickerTap(int idx) {
+        if (pickerMode == 0) {
+            if (idx == editLevel) { pickerOpen = false; edTap(); return; }
+            if (edDirty) { showToast("SAVE OR EXIT FIRST — THEN SWITCH"); sfx(Snd.BUMP); return; }
+            pickerOpen = false;
+            enterEditor(idx);
+        } else if (pickerMode == 1) {
+            if (idx == pickerSource) { showToast("THAT'S THE SOURCE SLOT — PICK ANOTHER"); sfx(Snd.BUMP); return; }
+            if (customSet.contains(idx)) { pendingDupTarget = idx; modal = "overwrite"; }
+            else doDuplicate(pickerSource, idx);
+        } else if (pickerMode == 2) {
+            if (customSet.contains(idx)) { pendingImportTarget = idx; modal = "overwrite"; }
+            else doImport(idx);
+        }
+    }
+    /** Duplicate (§3.11): the file copies VERBATIM (objects + rooms +
+     *  meta); the target's draft does not survive being overwritten. */
+    void doDuplicate(int src, int dst) {
+        try {
+            FileInputStream fis = new FileInputStream(customFile(src));
+            byte[] buf = new byte[(int) customFile(src).length()];
+            int n = fis.read(buf); fis.close();
+            if (n <= 0) throw new Exception("empty");
+            FileOutputStream fos = new FileOutputStream(customFile(dst));
+            fos.write(buf, 0, n); fos.close();
+            deleteDraft(dst);
+            refreshCustomSet();
+            pickerCache = null;
+            pickerMode = 0; pickerSource = -1;
+            showToast("LEVEL " + (src + 1) + " COPIED TO SLOT " + (dst + 1));
+            edTap();
+            if (dst == editLevel) { pickerOpen = false; enterEditor(dst); }
+        } catch (Exception e) { showToast("COPY FAILED — NOTHING CHANGED"); }
+    }
+    /** Import (§3.12): the validated code's level lands in the slot as a
+     *  canonical v4 file (the same builder SAVE uses). */
+    void doImport(int idx) {
+        String json = buildCustomJson(impObjs, impWorldW, impRooms, impMeta);
+        if (json == null) { showToast("IMPORT FAILED — NOTHING CHANGED"); return; }
+        try {
+            FileOutputStream fos = new FileOutputStream(customFile(idx));
+            fos.write(json.getBytes("UTF-8")); fos.close();
+            deleteDraft(idx);
+            refreshCustomSet();
+            pickerCache = null;
+            impObjs = null; impRooms = null; impMeta = null;
+            pickerOpen = false; pickerMode = 0;
+            showToast("LEVEL IMPORTED TO SLOT " + (idx + 1) + "!");
+            edTap();
+            if (idx == editLevel) enterEditor(idx);
+        } catch (Exception e) { showToast("IMPORT FAILED — NOTHING CHANGED"); }
+    }
+    /** Export (§3.12): MB1. + Base64(gzip(the level's own v4 JSON)). */
+    void exportCode() {
+        try {
+            List<LObj> course = edRoomMode ? edCourseStash : edObjs;
+            float w = edRoomMode ? edCourseW : edWorldW;
+            String json = buildCustomJson(course, w, editorRoomsSnapshot(), edMeta);
+            if (json == null) { showToast("EXPORT FAILED"); return; }
+            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+            java.util.zip.GZIPOutputStream gz = new java.util.zip.GZIPOutputStream(bos);
+            gz.write(json.getBytes("UTF-8")); gz.close();
+            String code = "MB1." + android.util.Base64.encodeToString(bos.toByteArray(), android.util.Base64.NO_WRAP);
+            android.content.ClipboardManager cm = (android.content.ClipboardManager)
+                    host.getSystemService(android.content.Context.CLIPBOARD_SERVICE);
+            if (cm != null) cm.setPrimaryClip(android.content.ClipData.newPlainText("Mata Bros level", code));
+            host.shareText(code);
+            showToast("CODE COPIED — " + code.length() + " LETTERS. SHARE IT!");
+            settingsHint = "CODE COPIED + SHARED. A FRIEND PASTES IT IN THE PICKER'S IMPORT.";
+            edTap();
+        } catch (Exception e) { showToast("EXPORT FAILED"); }
+    }
+    /** Import validation (§3.12): every failure names its step in player
+     *  language and changes NOTHING. Success parks the parsed level and
+     *  asks the picker for a slot. */
+    public void onImportCodeText(String raw) {
+        String fail = null;
+        List<LObj> objs = null; List<LObj>[] rooms = null; Meta meta = null; float ww = COLS;
+        try {
+            String s = raw == null ? "" : raw.replaceAll("\\s+", "");
+            if (!s.startsWith("MB1.")) fail = "THAT'S NOT A LEVEL CODE — REAL ONES START MB1.";
+            else {
+                byte[] gz = null;
+                try { gz = android.util.Base64.decode(s.substring(4), android.util.Base64.DEFAULT); }
+                catch (Exception e) { fail = "THE CODE IS DAMAGED — LETTERS MISSING OR CHANGED"; }
+                if (fail == null) {
+                    String json = null;
+                    try {
+                        java.io.ByteArrayInputStream bis = new java.io.ByteArrayInputStream(gz);
+                        java.util.zip.GZIPInputStream gis = new java.util.zip.GZIPInputStream(bis);
+                        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+                        byte[] b = new byte[4096]; int n;
+                        while ((n = gis.read(b)) > 0) out.write(b, 0, n);
+                        json = new String(out.toByteArray(), "UTF-8");
+                    } catch (Exception e) { fail = "THE CODE IS DAMAGED — IT WON'T UNPACK"; }
+                    if (fail == null) {
+                        JSONObject root = null;
+                        try { root = new JSONObject(json); } catch (Exception e) { fail = "THE CODE ISN'T A LEVEL AT ALL"; }
+                        if (fail == null && root != null) {
+                            int v = root.optInt("v", 0);
+                            if (v < 1 || v > 4) fail = "THIS CODE IS FROM A NEWER BUILDER — UPDATE THE GAME FIRST";
+                            else {
+                                objs = parseCustomRoot(root, true);
+                                if (objs == null) fail = "THE LEVEL INSIDE IS BROKEN — IT NEEDS A STAR FLAG";
+                                else {
+                                    rooms = loadRoomsJson(root);
+                                    meta = loadMetaJson(root);
+                                    ww = Math.max(COLS, Math.min(400f, (float) root.optDouble("worldW", COLS)));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Exception e) { fail = "THE CODE IS DAMAGED — IT WON'T UNPACK"; }
+        if (fail != null) { showToast(fail); sfx(Snd.BUMP); return; }
+        impObjs = objs; impRooms = rooms; impMeta = meta; impWorldW = ww;
+        pickerMode = 2; pickerSource = -1;
+        showToast("CODE OK! TAP A SLOT TO PUT THE LEVEL IN");
+        edTap();
+    }
+    // ---- VERIFY (§3.8) ----
+    boolean verifyOpen = false, verifyAiRun = false;
+    String verifyAiLine = null;
+    float verifyScroll = 0f; int verifyDownRow = -1; float verifyDownY = 0f; boolean verifyScrolled = false;
+    final RectF verifyBtnRun = new RectF(), verifyBtnClose = new RectF();
+    int flashObj = -1, flashRoom = -1; long flashUntilMs = 0;
+    static class VSurf { float x0, x1, h; int link; boolean crack; }
+    static class VFind {
+        int kind; String text; int obj = -1, room = -1; float cellX, cellY;
+        VFind(int k, String t) { kind = k; text = t; }
+    }
+    final List<VFind> verifyFindings = new ArrayList<>();
+    // rows: 0 = BASE, 1..5 = heroes in cast order (Nando, Leo, Nova, Gearbeard, Vex)
+    static final float[][] AI_BUDGETS = {
+        {13.3f, 6f}, {15.5f, 10.5f}, {24f, 6f}, {13.3f, 6f}, {13.3f, 6f}, {20.5f, 6f}};
+    static final float SPRING_RISE = 16.3f, SPRING_RANGE = 20f;
+    static final String[] GEAR_SOURCE = {
+        "LEVEL 4 — BEAT BRAMBLEBACK", "LEVEL 2'S DOOR ROOM", "LEVEL 3'S CLOUD VAULT", "LEVEL 7'S DOOR ROOM",
+        "LEVEL 8 — BEAT VOLTCLAW", "LEVEL 12 — BEAT GALEHAWK", "LEVEL 16 — BEAT THE FORGEMASTER", "LEVEL 18'S DOOR ROOM"};
+
+    /** Surface extraction (§3.8.1): standable tops in HEIGHT space
+     *  (h = cells above groundY), mirroring buildRuntime's conversions —
+     *  and hidden_files/verify_beatability.py EXACTLY (the Python port is
+     *  the gate this button was wired behind: all 20 seeded levels + the
+     *  5 seeded rooms verdict clearable-by-designed-hero there). Springs
+     *  and climb columns ride out as side lists. */
+    List<VSurf> verifySurfaces(List<LObj> objs, List<float[]> springsOut, List<float[]> climbsOut) {
+        List<VSurf> out = new ArrayList<>();
+        int linkSeq = 0;
+        for (LObj o : objs) {
+            float h = groundY - o.y;
+            switch (o.type) {
+                case O_GROUND: { VSurf s = new VSurf(); s.x0 = o.x; s.x1 = o.x + o.w; s.h = 0; out.add(s); break; }
+                case O_PLAT: case O_CONVEYOR: { VSurf s = new VSurf(); s.x0 = o.x; s.x1 = o.x + o.w; s.h = h; out.add(s); break; }
+                case O_MOVING: {
+                    if (o.variant == 1) {
+                        int lk = ++linkSeq;
+                        VSurf a = new VSurf(); a.x0 = o.x; a.x1 = o.x + o.w; a.h = h - 6; a.link = lk; out.add(a);
+                        VSurf b = new VSurf(); b.x0 = o.x; b.x1 = o.x + o.w; b.h = h + 6; b.link = lk; out.add(b);
+                    } else { VSurf s = new VSurf(); s.x0 = o.x - 6; s.x1 = o.x + o.w + 6; s.h = h; out.add(s); }
+                    break;
+                }
+                case O_STAIRS: case O_SLOPE: {
+                    int lk = ++linkSeq;
+                    VSurf a = new VSurf(); a.x0 = o.x; a.x1 = o.x + o.w; a.h = h; a.link = lk; out.add(a);
+                    VSurf b = new VSurf(); b.x0 = o.x; b.x1 = o.x + o.w; b.h = h + 3; b.link = lk; out.add(b);
+                    break;
+                }
+                case O_SOLID: case O_NEXUS: { VSurf s = new VSurf(); s.x0 = o.x; s.x1 = o.x + 3; s.h = h; out.add(s); break; }
+                case O_CRACK: { VSurf s = new VSurf(); s.x0 = o.x; s.x1 = o.x + o.w; s.h = h; s.crack = true; out.add(s); break; }
+                case O_CLIMB: {
+                    float topH = h, botH = h - Math.max(3, o.variant);
+                    climbsOut.add(new float[]{o.x, o.x + Math.max(2, o.w), topH, botH});
+                    VSurf s = new VSurf(); s.x0 = o.x; s.x1 = o.x + Math.max(2, o.w); s.h = topH; out.add(s);
+                    break;
+                }
+                case O_SPRING: springsOut.add(new float[]{o.x + 1.5f, h}); break;
+                default: break;
+            }
+        }
+        return out;
+    }
+    static float vGap(VSurf a, VSurf b) {
+        return Math.max(0f, Math.max(a.x0 - b.x1, b.x0 - a.x1));
+    }
+    /** The surface an object stands on: span covers px (±0.75), top at or
+     *  below the object's base height by at most maxDrop. -1 = floating. */
+    static int verifyAnchor(List<VSurf> surfs, float px, float ph, float maxDrop) {
+        int best = -1; float bestDrop = 1e9f;
+        for (int i = 0; i < surfs.size(); i++) {
+            VSurf s = surfs.get(i);
+            if (px < s.x0 - 0.75f || px > s.x1 + 0.75f) continue;
+            float drop = ph - s.h;
+            if (drop < -0.75f || drop > maxDrop) continue;
+            if (drop < bestDrop) { bestDrop = drop; best = i; }
+        }
+        return best;
+    }
+    /** The BFS (§3.8.1): directed budget edges + link pairs (stairs /
+     *  vertical movers) + Nova's climb groups + Gearbeard's crack drops +
+     *  spring launches. scale < 1 runs the tight-route probe. Identical
+     *  rules to verify_beatability.py, including the two drop rules (a
+     *  fully-shadowed surface can't be fallen onto, and a fall is
+     *  intercepted by a covering surface at the fall's start height). */
+    boolean[] verifyReach(List<VSurf> surfs, List<float[]> springs, List<float[]> climbs,
+                          int start, int heroRow, float scale) {
+        int n = surfs.size();
+        boolean[] seen = new boolean[n];
+        if (start < 0 || start >= n) return seen;
+        float rng0 = AI_BUDGETS[heroRow][0] * scale, riseMax = AI_BUDGETS[heroRow][1] * scale;
+        // climb groups (Nova's row only)
+        List<List<Integer>> groups = new ArrayList<>();
+        if (heroRow == 3) for (float[] c : climbs) {
+            List<Integer> g = new ArrayList<>();
+            for (int i = 0; i < n; i++) {
+                VSurf s = surfs.get(i);
+                if (s.x1 >= c[0] - 1.6f && s.x0 <= c[1] + 1.6f && s.h >= c[3] - 0.6f && s.h <= c[2] + 0.6f) g.add(i);
+            }
+            if (g.size() > 1) groups.add(g);
+        }
+        // crack drop targets (Gearbeard's row only)
+        java.util.HashMap<Integer, Integer> crackDown = new java.util.HashMap<>();
+        if (heroRow == 4) for (int i = 0; i < n; i++) {
+            VSurf s = surfs.get(i);
+            if (!s.crack) continue;
+            int best = -1;
+            for (int j = 0; j < n; j++) {
+                VSurf t = surfs.get(j);
+                if (j == i || t.h >= s.h) continue;
+                if (t.x0 < s.x1 && s.x0 < t.x1 && (best < 0 || t.h > surfs.get(best).h)) best = j;
+            }
+            if (best >= 0) crackDown.put(i, best);
+        }
+        // springs by footing surface
+        java.util.HashMap<Integer, List<float[]>> springFrom = new java.util.HashMap<>();
+        for (float[] sp : springs) {
+            int ai = verifyAnchor(surfs, sp[0], sp[1], 0.75f);
+            if (ai >= 0) {
+                List<float[]> l = springFrom.get(ai);
+                if (l == null) { l = new ArrayList<>(); springFrom.put(ai, l); }
+                l.add(sp);
+            }
+        }
+        java.util.ArrayDeque<Integer> dq = new java.util.ArrayDeque<>();
+        seen[start] = true; dq.add(start);
+        while (!dq.isEmpty()) {
+            int a = dq.poll();
+            VSurf A = surfs.get(a);
+            for (int j = 0; j < n; j++) {
+                if (seen[j]) continue;
+                VSurf B = surfs.get(j);
+                float rng = rng0;
+                if (heroRow == 2 && A.h - B.h >= 2f) rng = 29f * scale;   // Leo off a +2 step
+                boolean ok = vGap(A, B) <= rng && B.h - A.h <= riseMax;
+                if (ok && B.h < A.h - 0.01f && B.x0 >= A.x0 - 0.5f && B.x1 <= A.x1 + 0.5f) ok = false;   // fully shadowed
+                if (ok && B.h < A.h - 0.01f) {
+                    for (int ci = 0; ci < n; ci++) {   // landing interception
+                        if (ci == a || ci == j) continue;
+                        VSurf Cc = surfs.get(ci);
+                        if (Cc.h > B.h && Cc.h <= A.h && B.x0 >= Cc.x0 - 0.5f && B.x1 <= Cc.x1 + 0.5f) { ok = false; break; }
+                    }
+                }
+                if (!ok && A.link != 0 && B.link == A.link) ok = true;
+                if (ok) { seen[j] = true; dq.add(j); }
+            }
+            for (List<Integer> g : groups) if (g.contains(a))
+                for (int j : g) if (!seen[j]) { seen[j] = true; dq.add(j); }
+            Integer cd = crackDown.get(a);
+            if (cd != null && !seen[cd]) { seen[cd] = true; dq.add(cd); }
+            List<float[]> sps = springFrom.get(a);
+            if (sps != null) for (float[] sp : sps) {
+                for (int j = 0; j < n; j++) {
+                    if (seen[j]) continue;
+                    VSurf T = surfs.get(j);
+                    float g = Math.max(0f, Math.max(sp[0] - T.x1, T.x0 - sp[0]));
+                    if (T.h - sp[1] <= SPRING_RISE && g <= SPRING_RANGE) { seen[j] = true; dq.add(j); }
+                }
+            }
+        }
+        return seen;
+    }
+    VFind vfind(int kind, String text, int obj, int room, float cx, float cy) {
+        VFind f = new VFind(kind, text); f.obj = obj; f.room = room; f.cellX = cx; f.cellY = cy; return f;
+    }
+    /** Run the checker over the editor's CURRENT objects (course + rooms
+     *  snapshots — the file is never touched) and open the report. */
+    void runVerify() {
+        verifyFindings.clear();
+        verifyAiLine = null;
+        List<LObj> course = edRoomMode ? edCourseStash : edObjs;
+        List<LObj>[] rooms = editorRoomsSnapshot();
+        int designed = customDesignChar(editLevel);
+        List<VFind> errors = new ArrayList<>(), warns = new ArrayList<>(), stranded = new ArrayList<>();
+        // ---- course graph ----
+        List<float[]> springs = new ArrayList<>(), climbs = new ArrayList<>();
+        List<VSurf> surfs = verifySurfaces(course, springs, climbs);
+        LObj startO = null, flagO = null;
+        for (LObj o : course) {
+            if (o.type == O_START && startO == null) startO = o;
+            if (o.type == O_FLAG && flagO == null) flagO = o;
+        }
+        int startSurf = -1, flagSurf = -1;
+        if (startO == null) errors.add(vfind(0, "NO HERO START — PLACE ONE FROM THE SPECIAL TAB", -1, -1, 5, groundY));
+        else {
+            startSurf = verifyAnchor(surfs, startO.x + 1, groundY - startO.y, 1.5f);
+            if (startSurf < 0) errors.add(vfind(0, "THE HERO START IS FLOATING — NOTHING UNDER IT", course.indexOf(startO), -1, startO.x, startO.y));
+        }
+        if (flagO == null) errors.add(vfind(0, "NO STAR FLAG — A LEVEL NEEDS ONE TO FINISH", -1, -1, edWorldW - 5, groundY));
+        else {
+            flagSurf = verifyAnchor(surfs, flagO.x + 1, groundY - flagO.y, 1.5f);
+            if (flagSurf < 0) errors.add(vfind(0, "THE STAR FLAG IS FLOATING — NOTHING UNDER IT", course.indexOf(flagO), -1, flagO.x, flagO.y));
+        }
+        boolean[][] reach = new boolean[6][];
+        if (startSurf >= 0) for (int hr = 0; hr < 6; hr++) reach[hr] = verifyReach(surfs, springs, climbs, startSurf, hr, 1f);
+        boolean[] dReach = reach[designed + 1];
+        // ---- verdict ----
+        VFind verdict;
+        if (flagSurf >= 0 && dReach != null && dReach[flagSurf]) {
+            verdict = vfind(2, "THE MAP SAYS: CLEARABLE BY " + CAST_NAMES[designed], -1, -1, 0, 0);
+            verifyFindings.add(verdict);
+            if (reach[0][flagSurf]) verifyFindings.add(vfind(2, "ANYONE CAN FINISH THIS — NO HERO GATE ON THE ROUTE", -1, -1, 0, 0));
+            boolean[] tight = verifyReach(surfs, springs, climbs, startSurf, designed + 1, 0.92f);
+            if (!tight[flagSurf]) warns.add(vfind(1, "TIGHT ROUTE — THE WINNING LINE NEEDS NEAR-PERFECT JUMPS", -1, -1, flagO.x, flagO.y));
+        } else if (flagSurf >= 0 && dReach != null) {
+            int other = -1;
+            for (int c = 0; c < 5; c++) if (c != designed && reach[c + 1][flagSurf]) { other = c; break; }
+            if (other >= 0) verdict = vfind(1, CAST_NAMES[other] + " CAN FINISH THIS. " + CAST_NAMES[designed]
+                    + " CAN'T — CHANGE THE HERO OR THE LEVEL", -1, -1, flagO.x, flagO.y);
+            else verdict = vfind(0, "NOBODY REACHES THE FLAG — THE MAP SAYS THIS LEVEL CAN'T BE FINISHED YET", -1, -1, flagO.x, flagO.y);
+            verifyFindings.add(verdict);
+        }
+        // ---- warnings ----
+        boolean hasClimb = false, hasCrack = false;
+        for (LObj o : course) { if (o.type == O_CLIMB) hasClimb = true; if (o.type == O_CRACK) hasCrack = true; }
+        if (hasClimb && designed != CH_NOVA) warns.add(vfind(1, "CLIMB WALLS HERE — ONLY NOVA CAN CLIMB THEM", -1, -1, 0, 0));
+        if (hasCrack && designed != CH_GEAR) warns.add(vfind(1, "CRACKED FLOORS HERE — ONLY GEARBEARD'S POUND BREAKS THROUGH", -1, -1, 0, 0));
+        // gear gates: a gate whose gear no chest in this level grants
+        for (LObj o : course) {
+            if (o.type != O_GEAR_GATE) continue;
+            int g = Math.max(0, Math.min(7, o.variant));
+            boolean granted = false;
+            for (LObj c : course) if (c.type == O_CHEST && c.variant == 0 && (int) c.rng == g) granted = true;
+            if (rooms != null) for (List<LObj> rl : rooms) if (rl != null)
+                for (LObj c : rl) if (c.type == O_CHEST && c.variant == 0 && (int) c.rng == g) granted = true;
+            if (!granted) warns.add(vfind(1, "THE " + GEAR_NAMES[g] + " GATE HAS NO CHEST HERE — PLAYERS MUST BRING IT FROM " + GEAR_SOURCE[g],
+                    course.indexOf(o), -1, o.x, o.y));
+        }
+        // world tubes in a custom go nowhere (honest warning, once)
+        for (LObj o : course) if (o.type == O_TUBE && o.variant >= 8) {
+            warns.add(vfind(1, "WORLD TUBES DON'T TRAVEL IN CUSTOM LEVELS — USE A MATCHING PAIR (VARIANT 0–7)", course.indexOf(o), -1, o.x, o.y));
+            break;
+        }
+        // unpaired in-level tubes
+        for (int v = 0; v < 8; v++) {
+            int cnt = 0; LObj last = null;
+            for (LObj o : course) if (o.type == O_TUBE && o.variant == v) { cnt++; last = o; }
+            if (rooms != null) for (List<LObj> rl : rooms) if (rl != null)
+                for (LObj o : rl) if (o.type == O_TUBE && o.variant == v) { cnt++; last = o; }
+            if (cnt % 2 == 1 && last != null && course.contains(last))
+                warns.add(vfind(1, "A TUBE HAS NO PARTNER — TUBES TRAVEL IN PAIRS", course.indexOf(last), -1, last.x, last.y));
+        }
+        if (edWorldW < COLS) warns.add(vfind(1, "THIS LEVEL IS UNDER ONE SCREEN WIDE", -1, -1, 0, 0));
+        for (int i = 0; i < course.size(); i++) {
+            LObj o = course.get(i);
+            if (o.x > edWorldW) warns.add(vfind(1, "AN OBJECT SITS PAST THE LEVEL'S END", i, -1, o.x, o.y));
+        }
+        // ---- stranded objects (course) ----
+        if (dReach != null) verifyStranded(course, surfs, dReach, designed, -1, stranded);
+        // ---- rooms ----
+        if (rooms != null) for (int r = 0; r < 4; r++) {
+            List<LObj> rl = rooms[r];
+            if (rl == null || rl.isEmpty()) continue;
+            boolean hasDoorBack = false, hasTreasure = false;
+            for (LObj o : rl) { if (o.type == O_DOOR) hasDoorBack = true; if (o.type == O_CHEST || o.type == O_SHARD) hasTreasure = true; }
+            boolean courseDoor = false;
+            for (LObj o : course) if (o.type == O_DOOR && o.variant == r) courseDoor = true;
+            if (!courseDoor) warns.add(vfind(1, "ROOM " + (r + 1) + " HAS NO DOOR ON THE COURSE — NOBODY CAN REACH IT", -1, r, 3, groundY));
+            if (!hasTreasure) warns.add(vfind(1, "THIS DOOR'S ROOM " + (r + 1) + " IS EMPTY OF TREASURE", -1, r, 27, groundY));
+            List<float[]> rsp = new ArrayList<>(), rcl = new ArrayList<>();
+            List<VSurf> rsurfs = verifySurfaces(rl, rsp, rcl);
+            int entry = verifyAnchor(rsurfs, 14, 0, 3.5f);
+            if (entry < 0) entry = verifyAnchor(rsurfs, 14, 0, 60f);
+            if (entry >= 0) {
+                boolean[] rReach = verifyReach(rsurfs, rsp, rcl, entry, designed + 1, 1f);
+                verifyStranded(rl, rsurfs, rReach, designed, r, stranded);
+            }
+            if (!hasDoorBack) warns.add(vfind(1, "ROOM " + (r + 1) + " HAS NO RETURN DOOR — PLAY ADDS ONE, BUT PLACE YOUR OWN", -1, r, 3, groundY));
+        }
+        verifyFindings.addAll(errors);
+        verifyFindings.addAll(warns);
+        verifyFindings.addAll(stranded);
+        if (verifyFindings.isEmpty()) verifyFindings.add(vfind(2, "THE MAP SAYS: NOTHING TO REPORT — THE ROUTE IS CLEAN", -1, -1, 0, 0));
+        verifyOpen = true; verifyScroll = 0f;
+    }
+    /** Stranded-object scan for one space (course or room): anchored
+     *  things (chests, shards, ground enemies, doors) need their footing
+     *  surface in the designed hero's reachable set; coins and power-ups
+     *  use the collectable envelope around it. */
+    void verifyStranded(List<LObj> objs, List<VSurf> surfs, boolean[] reach, int designed,
+                        int roomId, List<VFind> out) {
+        float range = AI_BUDGETS[designed + 1][0], rise = AI_BUDGETS[designed + 1][1];
+        String where = roomId >= 0 ? " IN ROOM " + (roomId + 1) : "";
+        for (int i = 0; i < objs.size(); i++) {
+            LObj o = objs.get(i);
+            switch (o.type) {
+                case O_CHEST: case O_SHARD: {
+                    float px = o.type == O_CHEST ? o.x + 1.7f : o.x + 1f;
+                    int a = verifyAnchor(surfs, px, groundY - o.y, 3.5f);
+                    if (a < 0 || !reach[a]) out.add(vfind(0, "STRANDED " + (o.type == O_CHEST ? "CHEST" : "STAR SHARD") + where + " — NO ROUTE TO IT", i, roomId, o.x, o.y));
+                    break;
+                }
+                case O_ENEMY: {
+                    if (o.variant == EK_WINGED) break;   // winged enemies fly — exempt
+                    int a = verifyAnchor(surfs, o.x + 2.2f, groundY - o.y, 1.5f);
+                    if (a < 0 || !reach[a]) out.add(vfind(0, "STRANDED ENEMY" + where + " — IT PATROLS WHERE NOBODY CAN GO", i, roomId, o.x, o.y));
+                    break;
+                }
+                case O_DOOR: {
+                    if (roomId >= 0) break;   // room return doors anchor to the entry by construction
+                    int a = verifyAnchor(surfs, o.x + 2.5f, groundY - o.y, 1.5f);
+                    if (a < 0 || !reach[a]) out.add(vfind(0, "STRANDED DOOR — THE HERO CAN'T REACH ITS STEP", i, roomId, o.x, o.y));
+                    break;
+                }
+                case O_COIN: case O_STAR: case O_HEART: case O_BERRY: {
+                    boolean ok = false;
+                    for (int si = 0; si < surfs.size() && !ok; si++) {
+                        if (!reach[si]) continue;
+                        VSurf s = surfs.get(si);
+                        float g = Math.max(0f, Math.max(o.x - s.x1, s.x0 - o.x));
+                        float above = s.h - (groundY - o.y);
+                        if (g <= range && above >= -2.5f && above <= rise + 2.5f) ok = true;
+                    }
+                    if (!ok) out.add(vfind(0, "STRANDED " + (o.type == O_COIN ? "COIN" : "POWER-UP") + where + " — OUTSIDE THE HERO'S REACH", i, roomId, o.x, o.y));
+                    break;
+                }
+                case O_APP: {
+                    boolean ok = false;
+                    for (int si = 0; si < surfs.size() && !ok; si++)
+                        if (reach[si] && o.x >= surfs.get(si).x0 - 0.5f && o.x <= surfs.get(si).x1 + 0.5f) ok = true;
+                    if (!ok) out.add(vfind(0, "STRANDED APP CLOUD" + where + " — THE COURSE BELOW IT ISN'T REACHABLE", i, roomId, o.x, o.y));
+                    break;
+                }
+                default: break;
+            }
+        }
+    }
+    /** A tapped report row: close the panel, pan the editor camera to the
+     *  object (entering its room when needed) and flash its outline. */
+    void locateFinding(VFind f) {
+        verifyOpen = false;
+        if (f.obj < 0 && f.room < 0) return;
+        if (f.room >= 0 && !edRoomMode) {
+            LObj door = null;
+            for (LObj o : edObjs) if (o.type == O_DOOR && o.variant == f.room) { door = o; break; }
+            if (door != null) enterRoomEdit(door);
+        } else if (f.room < 0 && edRoomMode) {
+            exitRoomEdit();
+        }
+        edCamX = clampEdCam(f.cellX - edVisibleCells() / 2f);
+        flashObj = f.obj; flashRoom = f.room;
+        flashUntilMs = System.currentTimeMillis() + 1500;
+        edTap();
+    }
+
+    // ---------- v1.9 panels: SETTINGS / PICKER / VERIFY ----------
+    // All three are editor overlays in the kit frame; layout fns are the
+    // single geometry source for draw + touch (the layoutEditor rule).
+    float panelX() { return W * 0.05f; }
+    float panelY() { return H * 0.07f; }
+    float panelW() { return W * 0.90f; }
+    float panelH() { return H * 0.86f; }
+    // ---- SETTINGS (§3.9) ----
+    final RectF[] setZoneChips = new RectF[6], setMusicChips = new RectF[7], setHeroChips = new RectF[6];
+    { for (int i = 0; i < 6; i++) { setZoneChips[i] = new RectF(); setHeroChips[i] = new RectF(); }
+      for (int i = 0; i < 7; i++) setMusicChips[i] = new RectF(); }
+    final RectF setParAuto = new RectF();
+    void layoutSettings() {
+        float px = panelX(), py = panelY(), pw = panelW();
+        float rowH = C * 3.6f, gap = C * 0.9f;
+        float y = py + C * 3.4f;
+        setNameRow.set(px + C * 8.6f, y, px + pw - C * 1.2f, y + rowH); y += rowH + gap;
+        float cw = (pw - C * 9.8f - 5 * C * 0.4f) / 6f;
+        for (int i = 0; i < 6; i++) setZoneChips[i].set(px + C * 8.6f + i * (cw + C * 0.4f), y, px + C * 8.6f + i * (cw + C * 0.4f) + cw, y + rowH);
+        y += rowH + gap;
+        float mw = (pw - C * 9.8f - 6 * C * 0.4f) / 7f;
+        for (int i = 0; i < 7; i++) setMusicChips[i].set(px + C * 8.6f + i * (mw + C * 0.4f), y, px + C * 8.6f + i * (mw + C * 0.4f) + mw, y + rowH);
+        y += rowH + gap;
+        setParAuto.set(px + C * 8.6f, y, px + C * 8.6f + cw, y + rowH);
+        setParRow.set(px + C * 9.8f + cw, y + rowH * 0.18f, px + pw - C * 6.4f, y + rowH * 0.82f);
+        y += rowH + gap;
+        for (int i = 0; i < 6; i++) setHeroChips[i].set(px + C * 8.6f + i * (cw + C * 0.4f), y, px + C * 8.6f + i * (cw + C * 0.4f) + cw, y + rowH);
+        float by = panelY() + panelH() - C * 4.6f;
+        float bw3 = (pw - C * 2.4f - 3 * C * 0.5f) / 4f;
+        setBtnDup.set(px + C * 1.2f, by, px + C * 1.2f + bw3, by + C * 3.4f);
+        setBtnExport.set(px + C * 1.7f + bw3, by, px + C * 1.7f + bw3 * 2, by + C * 3.4f);
+        setBtnDel.set(px + C * 2.2f + bw3 * 2, by, px + C * 2.2f + bw3 * 3, by + C * 3.4f);
+        setBtnClose.set(px + C * 2.7f + bw3 * 3, by, px + C * 2.7f + bw3 * 4, by + C * 3.4f);
+    }
+    public android.graphics.RectF nameInputRect() { layoutSettings(); return setNameRow; }
+    void drawEdSettings(Canvas cv) {
+        layoutSettings();
+        rectPx(cv, 0, 0, W, H, 0xA6000000);
+        float px = panelX(), py = panelY(), pw = panelW(), ph = panelH();
+        drawPanelFrame(cv, px, py, pw, ph, "LEVEL SETTINGS");
+        String[] labels = {"NAME", "THEME", "MUSIC", "PAR", "HERO"};
+        RectF[] rows = {setNameRow, setZoneChips[0], setMusicChips[0], setParAuto, setHeroChips[0]};
+        for (int i = 0; i < 5; i++)
+            textPx(cv, labels[i], px + C * 1.2f, rows[i].top + C * 2.35f, C * 1.25f, th().panelDim, Paint.Align.LEFT);
+        // NAME row: the value box (tap = keyboard, bridge mode 4)
+        roundRectPx(cv, setNameRow.left, setNameRow.top, setNameRow.width(), setNameRow.height(), C * 0.4f, th().pill);
+        String nm = edMeta.name.isEmpty() ? LEVELS[editLevel].name.toUpperCase(Locale.US) + "  (SLOT'S)" : edMeta.name.toUpperCase(Locale.US);
+        textPx(cv, nm, setNameRow.left + C * 0.8f, setNameRow.top + C * 2.35f, C * 1.25f, th().panelText, Paint.Align.LEFT);
+        textPx(cv, "TAP TO TYPE", setNameRow.right - C * 0.8f, setNameRow.top + C * 2.35f, C * 0.95f, th().panelDim, Paint.Align.RIGHT);
+        // THEME chips: DEFAULT + the five zone palettes
+        for (int i = 0; i < 6; i++) {
+            RectF r = setZoneChips[i];
+            boolean on = edMeta.zone == i - 1;
+            if (i == 0) roundRectPx(cv, r.left, r.top, r.width(), r.height(), C * 0.4f, on ? edAccent() : th().pill);
+            else {
+                LevelDef zd = LEVELS[(i - 1) * 4];
+                roundRectPx(cv, r.left, r.top, r.width(), r.height(), C * 0.4f, zd.skyA);
+                rectPx(cv, r.left + 3, r.bottom - r.height() * 0.34f, r.width() - 6, r.height() * 0.3f, zd.grass);
+            }
+            if (on) { p.setColor(0xFFFFD23F); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(3.5f);
+                cv.drawRoundRect(r.left, r.top, r.right, r.bottom, C * 0.4f, C * 0.4f, p); p.setStyle(Paint.Style.FILL); }
+            textPx(cv, i == 0 ? "SLOT'S" : "Z" + i, r.centerX(), r.top + r.height() * 0.68f, C * 1.0f, 0xFFFFFFFF, Paint.Align.CENTER);
+        }
+        // MUSIC chips: AUTO, Z1..Z5, OFF
+        String[] mlabels = {"AUTO", "Z1", "Z2", "Z3", "Z4", "Z5", "OFF"};
+        for (int i = 0; i < 7; i++) {
+            RectF r = setMusicChips[i];
+            boolean on = edMeta.music == i - 1;
+            roundRectPx(cv, r.left, r.top, r.width(), r.height(), C * 0.4f, on ? edAccent() : th().pill);
+            textPx(cv, mlabels[i], r.centerX(), r.top + r.height() * 0.68f, C * 1.0f, on ? 0xFFFFFFFF : th().panelDim, Paint.Align.CENTER);
+        }
+        // PAR: AUTO chip + drag slider (15..180 by 5s)
+        roundRectPx(cv, setParAuto.left, setParAuto.top, setParAuto.width(), setParAuto.height(), C * 0.4f, edMeta.par == 0 ? edAccent() : th().pill);
+        textPx(cv, "AUTO", setParAuto.centerX(), setParAuto.top + setParAuto.height() * 0.68f, C * 1.0f, edMeta.par == 0 ? 0xFFFFFFFF : th().panelDim, Paint.Align.CENTER);
+        rectPx(cv, setParRow.left, setParRow.centerY() - 2, setParRow.width(), 4, th().edge);
+        float frac = edMeta.par == 0 ? 0.35f : (edMeta.par - 15) / 165f;
+        float kx = setParRow.left + frac * setParRow.width();
+        circlePx(cv, kx, setParRow.centerY(), C * 0.85f, edMeta.par == 0 ? th().pill : edAccent());
+        String parTxt = edMeta.par == 0 ? "PAR: SLOT'S (" + Math.round(parTime(edWorldW)) + "s)" : "PAR: " + edMeta.par + "s";
+        textPx(cv, parTxt, setParRow.right + C * 0.6f, setParRow.centerY() + C * 0.45f, C * 1.05f, th().panelText, Paint.Align.LEFT);
+        // HERO chips: ANY + the cast
+        for (int i = 0; i < 6; i++) {
+            RectF r = setHeroChips[i];
+            boolean on = edMeta.hero == i - 1;
+            roundRectPx(cv, r.left, r.top, r.width(), r.height(), C * 0.4f, on ? edAccent() : th().pill);
+            if (i == 0) textPx(cv, "ANY", r.centerX(), r.top + r.height() * 0.68f, C * 1.0f, on ? 0xFFFFFFFF : th().panelDim, Paint.Align.CENTER);
+            else {
+                Bitmap port = castPortrait[i - 1];
+                if (port != null) {
+                    cv.save();
+                    edClipPath.reset();
+                    edClipPath.addCircle(r.centerX(), r.centerY(), r.height() * 0.42f, android.graphics.Path.Direction.CW);
+                    cv.clipPath(edClipPath);
+                    float ph2 = r.height() * 1.1f;
+                    tmpRf.set(r.centerX() - r.height() * 0.42f, r.centerY() - r.height() * 0.48f,
+                            r.centerX() + r.height() * 0.42f, r.centerY() - r.height() * 0.48f + ph2);
+                    cv.drawBitmap(port, null, tmpRf, null);
+                    cv.restore();
+                } else textPx(cv, CAST_NAMES[i - 1], r.centerX(), r.top + r.height() * 0.68f, C * 0.8f, 0xFFFFFFFF, Paint.Align.CENTER);
+            }
+            if (on) { p.setColor(0xFFFFD23F); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(3.5f);
+                cv.drawRoundRect(r.left, r.top, r.right, r.bottom, C * 0.4f, C * 0.4f, p); p.setStyle(Paint.Style.FILL); }
+        }
+        // footer buttons + the mascot's explanation of the last row touched
+        pixelButtonAt(cv, setBtnDup, "DUPLICATE", th().btnB, 0xFFFFFFFF);
+        pixelButtonAt(cv, setBtnExport, "EXPORT CODE", th().btnOk, 0xFFFFFFFF);
+        if (customSet.contains(editLevel)) pixelButtonAt(cv, setBtnDel, "DELETE", th().btnWarn, 0xFFFFFFFF);
+        pixelButtonAt(cv, setBtnClose, "CLOSE", th().accent, th().inkOnAccent);
+        textPx(cv, settingsHint, px + pw / 2f, setBtnDup.top - C * 1.1f, C * 0.98f, th().accent2, Paint.Align.CENTER);
+    }
+    boolean settingsTouch(int act, float x, float y) {
+        layoutSettings();
+        if (act == MotionEvent.ACTION_DOWN) {
+            if (setBtnClose.contains(x, y)) { edSettingsOpen = false; try { host.hideSearchInput(); } catch (Exception ignored) {} edTap(); return true; }
+            if (setNameRow.contains(x, y)) { host.showNameInput(edMeta.name); settingsHint = "THE NAME SHOWS ON THE MAP, THE CARD AND THE PICKER."; return true; }
+            for (int i = 0; i < 6; i++) if (setZoneChips[i].contains(x, y)) {
+                edMeta.zone = i - 1; markDirty(); edTap(); editorRebuild();
+                settingsHint = i == 0 ? "THEME: THE SLOT'S OWN LOOK." : "THEME: THIS LEVEL DRESSES AS ZONE " + i + " — SKY, HILLS, MUSIC AUTO.";
+                return true;
+            }
+            for (int i = 0; i < 7; i++) if (setMusicChips[i].contains(x, y)) {
+                edMeta.music = i - 1; markDirty(); edTap();
+                settingsHint = i == 0 ? "MUSIC: AUTO — THE THEME'S OWN TRACK." : i == 6 ? "MUSIC: OFF — QUIET BUILDING, QUIET RUNNING." : "MUSIC: ZONE " + i + "'S TRACK, WHATEVER THE THEME.";
+                return true;
+            }
+            if (setParAuto.contains(x, y)) { edMeta.par = 0; markDirty(); edTap(); settingsHint = "PAR: THE SLOT'S OWN PAR TIME."; return true; }
+            if (setParRow.contains(x, y)) { parDragging = true; setParFromX(x); return true; }
+            for (int i = 0; i < 6; i++) if (setHeroChips[i].contains(x, y)) {
+                edMeta.hero = i - 1; markDirty(); edTap(); editorRebuild();
+                settingsHint = i == 0 ? "HERO: ANY — THE MASCOT AND VERIFY USE THE SLOT'S HERO." : "HERO: " + CAST_NAMES[i - 1] + " DESIGNED THIS — THE MASCOT, THE CARD AND VERIFY AGREE.";
+                return true;
+            }
+            if (setBtnDup.contains(x, y)) {
+                // duplicating a slot with no file yet first saves the level
+                // exactly as it stands (objects + rooms + meta)
+                if (!customSet.contains(editLevel)
+                        && !saveCustom(editLevel, edRoomMode ? edCourseStash : edObjs, edRoomMode ? edCourseW : edWorldW, editorRoomsSnapshot())) {
+                    showToast("COPY FAILED — NOTHING CHANGED"); return true;
+                }
+                refreshCustomSet();
+                edSettingsOpen = false; openPicker(1, editLevel); edTap();
+                return true;
+            }
+            if (setBtnExport.contains(x, y)) { exportCode(); return true; }
+            if (customSet.contains(editLevel) && setBtnDel.contains(x, y)) { edSettingsOpen = false; modal = "reset"; edTap(); return true; }
+            return true;   // the panel eats every tap
+        }
+        if (act == MotionEvent.ACTION_MOVE && parDragging) { setParFromX(x); return true; }
+        if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+            if (parDragging) { parDragging = false; edTap(); }
+            return true;
+        }
+        return true;
+    }
+    void setParFromX(float x) {
+        float frac = Math.max(0f, Math.min(1f, (x - setParRow.left) / Math.max(1f, setParRow.width())));
+        int v = 15 + Math.round(frac * 165f / 5f) * 5;
+        if (v != edMeta.par) { edMeta.par = v; markDirty(); }
+        settingsHint = "PAR: BEAT " + v + " SECONDS FOR THE THIRD STAR.";
+    }
+    // ---- PICKER (§3.11) ----
+    final RectF[] pickerCells = new RectF[20];
+    { for (int i = 0; i < 20; i++) pickerCells[i] = new RectF(); }
+    final RectF pickerMiniScratch = new RectF();
+    void layoutPicker() {
+        float px = panelX(), py = panelY(), pw = panelW(), ph = panelH();
+        float gx = C * 0.7f, gy = C * 0.7f;
+        float cw = (pw - C * 2.4f - 4 * gx) / 5f;
+        float ch = (ph - C * 9.6f - 3 * gy) / 4f;
+        for (int i = 0; i < 20; i++) {
+            int col = i % 5, row = i / 5;
+            float x = px + C * 1.2f + col * (cw + gx), y = py + C * 3.6f + row * (ch + gy);
+            pickerCells[i].set(x, y, x + cw, y + ch);
+        }
+        pickerBtnImport.set(px + C * 1.2f, py + ph - C * 4.4f, px + pw * 0.45f, py + ph - C * 1.2f);
+        pickerBtnClose.set(px + pw * 0.55f, py + ph - C * 4.4f, px + pw - C * 1.2f, py + ph - C * 1.2f);
+    }
+    public android.graphics.RectF importInputRect() {
+        layoutPicker();
+        return new android.graphics.RectF(panelX() + C * 1.2f, panelY() + panelH() - C * 9.2f, panelX() + panelW() - C * 1.2f, panelY() + panelH() - C * 5.2f);
+    }
+    void drawPicker(Canvas cv) {
+        layoutPicker();
+        ensurePickerCache();
+        rectPx(cv, 0, 0, W, H, 0xA6000000);
+        float px = panelX(), py = panelY(), pw = panelW(), ph = panelH();
+        drawPanelFrame(cv, px, py, pw, ph, pickerMode == 1 ? "DUPLICATE TO…" : pickerMode == 2 ? "IMPORT TO…" : "PICK A LEVEL");
+        if (pickerMode == 1) textPx(cv, "COPYING LEVEL " + (pickerSource + 1) + " — TAP A SLOT", px + pw / 2f, py + C * 3.1f, C * 1.0f, th().accent2, Paint.Align.CENTER);
+        else if (pickerMode == 2) textPx(cv, "THE CODE CHECKED OUT — TAP A SLOT", px + pw / 2f, py + C * 3.1f, C * 1.0f, th().accent2, Paint.Align.CENTER);
+        for (int i = 0; i < 20; i++) {
+            RectF r = pickerCells[i];
+            boolean cur = i == editLevel && pickerMode == 0;
+            pickerMiniScratch.set(r.left + 3, r.top + 3, r.right - 3, r.top + r.height() * 0.58f);
+            drawMiniInto(cv, pickerCache[i], pickerW[i], pickerMiniScratch);
+            if (cur || (pickerMode == 1 && i == pickerSource)) {
+                p.setColor(0xFFFFD23F); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(3.5f);
+                cv.drawRoundRect(r.left, r.top, r.right, r.bottom, C * 0.4f, C * 0.4f, p); p.setStyle(Paint.Style.FILL);
+            }
+            String nm = (i + 1) + " " + pickerSlotName(i);
+            tp.setTextSize(C * 0.92f);
+            while (tp.measureText(nm) > r.width() - 6 && nm.length() > 4) nm = nm.substring(0, nm.length() - 1);
+            textPx(cv, nm, r.centerX(), r.top + r.height() * 0.80f, C * 0.92f, th().panelText, Paint.Align.CENTER);
+            String sub = (customSet.contains(i) ? "CUSTOM  " : "") + (bestStars(i) > 0 ? "★" + bestStars(i) : "");
+            if (!sub.isEmpty()) textPx(cv, sub, r.centerX(), r.top + r.height() * 0.97f, C * 0.8f, th().accent2, Paint.Align.CENTER);
+        }
+        if (pickerMode == 0) pixelButtonAt(cv, pickerBtnImport, "IMPORT CODE", th().btnOk, 0xFFFFFFFF);
+        pixelButtonAt(cv, pickerBtnClose, pickerMode == 0 ? "CLOSE" : "CANCEL", th().pill, 0xFFFFFFFF);
+    }
+    boolean pickerTouch(int act, float x, float y) {
+        layoutPicker();
+        if (act == MotionEvent.ACTION_DOWN) {
+            if (pickerMode == 0 && pickerBtnImport.contains(x, y)) { host.showImportInput(); edTap(); return true; }
+            if (pickerBtnClose.contains(x, y)) { pickerOpen = false; pickerMode = 0; pickerSource = -1; edTap(); return true; }
+            for (int i = 0; i < 20; i++) if (pickerCells[i].contains(x, y)) {
+                pickerDownIdx = i; pickerDownMs = System.currentTimeMillis(); pickerLpFired = false;
+                return true;
+            }
+            return true;
+        }
+        if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+            int di = pickerDownIdx; pickerDownIdx = -1;
+            if (di >= 0 && !pickerLpFired && pickerCells[di].contains(x, y)) pickerTap(di);
+            return true;
+        }
+        return true;
+    }
+    // ---- VERIFY panel (§3.8) ----
+    float verifyRowH() { return C * 2.9f; }
+    float verifyListTop() { return panelY() + C * 4.6f + (verifyAiLine != null ? C * 2.6f : 0); }
+    float verifyListBot() { return panelY() + panelH() - C * 5.2f; }
+    void layoutVerify() {
+        float px = panelX(), py = panelY(), pw = panelW(), ph = panelH();
+        verifyBtnRun.set(px + C * 1.2f, py + ph - C * 4.4f, px + pw * 0.55f, py + ph - C * 1.2f);
+        verifyBtnClose.set(px + pw * 0.60f, py + ph - C * 4.4f, px + pw - C * 1.2f, py + ph - C * 1.2f);
+    }
+    void drawVerify(Canvas cv) {
+        layoutVerify();
+        rectPx(cv, 0, 0, W, H, 0xA6000000);
+        float px = panelX(), py = panelY(), pw = panelW(), ph = panelH();
+        drawPanelFrame(cv, px, py, pw, ph, "VERIFY — THE MAP SAYS…");
+        textPx(cv, "STATIC CHECK — WATCH IS THE FINAL JUDGE", px + pw / 2f, py + C * 3.9f, C * 0.95f, th().panelDim, Paint.Align.CENTER);
+        float ly = verifyListTop();
+        if (verifyAiLine != null) {
+            roundRectPx(cv, px + C * 1.2f, ly - C * 2.5f, pw - C * 2.4f, C * 2.2f, C * 0.4f, th().pill);
+            textPx(cv, verifyAiLine, px + pw / 2f, ly - C * 1.05f, C * 1.0f, th().accent2, Paint.Align.CENTER);
+        }
+        float lb = verifyListBot();
+        cv.save();
+        cv.clipRect(px + C * 0.8f, ly, px + pw - C * 0.8f, lb);
+        float ry = ly - verifyScroll;
+        for (VFind f : verifyFindings) {
+            if (ry + verifyRowH() > ly && ry < lb) {
+                int col = f.kind == 0 ? 0xFFFF6B6B : f.kind == 1 ? 0xFFFFB84D : 0xFF7BE382;
+                String icon = f.kind == 0 ? "✗" : f.kind == 1 ? "⚠" : "✓";
+                textPx(cv, icon, px + C * 1.6f, ry + verifyRowH() * 0.66f, C * 1.3f, col, Paint.Align.CENTER);
+                String t = f.text;
+                tp.setTextSize(C * 0.98f);
+                while (tp.measureText(t) > pw - C * 5.2f && t.length() > 8) t = t.substring(0, t.length() - 1);
+                textPx(cv, t, px + C * 3.2f, ry + verifyRowH() * 0.66f, C * 0.98f, th().panelText, Paint.Align.LEFT);
+                if (f.obj >= 0 || f.room >= 0) textPx(cv, "TAP ▸", px + pw - C * 1.6f, ry + verifyRowH() * 0.66f, C * 0.9f, th().accent2, Paint.Align.RIGHT);
+            }
+            ry += verifyRowH();
+        }
+        cv.restore();
+        pixelButtonAt(cv, verifyBtnRun, "RUN THE AI", th().btnOk, 0xFFFFFFFF);
+        pixelButtonAt(cv, verifyBtnClose, "CLOSE", th().pill, 0xFFFFFFFF);
+    }
+    boolean verifyTouch(int act, float x, float y) {
+        layoutVerify();
+        if (act == MotionEvent.ACTION_DOWN) {
+            if (verifyBtnClose.contains(x, y)) { verifyOpen = false; edTap(); return true; }
+            if (verifyBtnRun.contains(x, y)) {
+                verifyOpen = false; verifyAiRun = true; verifyAiLine = null;
+                edTap(); startWatch();
+                return true;
+            }
+            verifyDownRow = -1; verifyDownY = y; verifyScrolled = false;
+            float ly = verifyListTop();
+            if (y >= ly && y <= verifyListBot()) {
+                int row = (int) ((y - ly + verifyScroll) / verifyRowH());
+                if (row >= 0 && row < verifyFindings.size()) verifyDownRow = row;
+            }
+            return true;
+        }
+        if (act == MotionEvent.ACTION_MOVE) {
+            float dy = y - verifyDownY;
+            if (Math.abs(dy) > C * 0.4f) verifyScrolled = true;
+            if (verifyScrolled) {
+                verifyScroll = Math.max(0f, Math.min(Math.max(0f, verifyFindings.size() * verifyRowH() - (verifyListBot() - verifyListTop())),
+                        verifyScroll - dy));
+                verifyDownY = y;
+            }
+            return true;
+        }
+        if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+            if (!verifyScrolled && verifyDownRow >= 0 && verifyDownRow < verifyFindings.size()) {
+                VFind f = verifyFindings.get(verifyDownRow);
+                if (f.obj >= 0 || f.room >= 0) locateFinding(f);
+            }
+            verifyDownRow = -1;
+            return true;
+        }
+        return true;
+    }
+
     // ---------- rendered art (v0.2) ----------
     Bitmap[] bgZone = new Bitmap[5];
     Bitmap bgMapBmp;
@@ -1675,8 +2677,20 @@ public class GameView extends View {
         if (snd == null || !snd.running()) return;
         if (ringerMuted) { snd.setMusicVol(0f); return; }   // v0.95: ringer respect — the loop stays loaded but silent
         int zone; float g;
-        if (screen == S_LEVEL) { zone = curLevel / 4; g = 1f; }
-        else if (screen == S_EDIT) { zone = editLevel / 4; g = 1f; }
+        if (screen == S_LEVEL) {
+            // v1.9 (§3.9): a custom's music meta — a zone track, AUTO (the
+            // theme's own track), or OFF (silence; the loop stays loaded)
+            if (levelIsCustom && runMeta != null && runMeta.music == 5) { snd.setMusicVol(0f); return; }
+            zone = levelIsCustom && runMeta != null && runMeta.music >= 0 ? runMeta.music
+                    : runZone >= 0 ? runZone : curLevel / 4;
+            g = 1f;
+        }
+        else if (screen == S_EDIT) {
+            if (edMeta != null && edMeta.music == 5) { snd.setMusicVol(0f); return; }
+            zone = edMeta != null && edMeta.music >= 0 ? edMeta.music
+                    : edMeta != null && edMeta.zone >= 0 ? edMeta.zone : editLevel / 4;
+            g = 1f;
+        }
         else { zone = 0; g = 0.55f; }
         snd.setMusicVol(setMusic / 100f * g);
         snd.playMusic(zone);
@@ -2536,6 +3550,77 @@ public class GameView extends View {
         if (!d.exists()) d.mkdirs();
         return d;
     }
+    // ---------- v1.9 level meta (Builder 2.0 P2, §3.9 + Appendix A) ----------
+    /** The v4 "meta" block: a custom level's own name / zone theme /
+     *  music / par / designed hero. EVERY field defaults to "inherit the
+     *  slot" (name "", zone -1, music -1, par 0 = the slot's parTime,
+     *  hero -1, req false), so a v1-v3 file — which has no meta at all —
+     *  loads with exactly today's behaviour. music: -1 AUTO (the theme's
+     *  track), 0..4 a zone track, 5 OFF. */
+    static class Meta {
+        String name = "";
+        int zone = -1, music = -1, par = 0, hero = -1;
+        boolean req = false;
+        Meta copy() {
+            Meta m = new Meta();
+            m.name = name; m.zone = zone; m.music = music; m.par = par; m.hero = hero; m.req = req;
+            return m;
+        }
+    }
+    Meta edMeta = new Meta();          // the level in the editor (SAVE/draft carry it)
+    Meta edDraftMeta = null;           // a resumed draft's meta (checkDraftResume)
+    Meta runMeta = null;               // the meta of the run being built (play/test/watch/editor mirror)
+    float runParOverride = 0f;         // derived per build in buildRuntime
+    int runZone = -1;                  // derived per build in buildRuntime
+    LevelDef runDef = null;            // synthetic themed LevelDef when runZone >= 0
+    static boolean metaIsDefault(Meta m) {
+        return m == null || (m.name.isEmpty() && m.zone < 0 && m.music < 0 && m.par == 0 && m.hero < 0 && !m.req);
+    }
+    static boolean metaEquals(Meta a, Meta b) {
+        if (a == null) a = new Meta();
+        if (b == null) b = new Meta();
+        return a.name.equals(b.name) && a.zone == b.zone && a.music == b.music && a.par == b.par && a.hero == b.hero && a.req == b.req;
+    }
+    /** Parse a meta block (absent block / absent keys = the defaults). */
+    static Meta loadMetaJson(JSONObject root) {
+        Meta m = new Meta();
+        try {
+            JSONObject j = root.optJSONObject("meta");
+            if (j == null) return m;
+            m.name = j.optString("name", "");
+            if (m.name.length() > 24) m.name = m.name.substring(0, 24);
+            m.zone = Math.max(-1, Math.min(4, j.optInt("zone", -1)));
+            m.music = Math.max(-1, Math.min(5, j.optInt("music", -1)));
+            int par = j.optInt("par", 0);
+            m.par = par == 0 ? 0 : Math.max(15, Math.min(180, par));
+            m.hero = Math.max(-1, Math.min(4, j.optInt("hero", -1)));
+            m.req = j.optBoolean("req", false);
+        } catch (Exception ignored) {}
+        return m;
+    }
+    Meta loadMeta(File f) {
+        try {
+            if (f == null || !f.exists()) return new Meta();
+            FileInputStream fis = new FileInputStream(f);
+            byte[] buf = new byte[(int) f.length()];
+            int n = fis.read(buf); fis.close();
+            if (n <= 0) return new Meta();
+            return loadMetaJson(new JSONObject(new String(buf, 0, n, "UTF-8")));
+        } catch (Exception e) { return new Meta(); }
+    }
+    /** The designed hero of the level in the editor: the meta hero when
+     *  the author set one, else the slot's (§3.9 — drives the mascot
+     *  portrait, the settings panel and the VERIFY checker). */
+    int customDesignChar(int idx) {
+        return edMeta != null && edMeta.hero >= 0 ? edMeta.hero : designChar(idx);
+    }
+    /** The par a run is judged against: the meta par when set, else the
+     *  slot's parTime for the course width (the v1.3 pin is preserved
+     *  verbatim inside the fallback). */
+    float effParTime() {
+        return runParOverride > 0 ? runParOverride : parTime(courseW > 0 ? courseW : worldW);
+    }
+
     File customFile(int idx) { return new File(customDir(), "level_" + (idx + 1) + ".json"); }
     void refreshCustomSet() {
         customSet.clear();
@@ -2551,7 +3636,10 @@ public class GameView extends View {
      *  An old build reading a v3 file rejects the version and falls back
      *  to the seeded level — defensive by design, never a crash. */
     boolean saveCustom(int idx, List<LObj> objs, float worldWCells, List<LObj>[] rooms) {
-        String json = buildCustomJson(objs, worldWCells, rooms);
+        // v1.9 (§3.9): the editor's own level saves with edMeta; any other
+        // save keeps the meta already in that slot's file.
+        String json = buildCustomJson(objs, worldWCells, rooms,
+                idx == editLevel ? edMeta : loadMeta(customFile(idx)));
         if (json == null) return false;
         try {
             FileOutputStream fos = new FileOutputStream(customFile(idx));
@@ -2563,14 +3651,27 @@ public class GameView extends View {
     }
     /** v1.8: the custom-level JSON as a string — ONE builder shared by the
      *  live file (saveCustom) and the autosave draft (§3.13), so a draft is
-     *  byte-for-byte what a SAVE would write. Format unchanged in P1:
-     *  v3 when rooms are present, else v2. NO v4, NO meta object. */
+     *  byte-for-byte what a SAVE would write.
+     *  v1.9 (Builder 2.0 P2, Appendix A): the builder now ALWAYS writes v4
+     *  — the v3 body plus the "meta" object, written explicitly even when
+     *  every field is default. v1-v3 files still load unchanged (a missing
+     *  meta IS the all-default meta). The documented cost: a v1.8 build
+     *  opening a v4 file rejects the version and falls back to the seeded
+     *  level — the same defensive contract v3 set. */
     String buildCustomJson(List<LObj> objs, float worldWCells, List<LObj>[] rooms) {
+        return buildCustomJson(objs, worldWCells, rooms, null);
+    }
+    String buildCustomJson(List<LObj> objs, float worldWCells, List<LObj>[] rooms, Meta meta) {
         try {
             boolean hasRooms = false;
             if (rooms != null) for (List<LObj> rl : rooms) if (rl != null && !rl.isEmpty()) { hasRooms = true; break; }
             JSONObject root = new JSONObject();
-            root.put("v", hasRooms ? 3 : 2);
+            root.put("v", 4);
+            Meta m = meta != null ? meta : new Meta();
+            JSONObject mj = new JSONObject();
+            mj.put("name", m.name); mj.put("zone", m.zone); mj.put("music", m.music);
+            mj.put("par", m.par); mj.put("hero", m.hero); mj.put("req", m.req);
+            root.put("meta", mj);
             root.put("worldW", Math.round(worldWCells));
             JSONArray arr = new JSONArray();
             for (LObj o : objs) arr.put(objJson(o));
@@ -2616,15 +3717,25 @@ public class GameView extends View {
      *  Returns four lists (empty where the file has no such room). */
     List<LObj>[] loadCustomRooms(int idx) { return loadRoomsFile(customFile(idx)); }
     List<LObj>[] loadRoomsFile(File f) {
-        @SuppressWarnings("unchecked") List<LObj>[] out = new List[4];
-        for (int i = 0; i < 4; i++) out[i] = new ArrayList<>();
         try {
-            if (!f.exists()) return out;
+            if (!f.exists()) return emptyRooms();
             FileInputStream fis = new FileInputStream(f);
             byte[] buf = new byte[(int) f.length()];
             int n = fis.read(buf); fis.close();
-            if (n <= 0) return out;
-            JSONObject root = new JSONObject(new String(buf, 0, n, "UTF-8"));
+            if (n <= 0) return emptyRooms();
+            return loadRoomsJson(new JSONObject(new String(buf, 0, n, "UTF-8")));
+        } catch (Exception e) { return emptyRooms(); }
+    }
+    @SuppressWarnings("unchecked") List<LObj>[] emptyRooms() {
+        List<LObj>[] out = new List[4];
+        for (int i = 0; i < 4; i++) out[i] = new ArrayList<>();
+        return out;
+    }
+    /** v1.9: the rooms parse, shared by the file loader and code import. */
+    List<LObj>[] loadRoomsJson(JSONObject root) {
+        @SuppressWarnings("unchecked") List<LObj>[] out = new List[4];
+        for (int i = 0; i < 4; i++) out[i] = new ArrayList<>();
+        try {
             if (!root.has("rooms")) return out;
             JSONArray rarr = root.getJSONArray("rooms");
             for (int k = 0; k < rarr.length(); k++) {
@@ -2664,9 +3775,16 @@ public class GameView extends View {
             byte[] buf = new byte[(int) f.length()];
             int n = fis.read(buf); fis.close();
             if (n <= 0) return null;
-            JSONObject root = new JSONObject(new String(buf, 0, n, "UTF-8"));
+            return parseCustomRoot(new JSONObject(new String(buf, 0, n, "UTF-8")), clamp);
+        } catch (Exception e) { return null; }
+    }
+    /** v1.9: the object-list parse, shared by the file loader and code
+     *  import (§3.12) — an imported code is validated by exactly the code
+     *  that validates a file. v1.9 accepts v4 (the meta version). */
+    List<LObj> parseCustomRoot(JSONObject root, boolean clamp) {
+        try {
             int ver = root.optInt("v", 0);
-            if (ver != 1 && ver != 2 && ver != 3) return null;   // v0.5: v1 (legacy) + v2 (wide); v1.3: v3 adds rooms (§3.5)
+            if (ver != 1 && ver != 2 && ver != 3 && ver != 4) return null;   // v0.5: v1 (legacy) + v2 (wide); v1.3: v3 adds rooms (§3.5); v1.9: v4 adds meta (§3.9)
             float fileW = (float) root.optDouble("worldW", COLS);
             JSONArray arr = root.getJSONArray("objects");
             List<LObj> out = new ArrayList<>();
@@ -2735,7 +3853,7 @@ public class GameView extends View {
         List<LObj> course = edRoomMode ? edCourseStash : edObjs;
         float w = edRoomMode ? edCourseW : edWorldW;
         if (course == null) return null;
-        return buildCustomJson(course, w, editorRoomsSnapshot());
+        return buildCustomJson(course, w, editorRoomsSnapshot(), edMeta);   // v1.9: drafts carry meta too (§3.9)
     }
     void writeDraftNow() {
         String json = editorDraftJson();
@@ -2785,9 +3903,11 @@ public class GameView extends View {
         if (dObjs == null) { deleteDraft(idx); return; }
         List<LObj>[] dRooms = loadRoomsFile(df);
         float dW = fileWorldW(df);
-        boolean differs = !objsMatch(edObjs, dObjs) || Math.abs(dW - edWorldW) > 0.6f || !roomsEqual(edRooms, dRooms);
+        Meta dMeta = loadMeta(df);   // v1.9: a meta-only draft still differs (§3.9)
+        boolean differs = !objsMatch(edObjs, dObjs) || Math.abs(dW - edWorldW) > 0.6f || !roomsEqual(edRooms, dRooms)
+                || !metaEquals(edMeta, dMeta);
         if (!differs) { deleteDraft(idx); return; }
-        edDraftObjs = dObjs; edDraftRooms = dRooms; edDraftWorldW = dW;
+        edDraftObjs = dObjs; edDraftRooms = dRooms; edDraftWorldW = dW; edDraftMeta = dMeta;
         modal = "draft";
     }
     void applyDraftResume() {
@@ -2796,6 +3916,7 @@ public class GameView extends View {
         for (LObj o : edDraftObjs) edObjs.add(o.copy());
         edRooms = edDraftRooms;
         edWorldW = edDraftWorldW;
+        if (edDraftMeta != null) { edMeta = edDraftMeta; edDraftMeta = null; }   // v1.9: the draft's meta resumes too
         edDraftObjs = null; edDraftRooms = null;
         edRoomMode = false; edCourseStash = null;
         clearUndoRedo(); clearEdSel();
@@ -2952,7 +4073,10 @@ public class GameView extends View {
         // v2 files compare against the WIDE seeded layout; v1 files against
         // the legacy single-screen seeded layout (anchor-regenerated check).
         // v1.3: a file carrying rooms is NEVER a seeded copy.
-        boolean seededCopy = !customHasRooms(idx) && (customVersion(idx) >= 2
+        // v1.9 (§3.14): a file with non-default META is never a seeded copy
+        // either — the author's name/theme/par/hero live only in that file.
+        boolean metaDefault = metaIsDefault(loadMeta(customFile(idx)));
+        boolean seededCopy = !customHasRooms(idx) && metaDefault && (customVersion(idx) >= 2
                 ? isWideSeededEquivalent(idx, raw)
                 : isSeededEquivalent(idx, raw));
         if (seededCopy) {
@@ -2965,7 +4089,7 @@ public class GameView extends View {
         // seeded layout (an unedited builder save from before doors and
         // vaults existed) is retired the same way, so the Phase B layout
         // takes over. Genuinely edited files never match and survive.
-        if (customVersion(idx) >= 2 && !customHasRooms(idx) && isV12SeededEquivalent(idx, raw)) {
+        if (customVersion(idx) >= 2 && !customHasRooms(idx) && metaDefault && isV12SeededEquivalent(idx, raw)) {
             Log.i("SNB", "migration: level " + (idx + 1)
                     + " custom file matches the v1.2 seeded layout - deleting stale file, Phase B layout will be used");
             deleteCustom(idx);
@@ -2977,7 +4101,7 @@ public class GameView extends View {
         // BRAMBLEBACK and VOLTCLAW move into L4/L8. Only levels whose
         // layout actually changed can match; files with rooms are never
         // seeded copies.
-        if (customVersion(idx) >= 2 && !customHasRooms(idx) && isV13SeededEquivalent(idx, raw)) {
+        if (customVersion(idx) >= 2 && !customHasRooms(idx) && metaDefault && isV13SeededEquivalent(idx, raw)) {
             Log.i("SNB", "migration: level " + (idx + 1)
                     + " custom file matches the v1.3 seeded layout - deleting stale file, Phase C layout will be used");
             deleteCustom(idx);
@@ -2989,7 +4113,7 @@ public class GameView extends View {
         // GALEHAWK and THE FORGEMASTER move into L12/L16 and the tubes
         // appear. Only levels whose layout actually changed can match;
         // files with rooms are never seeded copies.
-        if (customVersion(idx) >= 2 && !customHasRooms(idx) && isV15SeededEquivalent(idx, raw)) {
+        if (customVersion(idx) >= 2 && !customHasRooms(idx) && metaDefault && isV15SeededEquivalent(idx, raw)) {
             Log.i("SNB", "migration: level " + (idx + 1)
                     + " custom file matches the v1.5 seeded layout - deleting stale file, Phase D layout will be used");
             deleteCustom(idx);
@@ -4148,6 +5272,18 @@ public class GameView extends View {
     /** Build all runtime lists from an object list. Used by play, test and the editor mirror. */
     void buildRuntime(List<LObj> objs, int idx, List<float[]> segs, float ww, List<float[]> lava) {
         curLevel = idx;
+        // v1.9 (§3.9): a custom's meta theme/par apply to THIS run. The
+        // synthetic def keeps the slot's name/seed/npc/speed (the level's
+        // identity and difficulty) and borrows the theme zone's palette +
+        // zone name from the same slot position in that zone.
+        if (curCustom && runMeta != null) { runParOverride = runMeta.par; runZone = runMeta.zone; }
+        else { runParOverride = 0; runZone = -1; }
+        runDef = null;
+        if (runZone >= 0) {
+            LevelDef src = LEVELS[runZone * 4 + (idx % 4)], base = LEVELS[idx];
+            runDef = new LevelDef(base.name, src.zone, base.seed, base.npc, base.speed,
+                    src.skyA, src.skyB, src.hill, src.grass, src.dirtA, src.dirtB);
+        }
         LevelDef d = LEVELS[idx];
         Random r = new Random(d.seed);
         plats.clear(); blocks.clear(); solids.clear(); springs.clear(); hazards.clear();
@@ -4858,10 +5994,13 @@ public class GameView extends View {
         // v1.2: per-run gear charges reset with every run build — the
         // Aegis re-forges, the Anchor re-charges (§1.1 G4/G7).
         aegisArmed = gearOwned[G_AEGIS]; anchorUsed = false;
+        List<LObj> custom = loadCustomOrSeeded(idx);
+        // v1.9 (§3.9): the run's meta — the designed-hero fallback for
+        // customs (DEMO hero, card recommendation) reads it below.
+        runMeta = custom != null ? loadMeta(customFile(idx)) : null;
         // v0.9: DEMO runs (aiMode 2) use the level's designed character; real
         // play and retries use the player's selected character.
-        heroChar = aiMode == 2 ? designChar(idx) : selChar;
-        List<LObj> custom = loadCustomOrSeeded(idx);
+        heroChar = aiMode == 2 ? (runMeta != null && runMeta.hero >= 0 ? runMeta.hero : designChar(idx)) : selChar;
         lastBuildCustom = custom != null;   // v0.7: customs earn no stars
         if (custom != null) { srcRooms = loadCustomRooms(idx); buildCustomRuntime(custom, idx, customWorldW(idx)); return; }
         srcRooms = seededRooms(idx); curCustom = false;   // v1.3: room sources for this build (§3.2)
@@ -6027,7 +7166,7 @@ public class GameView extends View {
             if (aiMode == 0 && !testMode) {
                 // v0.7 STAR RATING: 1 for the clear, +1 for a near-clean run
                 // (<= 1 heart lost, pit falls included), +1 for beating par.
-                clearStars = 1 + (heartsLost <= 1 ? 1 : 0) + (levelTime <= parTime(courseW > 0 ? courseW : worldW) ? 1 : 0);   // v1.3: par pinned to the course (§3.2)
+                clearStars = 1 + (heartsLost <= 1 ? 1 : 0) + (levelTime <= effParTime() ? 1 : 0);   // v1.3: par pinned to the course (§3.2); v1.9: effParTime keeps that pin inside its fallback, the meta par (§3.9) overrides
                 clearBest = false;
                 if (!levelIsCustom) {
                     if (clearStars > bestStars(curLevel)) {
@@ -6055,7 +7194,7 @@ public class GameView extends View {
                 levelDone = false;
                 if (aiMode == AI_INTRO) advanceIntro();                  // v0.6.1 teaser: clear advances the rotation
                 else if (aiMode == 2 || aiMode == 3) advanceDemo();      // demo/attract: rotate on
-                else if (aiMode == 1) { aiMode = 0; testMode = false; enterEditor(editLevel); }  // watch: back to builder
+                else if (aiMode == 1) { aiMode = 0; testMode = false; if (verifyAiRun) verifyAiLine = "THE AI CLEARED IT IN " + (aiFails + 1) + (aiFails == 0 ? " TRY" : " TRIES"); enterEditor(editLevel); }  // watch: back to builder (v1.9: VERIFY's RUN THE AI reports its tries)
                 else if (testMode) { testMode = false; enterEditor(editLevel); }
                 else screen = S_MAP;
             }
@@ -6304,6 +7443,7 @@ public class GameView extends View {
         if (aiFails >= 3) {
             if (aiMode == 1) {
                 aiMode = 0; testMode = false;
+                if (verifyAiRun) verifyAiLine = "THE AI COULDN'T FINISH IT — IT GAVE UP AFTER 3 TRIES";
                 showToast("AUTO STUCK - WATCH ENDED");
                 enterEditor(editLevel);
             } else if (aiMode == AI_INTRO) {
@@ -6625,7 +7765,9 @@ public class GameView extends View {
         if (edRoomMode) exitRoomEdit();   // v1.3: WATCH runs the whole level too
         srcRooms = edRooms;
         heroChar = selChar;   // v0.9: WATCH plays the builder's selected character
+        runMeta = edMeta;                 // v1.9 (§3.9)
         buildCustomRuntime(snapshotObjs(), editLevel, edWorldW);
+        if (testSpawnSet) applySpawn();   // v1.9 (§3.7/§3.8): WATCH and VERIFY's RUN THE AI respect the marker
         hearts = 3;
         testMode = true;
         aiMode = 1; aiFails = 0; aiStuckT = 0f; aiLastX = hx;
@@ -8157,7 +9299,7 @@ public class GameView extends View {
         for (int i = 0; i < hearts; i++)
             drawMapSprite(cv, HEART_MAP, W / 2f + (i - (hearts - 1) / 2f) * C * 5.4f - 9 * hu / 2f, py + C * 10.8f, hu, false, heartPal());
         // v0.9: who this level wants — and a mini cast row to fix it right here
-        int req = levelIsCustom ? -1 : LV_REQ[curLevel], rec = levelIsCustom ? -1 : LV_REC[curLevel];
+        int req = levelIsCustom ? -1 : LV_REQ[curLevel], rec = levelIsCustom ? (runMeta != null ? runMeta.hero : -1) : LV_REC[curLevel];   // v1.9 (§3.9): a custom's designed hero is its card recommendation
         if (req >= 0)
             textPx(cv, "NEEDS: " + CAST_NAMES[req] + " — " + CAST_ABIL[req], W / 2f, py + C * 13.4f, C * 1.3f, cardBlocked() ? 0xFFFF6B6B : 0xFFFFD23F, Paint.Align.CENTER);
         else if (rec >= 0)
@@ -9153,6 +10295,12 @@ public class GameView extends View {
         // for a custom, the seeded rooms for a default layout.
         edRoomMode = false; edRoomId = 0; edCourseStash = null;
         edRooms = custom != null ? loadCustomRooms(idx) : seededRooms(idx);
+        // v1.9 (§3.9): the level's meta rides along (defaults when the file
+        // is seeded or meta-less). P2 surfaces all start closed; a spawn
+        // marker never survives a level switch.
+        edMeta = custom != null ? loadMeta(customFile(idx)) : new Meta();
+        edSettingsOpen = false; pickerOpen = false; verifyOpen = false;
+        spawnPlacing = false; testSpawnSet = false; stampArmed = -1;
         clearUndoRedo();
         clearEdSel(); edDirty = false; modal = null;
         dragMode = 0; armedLib = null; armedApp = null;
@@ -9162,9 +10310,18 @@ public class GameView extends View {
         editorRebuild();
         screen = S_EDIT;
         checkDraftResume(idx);   // v1.8 (§3.13): an unsaved draft asks, via the mascot modal
+        // v1.9 (§3.8): returning from a VERIFY "RUN THE AI" — the static
+        // report reopens with the AI's honest result line appended.
+        if (verifyAiRun) {
+            verifyAiRun = false;
+            String line = verifyAiLine != null ? verifyAiLine : "THE AI RUN WAS STOPPED EARLY";
+            verifyAiLine = null;
+            runVerify();
+            verifyAiLine = line;
+        }
     }
 
-    void editorRebuild() { buildCustomRuntime(edObjs, editLevel, edWorldW); }
+    void editorRebuild() { runMeta = edMeta; buildCustomRuntime(edObjs, editLevel, edWorldW); }
     float clampEdCam(float v) { return Math.max(0, Math.min(Math.max(0, edWorldW - edVisibleCells()), v)); }
 
     List<LObj> snapshotObjs() {
@@ -9218,7 +10375,7 @@ public class GameView extends View {
      *  family (Plains green, Caverns violet, Sky cyan, Depths orange,
      *  Castle gold). th() owns surfaces + text; the zone owns accents. */
     static final int[] ZONE_ACCENT = {0xFF46C93C, 0xFF9B6BE8, 0xFF38B6E8, 0xFFFF8A3C, 0xFFFFD23F};
-    int edAccent() { return ZONE_ACCENT[Math.max(0, Math.min(4, editLevel / 4))]; }
+    int edAccent() { return ZONE_ACCENT[Math.max(0, Math.min(4, edMeta != null && edMeta.zone >= 0 ? edMeta.zone : editLevel / 4))]; }   // v1.9 (§2.3/§3.9): the meta theme owns the accent when set
     /** Editor haptics (§2.5): punctuation, not narration — honours the
      *  set_haptics pref via buzzMenu's gate; durations ride buzz(). */
     void edBuzz(long ms) { buzz(ms); }
@@ -9649,7 +10806,9 @@ public class GameView extends View {
         // the seeded default (wide check on wide levels, legacy anchor check
         // on legacy ones). Any stale file goes.
         // v1.3: a level carrying rooms is never a seeded copy.
-        boolean seededCopy = !editorHasRooms() && (edWorldW > COLS
+        // v1.9 (§3.14): non-default meta keeps the file too — a settings-only
+        // edit is a real save, not "same as default".
+        boolean seededCopy = !editorHasRooms() && metaIsDefault(edMeta) && (edWorldW > COLS
                 ? isWideSeededEquivalent(editLevel, edObjs)
                 : isSeededEquivalent(editLevel, edObjs));
         if (seededCopy) {
@@ -9671,11 +10830,13 @@ public class GameView extends View {
         if (edRoomMode) exitRoomEdit();   // v1.3: TEST always runs the whole level
         srcRooms = edRooms;               // v1.3: the editor's rooms are what TEST walks into
         heroChar = selChar;   // v0.9: TEST plays the selected character
+        runMeta = edMeta;                 // v1.9 (§3.9): TEST runs the level's meta too
         buildCustomRuntime(snapshotObjs(), editLevel, edWorldW);
         hearts = 3;
+        if (testSpawnSet && !applySpawn()) showToast("SPAWN SPOT GONE — STARTING AT THE HERO START");   // v1.9 (§3.7)
         testMode = true;
         screen = S_LEVEL;
-        showToast("TEST MODE - CLEARING WON'T UNLOCK");
+        showToast(testSpawnSet ? "TEST FROM HERE - CLEARING WON'T UNLOCK" : "TEST MODE - CLEARING WON'T UNLOCK");
     }
 
     // ---- v0.5 editor geometry: ONE layout pass shared by draw + touch ----
@@ -9685,14 +10846,18 @@ public class GameView extends View {
         // top band INSIDE the viewport, below a safety margin, buttons >= C*3.2
         float ty = C * 1.85f, bh = C * 3.2f;
         edBtnPrev.set(C * 0.7f, ty, C * 0.7f + C * 3.4f, ty + bh);
-        String title = (editLevel + 1) + " " + LEVELS[editLevel].name.toUpperCase(Locale.US) + (customSet.contains(editLevel) ? " *" : "");
+        String title = edTitleText();
         tp.setTextSize(C * 1.28f);
         float tw = tp.measureText(title);
         float nx = C * 4.6f + tw + C * 0.7f;
         edBtnNext.set(nx, ty, nx + C * 3.4f, ty + bh);
-        edBtnUndo.set(W - C * 19.3f, ty, W - C * 13.5f, ty + bh);
-        edBtnRedo.set(W - C * 13.1f, ty, W - C * 7.3f, ty + bh);   // v1.8 (§3.1)
-        edBtnReset.set(W - C * 6.9f, ty, W - C * 0.7f, ty + bh);
+        // v1.9 (§3.9/§3.11): the title band is the PICKER's door; ⚙ SETTINGS
+        // joins the right cluster (UNDO/REDO/RESET narrow slightly to fit).
+        edTitleRect.set(edBtnPrev.left, ty, edBtnNext.right, ty + bh);
+        edBtnSettings.set(W - C * 24.5f, ty, W - C * 20.3f, ty + bh);
+        edBtnUndo.set(W - C * 19.9f, ty, W - C * 14.5f, ty + bh);
+        edBtnRedo.set(W - C * 14.1f, ty, W - C * 8.7f, ty + bh);   // v1.8 (§3.1)
+        edBtnReset.set(W - C * 8.3f, ty, W - C * 0.7f, ty + bh);
         // deck: pan buttons + minimap row
         float py = viewH + C * 0.55f, ph = C * 2.6f;
         edBtnPanL.set(C * 0.6f, py, C * 0.6f + C * 4.4f, py + ph);
@@ -9704,8 +10869,8 @@ public class GameView extends View {
         edToolPlace.set(C * 0.6f, toolY, C * 0.6f + segW, toolY + toolH);
         edToolMarquee.set(C * 1.0f + segW, toolY, C * 1.0f + segW * 2, toolY + toolH);
         edToolFill.set(C * 1.4f + segW * 2, toolY, C * 1.4f + segW * 3, toolY + toolH);
-        if (pasteArmed) edBtnPasteDone.set(W - C * 9.9f, toolY, W - C * 0.6f, toolY + toolH);
-        else edBtnPasteDone.set(0, 0, 0, 0);
+        if (pasteArmed || stampArmed >= 0) { edBtnPasteDone.set(W - C * 9.9f, toolY, W - C * 0.6f, toolY + toolH); edBtnVerify.set(0, 0, 0, 0); }
+        else { edBtnPasteDone.set(0, 0, 0, 0); edBtnVerify.set(W - C * 9.9f, toolY, W - C * 0.6f, toolY + toolH); }   // v1.9 (§2.1/§3.8): VERIFY parks at the tool row's right end; DONE takes its place while paste/stamp is armed
         // v1.8 (§3.6): zoom cluster, floating at the viewport's bottom-right
         float zy = viewH - C * 4.3f, zb = C * 3.2f;
         edBtnZoomOut.set(W - C * 10.4f, zy, W - C * 7.2f, zy + zb);
@@ -9787,6 +10952,8 @@ public class GameView extends View {
      *  a first-time coach form for each new trick (shown once, then the
      *  short form; the bits live in prefs ed_tips). */
     String edHint() {
+        if (spawnPlacing) return "TAP THE LEVEL WHERE THE HERO SHOULD START — THE FILE WON'T CHANGE";
+        if (stampArmed >= 0) return STAMPS.get(stampArmed).name + " ARMED — TAP THE LEVEL TO PLACE IT, DONE TO STOP";
         if (pasteArmed) return "TAP THE LEVEL TO PASTE ×" + edClip.size() + " — TAP PLACE OR DONE TO STOP";
         if (edSelSet.size() >= 2) return "×" + edSelSet.size() + " SELECTED — DRAG ONE TO MOVE THEM ALL";
         if (armedApp != null) return armedApp.label.toUpperCase(Locale.US) + " ARMED - TAP THE LEVEL TO PLACE IT";
@@ -9822,12 +10989,18 @@ public class GameView extends View {
             case MotionEvent.ACTION_DOWN: {
                 downX = x; downY = y; downT = System.currentTimeMillis(); dragged = false; dragMoved = false;
                 if (modal != null) return true;
+                // v1.9: the P2 panels own the touch stream while open
+                if (edSettingsOpen) return settingsTouch(act, x, y);
+                if (pickerOpen) return pickerTouch(act, x, y);
+                if (verifyOpen) return verifyTouch(act, x, y);
                 // top band (inside the viewport)
                 if (edBtnUndo.contains(x, y)) { doUndo(); return true; }
                 if (edBtnRedo.contains(x, y)) { doRedo(); return true; }
                 if (edBtnReset.contains(x, y)) { modal = "reset"; edTap(); return true; }
                 if (edBtnPrev.contains(x, y)) { edTap(); switchEditLevel((editLevel + 19) % 20); return true; }
                 if (edBtnNext.contains(x, y)) { edTap(); switchEditLevel((editLevel + 1) % 20); return true; }
+                if (edBtnSettings.contains(x, y)) { edSettingsOpen = true; settingsHint = "EVERY ROW IS OPTIONAL — DEFAULT KEEPS THE SLOT'S OWN."; edTap(); return true; }   // v1.9 (§3.9)
+                if (edTitleRect.contains(x, y)) { openPicker(0, -1); edTap(); return true; }   // v1.9 (§3.11): the title is the picker's door
                 // v1.8 (§3.6): zoom cluster (viewport bottom-right)
                 if (edBtnZoomIn.contains(x, y)) { stepZoom(1); return true; }
                 if (edBtnZoomOut.contains(x, y)) { stepZoom(-1); return true; }
@@ -9841,7 +11014,8 @@ public class GameView extends View {
                 if (edToolPlace.contains(x, y)) { edTool = ED_PLACE; pasteArmed = false; edTap(); return true; }
                 if (edToolMarquee.contains(x, y)) { edTool = ED_MARQUEE; pasteArmed = false; edTap(); return true; }
                 if (edToolFill.contains(x, y)) { edTool = ED_FILL; pasteArmed = false; edTap(); return true; }
-                if (pasteArmed && edBtnPasteDone.contains(x, y)) { pasteArmed = false; edTap(); return true; }
+                if ((pasteArmed || stampArmed >= 0) && edBtnPasteDone.contains(x, y)) { pasteArmed = false; stampArmed = -1; edTap(); return true; }
+                if (edBtnVerify.contains(x, y)) { runVerify(); edTap(); return true; }   // v1.9 (§3.8)
                 // deck: hold-to-pan buttons + minimap scrub
                 if (edBtnPanL.contains(x, y)) { edPanDir = -1; return true; }
                 if (edBtnPanR.contains(x, y)) { edPanDir = 1; return true; }
@@ -9863,9 +11037,9 @@ public class GameView extends View {
                     }
                     if (y >= tt && y < tt + tabH()) {
                         if (libQuery.isEmpty()) {
-                            float tabW = (edBtnLibSearch.left - C * 0.4f) / 7f;
+                            float tabW = (edBtnLibSearch.left - C * 0.4f) / CAT_NAMES.length;
                             int cat = (int) (x / tabW);
-                            if (cat >= 0 && cat < 7) { edCat = cat; trayScroll = 0; appTrayScroll = 0; edTap(); }
+                            if (cat >= 0 && cat < CAT_NAMES.length) { edCat = cat; trayScroll = 0; appTrayScroll = 0; edTap(); }
                         }
                         return true;
                     }
@@ -9883,6 +11057,14 @@ public class GameView extends View {
                         if (edCat == CAT_APPS && libQuery.isEmpty()) {
                             int i = appIndexAt(x, y);
                             if (i >= 0 && i < apps.size()) { dragMode = 3; dragApp = apps.get(i); dragPx = x; dragPy = y; }
+                            return true;
+                        }
+                        if (edCat == CAT_STAMPS && libQuery.isEmpty()) {   // v1.9 (§3.5): one tap arms the stamp
+                            int si = stampIndexAt(x, y);
+                            if (si >= 0) {
+                                stampArmed = si; trayOpen = false; edTap();
+                                showToast(STAMPS.get(si).name + " ARMED — TAP THE LEVEL TO PLACE IT, DONE TO STOP");
+                            }
                             return true;
                         }
                         List<LibItem> items = trayItems();
@@ -9926,7 +11108,7 @@ public class GameView extends View {
                 // deck: main buttons (always visible when the tray is closed)
                 if (edRoomMode && edSelSet.size() < 2 && (edSel < 0 || edSel >= edObjs.size()) && tbRoom.contains(x, y)) { exitRoomEdit(); return true; }   // v1.3
                 if (edBtnLib.contains(x, y)) { trayOpen = true; edTap(); return true; }
-                if (edBtnTest.contains(x, y)) { edTap(); testEditor(); return true; }
+                if (edBtnTest.contains(x, y)) { edTestHeld = true; edTestLpFired = false; edTestDownMs = System.currentTimeMillis(); return true; }   // v1.9 (§3.7): tap fires on release; a 600ms hold arms TEST FROM HERE (frame-checked in drawEditor)
                 if (edBtnWatch.contains(x, y)) { edTap(); startWatch(); return true; }
                 if (edSelSet.size() < 2 && edBtnPaste.width() > 0 && edBtnPaste.contains(x, y)) {
                     pasteArmed = true; edTap();
@@ -9942,6 +11124,8 @@ public class GameView extends View {
                 if (y < viewH) {
                     float cx = edCellX(x), cy = edCellY(y);
                     if (pasteArmed) { doPaste(cx, cy); return true; }
+                    if (spawnPlacing) { setSpawnMarker(cx, cy); return true; }   // v1.9 (§3.7)
+                    if (stampArmed >= 0) { placeStamp(stampArmed, cx, cy); return true; }   // v1.9 (§3.5)
                     if (edTool == ED_MARQUEE) {
                         mqActive = true; mqX0 = mqX1 = cx; mqY0 = mqY1 = cy;
                         return true;
@@ -9978,6 +11162,10 @@ public class GameView extends View {
                 return true;
             }
             case MotionEvent.ACTION_MOVE: {
+                if (edSettingsOpen) return settingsTouch(act, x, y);   // v1.9 panels
+                if (pickerOpen) return pickerTouch(act, x, y);
+                if (verifyOpen) return verifyTouch(act, x, y);
+                if (edTestHeld && !edBtnTest.contains(x, y)) edTestHeld = false;   // v1.9: sliding off TEST cancels the hold
                 // v1.8 (§3.6): an active pinch owns the move stream
                 if (pinchActive) {
                     if (e.getPointerCount() == 2) {
@@ -10051,6 +11239,14 @@ public class GameView extends View {
             case MotionEvent.ACTION_UP: case MotionEvent.ACTION_CANCEL: {
                 edPanDir = 0; miniDrag = false; pinchActive = false;
                 if (modal != null) { handleModalTap(x, y); return true; }
+                if (edSettingsOpen) return settingsTouch(act, x, y);   // v1.9 panels
+                if (pickerOpen) return pickerTouch(act, x, y);
+                if (verifyOpen) return verifyTouch(act, x, y);
+                if (edTestHeld) {   // v1.9 (§3.7): a quick release is the plain TEST tap; a fired long-press already armed/cleared
+                    edTestHeld = false;
+                    if (!edTestLpFired && act == MotionEvent.ACTION_UP && edBtnTest.contains(x, y)) { edTap(); testEditor(); return true; }
+                    return true;
+                }
                 // v1.8 (§3.2): marquee finish — a drag boxes a set, a tap toggles one
                 if (mqActive) {
                     mqActive = false;
@@ -10219,7 +11415,15 @@ public class GameView extends View {
     void handleModalTap(float x, float y) {
         if ("draft".equals(modal)) {   // v1.8 (§3.13)
             if (mBtn1.contains(x, y)) { modal = null; applyDraftResume(); }
-            else if (mBtn2.contains(x, y)) { modal = null; edDraftObjs = null; edDraftRooms = null; deleteDraft(editLevel); showToast("DRAFT THROWN AWAY"); }
+            else if (mBtn2.contains(x, y)) { modal = null; edDraftObjs = null; edDraftRooms = null; edDraftMeta = null; deleteDraft(editLevel); showToast("DRAFT THROWN AWAY"); }
+            return;
+        }
+        if ("overwrite".equals(modal)) {   // v1.9 (§3.11/§3.12): duplicate / import onto a customized slot
+            if (mBtn1.contains(x, y)) {
+                modal = null;
+                if (pendingDupTarget >= 0) { int t = pendingDupTarget; pendingDupTarget = -1; doDuplicate(pickerSource, t); }
+                else if (pendingImportTarget >= 0) { int t = pendingImportTarget; pendingImportTarget = -1; doImport(t); }
+            } else if (mBtn3.contains(x, y)) { modal = null; pendingDupTarget = -1; pendingImportTarget = -1; }
             return;
         }
         if ("exit".equals(modal)) {
@@ -10237,6 +11441,7 @@ public class GameView extends View {
                 for (LObj o : seeded) edObjs.add(o.copy());
                 edWorldW = COLS * 5f; edCamX = 0f;
                 edRoomMode = false; edCourseStash = null; edRooms = seededRooms(editLevel);   // v1.3: rooms reset too
+                edMeta = new Meta();   // v1.9: DELETE/RESET buries the meta with the file (§3.9)
                 clearUndoRedo(); clearEdSel(); edDirty = false;
                 editorRebuild();
                 showToast("LEVEL RESET TO DEFAULT");
@@ -10443,6 +11648,7 @@ public class GameView extends View {
     /** Build a SEEDED wide level directly from genWide (never a saved custom),
      *  for the teaser showcases. Shared by the intro and the map attract. */
     void buildSeededRun(int idx) {
+        runMeta = null;   // v1.9: teasers are always the seeded layout — no meta
         heroChar = designChar(idx);   // v0.9: teasers run the designed character
         List<LObj> wide = genWide(idx);
         verifyRoute(wideSegs, wide);
@@ -11348,8 +12554,8 @@ public class GameView extends View {
         }
     }
 
-    void drawScene(Canvas cv, boolean edit) {        LevelDef d = LEVELS[curLevel];
-        int zone = curLevel / 4;
+    void drawScene(Canvas cv, boolean edit) {        LevelDef d = runDef != null ? runDef : LEVELS[curLevel];   // v1.9 (§3.9): a meta theme swaps the palette + backdrop
+        int zone = runZone >= 0 ? runZone : curLevel / 4;
         float cam = edit ? edCamX : camX;   // v0.5: the editor has its own camera for wide levels
         // v1.1: stun-slam screen shake (§6.2) — ±0.15 cells, decaying with
         // bossShakeT. World steps are NOT gated (draws never skip, v0.95).
@@ -12971,6 +14177,20 @@ public class GameView extends View {
      *  the play HUD bar. */
     void drawEditor(Canvas cv) {
         layoutEditor();
+        // v1.9 (§3.7): the TEST long-press arms at 600ms, checked on the frame
+        if (edTestHeld && !edTestLpFired && System.currentTimeMillis() - edTestDownMs >= 600) {
+            edTestLpFired = true; edTap();
+            if (testSpawnSet) { testSpawnSet = false; spawnPlacing = false; showToast("SPAWN MARKER CLEARED — TEST STARTS AT THE HERO START"); }
+            else { spawnPlacing = true; showToast("TAP WHERE THE HERO SHOULD START"); }
+        }
+        // v1.9 (§3.11): a long-press on a customized picker slot starts a duplicate
+        if (pickerOpen && pickerMode == 0 && pickerDownIdx >= 0 && !pickerLpFired
+                && System.currentTimeMillis() - pickerDownMs >= 550 && customSet.contains(pickerDownIdx)) {
+            pickerLpFired = true;
+            int src = pickerDownIdx; pickerDownIdx = -1;
+            pickerMode = 1; pickerSource = src;
+            edTap(); showToast("DUPLICATE LEVEL " + (src + 1) + " — TAP A SLOT TO COPY IT TO");
+        }
         if (edPanDir != 0) edCamX = clampEdCam(edCamX + edPanDir * 1.15f);
         trayAnim += ((trayOpen ? 1f : 0f) - trayAnim) * 0.22f;
         // v1.8 (§3.13): the debounced autosave draft, checked on the frame
@@ -12984,7 +14204,7 @@ public class GameView extends View {
         // sky pre-fill covers the corners a zoom-out leaves behind; every
         // world draw below already computes px from (x - edCamX) * C, so
         // no draw code changes — the transform does the work.
-        rectPx(cv, 0, 0, W, viewH, LEVELS[editLevel].skyB);
+        rectPx(cv, 0, 0, W, viewH, runDef != null ? runDef.skyB : LEVELS[editLevel].skyB);   // v1.9: the meta theme's sky (§3.9)
         cv.save();
         cv.translate(W / 2f, viewH / 2f);
         cv.scale(edZoom, edZoom);
@@ -13042,6 +14262,37 @@ public class GameView extends View {
                 drawObjStandalone(cv, g);
             }
         }
+        // v1.9 (§3.5): the stamp ghost — the whole chunk, accent-tinted
+        if (stampArmed >= 0 && pressActive && pressY < viewH) {
+            StampDef sd = STAMPS.get(stampArmed);
+            float[] or = stampOrigin(sd, edCellX(pressX), edCellY(pressY));
+            for (LObj src : sd.objs) {
+                LObj g = src.copy(); g.x += or[0]; g.y += or[1];
+                if (g.type == O_GROUND) g.y = groundY;
+                float[] b = bboxOf(g);
+                rect(cv, b[0], b[1], b[2], b[3], 0x38000000 | (edAccent() & 0x00FFFFFF));
+                drawObjStandalone(cv, g);
+            }
+        }
+        // v1.9 (§3.7): the spawn marker — a pulsing hero-start ghost in
+        // the space it belongs to (course, or the room being edited)
+        if (testSpawnSet && (spawnRoom < 0) != edRoomMode && (spawnRoom < 0 || spawnRoom == edRoomId)) {
+            float pulse2 = 0.5f + 0.5f * (float) Math.sin(time * 5);
+            p.setColor(Color.argb(140 + (int) (100 * pulse2), 46, 196, 182));
+            p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(3.5f);
+            cv.drawRect((spawnX - 1.6f) * C, (spawnY - 5f) * C, (spawnX + 1.6f) * C, spawnY * C, p);
+            p.setStyle(Paint.Style.FILL);
+            text(cv, "▼ SPAWN", spawnX, spawnY - 5.6f, 0.95f, 0xFF2EC4B6, Paint.Align.CENTER);
+        }
+        // v1.9 (§3.8): the VERIFY locate flash — the stranded object's outline
+        if (flashObj >= 0 && flashObj < edObjs.size() && System.currentTimeMillis() < flashUntilMs) {
+            float[] b = bboxOf(edObjs.get(flashObj));
+            float pulse3 = 0.5f + 0.5f * (float) Math.sin(time * 9);
+            p.setColor(Color.argb(160 + (int) (90 * pulse3), 255, 107, 107));
+            p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(4.5f);
+            cv.drawRect((b[0] - 0.5f) * C, (b[1] - 0.5f) * C, (b[0] + b[2] + 0.5f) * C, (b[1] + b[3] + 0.5f) * C, p);
+            p.setStyle(Paint.Style.FILL);
+        }
         cv.restore();
         // drag ghost: snap highlight + the object itself at the snapped position
         if ((dragMode == 1 && dragLib != null && dragMoved) || (dragMode == 3 && dragApp != null && dragMoved)) {
@@ -13077,6 +14328,9 @@ public class GameView extends View {
         rectPx(cv, 0, viewH, W, Math.max(2f, C * 0.2f), th().accent);   // v0.99 size audit: seam was raw 4px
         drawEditorDeck(cv);
         if (trayOpen) drawTray(cv);
+        if (edSettingsOpen) drawEdSettings(cv);   // v1.9 panels (§3.9/§3.11/§3.8)
+        if (pickerOpen) drawPicker(cv);
+        if (verifyOpen) drawVerify(cv);
         if (modal != null) drawModal(cv);
     }
 
@@ -13090,10 +14344,11 @@ public class GameView extends View {
         rectPx(cv, 0, C * 5.4f, W, 3, edAccent());   // the zone owns the underline (§2.3)
         kitBolt(cv, C * 0.55f, C * 2.05f); kitBolt(cv, W - C * 0.55f, C * 2.05f);
         pixelButtonAt(cv, edBtnPrev, "<", th().pill, 0xFFFFFFFF);
-        String title = (editLevel + 1) + " " + LEVELS[editLevel].name.toUpperCase(Locale.US) + (customSet.contains(editLevel) ? " *" : "");
+        String title = edTitleText();   // v1.9: the meta name when the author set one (§3.9)
         tp.setTextSize(C * 1.28f);
         textPx(cv, title, C * 4.6f, edBtnPrev.top + edBtnPrev.height() * 0.68f, C * 1.28f, th().panelText, Paint.Align.LEFT);
         pixelButtonAt(cv, edBtnNext, ">", th().pill, 0xFFFFFFFF);
+        pixelButtonAt(cv, edBtnSettings, "⚙", th().accent2, th().inkOnAccent);   // v1.9 (§3.9)
         pixelButtonAt(cv, edBtnUndo, "UNDO", th().accent, th().inkOnAccent);
         pixelButtonAt(cv, edBtnRedo, "REDO", th().accent2, th().inkOnAccent);
         pixelButtonAt(cv, edBtnReset, "RESET", th().btnWarn, 0xFFFFFFFF);
@@ -13115,7 +14370,7 @@ public class GameView extends View {
         p.setStyle(Paint.Style.FILL);
         // portrait chip: the level's designed hero, clipped to a circle
         float chipR = C * 0.72f, chipX = bx + C * 0.85f, chipY = by + bh / 2f;
-        Bitmap port = castPortrait[designChar(editLevel)];
+        Bitmap port = castPortrait[customDesignChar(editLevel)];   // v1.9 (§2.4): the meta hero wears the mascot chip
         if (port != null) {
             cv.save();
             edClipPath.reset();
@@ -13158,7 +14413,8 @@ public class GameView extends View {
             }
             textPx(cv, names[i], r.centerX(), r.top + r.height() * 0.68f, C * 1.05f, 0xFFFFFFFF, Paint.Align.CENTER);
         }
-        if (pasteArmed) pixelButtonAt(cv, edBtnPasteDone, "DONE", th().btnOk, 0xFFFFFFFF);
+        if (pasteArmed || stampArmed >= 0) pixelButtonAt(cv, edBtnPasteDone, "DONE", th().btnOk, 0xFFFFFFFF);
+        else pixelButtonAt(cv, edBtnVerify, "VERIFY ✓", th().btnB, 0xFFFFFFFF);   // v1.9 (§3.8)
     }
 
     /** v0.5 deck, v1.8 chrome: pan buttons + minimap, the mascot bubble,
@@ -13192,7 +14448,7 @@ public class GameView extends View {
             if (edRoomMode) pixelButtonAt(cv, tbRoom, "EXIT ROOM", th().btnA, 0xFFFFFFFF);   // v1.3
         }
         pixelButtonAt(cv, edBtnLib, "+ LIBRARY", th().accent, th().inkOnAccent);
-        pixelButtonAt(cv, edBtnTest, "TEST", th().btnOk, 0xFFFFFFFF);
+        pixelButtonAt(cv, edBtnTest, spawnPlacing ? "TAP LEVEL…" : testSpawnSet ? "TEST ▶ HERE" : "TEST", th().btnOk, 0xFFFFFFFF);   // v1.9 (§3.7)
         pixelButtonAt(cv, edBtnWatch, "WATCH", th().btnA, 0xFFFFFFFF);
         if (!edClip.isEmpty() && edSelSet.size() < 2 && (edSel < 0 || edSel >= edObjs.size()))
             pixelButtonAt(cv, edBtnPaste, pasteArmed ? "PASTE ●" : "PASTE", th().btnB, 0xFFFFFFFF);
@@ -13253,8 +14509,8 @@ public class GameView extends View {
             pixelButtonAt(cv, edBtnLibSearchX, "✕", th().btnWarn, 0xFFFFFFFF);
         } else {
             float tabArea = edBtnLibSearch.left - C * 0.4f;
-            float tabW = tabArea / 7f;
-            for (int i = 0; i < 7; i++) {
+            float tabW = tabArea / CAT_NAMES.length;
+            for (int i = 0; i < CAT_NAMES.length; i++) {
                 boolean on = i == edCat;
                 float tx = i * tabW + 2;
                 roundRectPx(cv, tx, tt + 3, tabW - 4, tabH() - 6, C * 0.4f, on ? edAccent() : th().pill);
@@ -13304,6 +14560,31 @@ public class GameView extends View {
             }
             cv.restore();
             if (apps.isEmpty()) textPx(cv, "NO APPS FOUND", W / 2f, stripY + cellH, C * 1.1f, 0xFF9FB6D8, Paint.Align.CENTER);
+            return;
+        }
+        if (edCat == CAT_STAMPS && !searching) {
+            // v1.9 (§3.5): the STAMPS strip — whole-chunk previews, one tap arms
+            float stripY2 = trayStripY();
+            float box2 = itemBox();
+            float gap2 = C * 0.8f;
+            float ix2 = C * 0.7f - trayScroll;
+            cv.save();
+            cv.clipRect(0, stripY2 - C * 0.2f, W, H);
+            for (int i = 0; i < STAMPS.size(); i++) {
+                StampDef sd = STAMPS.get(i);
+                if (ix2 + box2 >= -4 && ix2 <= W + 4) {
+                    roundRectPx(cv, ix2, stripY2, box2, box2, C * 0.45f, th().pill);
+                    rectPx(cv, ix2 + C * 0.2f, stripY2 + C * 0.15f, box2 - C * 0.4f, Math.max(2f, C * 0.16f), 0x2EFFFFFF);
+                    drawStampPreview(cv, sd, ix2, stripY2, box2);
+                    String nm = sd.name.length() > 14 ? sd.name.substring(0, 14) : sd.name;
+                    textPx(cv, nm, ix2 + box2 / 2f, stripY2 + box2 + C * 1.05f, C * 0.72f, th().panelText, Paint.Align.CENTER);
+                }
+                ix2 += box2 + gap2;
+            }
+            cv.restore();
+            float totalW2 = STAMPS.size() * (box2 + gap2) + C * 1.4f;
+            float maxS2 = Math.max(0, totalW2 - W);
+            if (trayScroll > maxS2) trayScroll = maxS2;
             return;
         }
         List<LibItem> items = trayItems();
@@ -13360,14 +14641,17 @@ public class GameView extends View {
         float pw = W * 0.84f, ph = C * 11f, px = (W - pw) / 2f, py = H * 0.34f;
         boolean isExit = "exit".equals(modal);
         boolean isDraft = "draft".equals(modal);   // v1.8 (§3.13)
+        boolean isOver = "overwrite".equals(modal);   // v1.9 (§3.11/§3.12)
         // v1.0 kit frame; the question moves up into the ribbon.
-        drawPanelFrame(cv, px, py, pw, ph, isDraft ? "UNSAVED DRAFT" : isExit ? "UNSAVED CHANGES" : "RESET LEVEL?");
+        drawPanelFrame(cv, px, py, pw, ph, isDraft ? "UNSAVED DRAFT" : isExit ? "UNSAVED CHANGES" : isOver ? "SLOT TAKEN" : "RESET LEVEL?");
         textPx(cv, isDraft ? "THE MASCOT FOUND UNSAVED WORK FROM LAST TIME"
-                : isExit ? "SAVE BEFORE LEAVING THE BUILDER?" : "RESTORE THE SEEDED DEFAULT LAYOUT?",
+                : isExit ? "SAVE BEFORE LEAVING THE BUILDER?" : isOver ? "THIS SLOT ALREADY HAS A CUSTOM LEVEL."
+                : "RESTORE THE SEEDED DEFAULT LAYOUT?",
                 W / 2f, py + C * 4.4f, C * 1.0f, th().panelDim, Paint.Align.CENTER);
         if (isDraft) textPx(cv, "RESUME IT, OR THROW IT AWAY?", W / 2f, py + C * 5.9f, C * 1.0f, th().panelDim, Paint.Align.CENTER);
+        if (isOver) textPx(cv, "REPLACE IT? THE OLD ONE IS GONE FOR GOOD.", W / 2f, py + C * 5.9f, C * 1.0f, th().panelDim, Paint.Align.CENTER);
         float bw = pw * 0.28f, bh = C * 3.2f, byy = py + ph - bh - C * 1.1f;
-        pixelButton(cv, mBtn1, px + pw * 0.04f, byy, bw, bh, isDraft ? "RESUME" : isExit ? "SAVE+EXIT" : "RESET", isDraft ? th().btnOk : 0xFFE63946, 0xFFFFFFFF);
+        pixelButton(cv, mBtn1, px + pw * 0.04f, byy, bw, bh, isDraft ? "RESUME" : isExit ? "SAVE+EXIT" : isOver ? "REPLACE" : "RESET", isDraft || isOver ? th().btnOk : 0xFFE63946, 0xFFFFFFFF);
         if (isExit) pixelButton(cv, mBtn2, px + pw * 0.36f, byy, bw, bh, "DISCARD", 0xFF5A6272, 0xFFFFFFFF);
         else if (isDraft) pixelButton(cv, mBtn2, px + pw * 0.36f, byy, bw, bh, "DISCARD", 0xFF5A6272, 0xFFFFFFFF);
         else mBtn2.set(0, 0, 0, 0);

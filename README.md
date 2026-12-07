@@ -1967,3 +1967,81 @@ level settings + JSON v4, a level picker, TEST FROM HERE, the VERIFY
 reachability checker, and shareable level codes. P3 / v2.0 — the AUTO
 campaign: pick AUTO on the map and a designed hero attempts the whole
 game level by level.
+
+## v1.9 — BUILDER 2.0, PHASE P2: STAMPS, SETTINGS, VERIFY, CODES (2026-12-07)
+
+The builder grows up. Six new systems, all per BUILDER2_DESIGN.md §3:
+
+- **Stamps (§3.5)** — a new STAMPS tab in the tray holds seven
+  ready-made chunks: PIT CHAIN, PIT FERRY, STAIR SET, TUBE PAIR,
+  VAULT STARTER, ARENA SHELL, COIN ARC. One tap arms a stamp, the next
+  tap on the level places the whole chunk as ordinary objects — one
+  undo step, the group selected, the stamp still armed for the next
+  spot. Stamps never enter the file format; the tube pair places two
+  variant-1 tubes that pair with each other, and the arena shell is
+  honest about what it is: the walls and gates, no boss (customs
+  never get one).
+- **Level settings + JSON v4 (§3.9)** — the ⚙ button in the top bar
+  opens a settings panel the mascot explains row by row: NAME (your
+  own title, shown in the top bar and the picker), THEME (the slot's
+  palette or any zone's), MUSIC (auto, a zone track, or off), PAR
+  (auto, or drag the slider 15–180s — it feeds the star rating), and
+  HERO (the designed hero VERIFY checks against, and the face on the
+  level card). Every field defaults to **inherit slot**, and the file
+  format moves to v4 to carry them: `{"v":4, ..., "meta":{...}}` with
+  the meta object always written explicitly. v1–v3 files load
+  unchanged (a missing meta block *is* the defaults), drafts carry
+  meta too, and a seeded-identical layout with non-default meta no
+  longer retires as a "seeded copy" — settings alone make a level
+  yours (§3.14). Downgrade note: a v1.8 build reading a v4 file
+  rejects it — v4 is a one-way door.
+- **Level picker (§3.11)** — tap the level's title in the top bar and
+  the 20 slots open as cards with real minimap thumbnails, custom
+  names, CUSTOM tags and earned stars. Long-press a customized card
+  (or DUPLICATE in settings) to copy a level onto another slot —
+  verbatim, with a confirm before anything is replaced.
+- **TEST FROM HERE (§3.7)** — hold TEST for a moment, then tap any
+  cell: the hero starts there, even inside a door room. Hold TEST
+  again to clear the marker. The spawn override is session-only —
+  the level file is never touched.
+- **VERIFY (§3.8)** — the VERIFY button runs a static reachability
+  check over the level's surfaces with each hero's real movement
+  budget and reports in plain language under a "THE MAP SAYS…"
+  banner: clearable-by-designed-hero verdicts, gate-without-hero
+  warnings, gear gates that must be earned elsewhere, and a tappable
+  stranded-objects list that pans the camera to each lost coin,
+  chest or door. RUN THE AI is the dynamic tiebreaker — it plays the
+  level for real and VERIFY reports what actually happened. VERIFY
+  never writes the file or any progress.
+- **Level codes (§3.12)** — EXPORT CODE (in settings) packs the whole
+  level — objects, rooms, meta — into an `MB1.` clipboard code
+  (gzip + Base64) and offers it to the share sheet. IMPORT CODE in
+  the picker pastes one back: version-checked, clamped through the
+  same parser as files, meta carried. A damaged or foreign code
+  fails with a plain-language message and changes nothing.
+
+**The VERIFY gate (§5).** Before the button was wired, the checker
+was ported to Python (`hidden_files/verify_beatability.py` — a
+surface-graph BFS with verify_ai.py's exact per-hero budgets) and
+had to verdict every seeded level and room clearable by its designed
+hero. **GATE PASS**: all 20 seeded levels clear by their designed
+hero (L6 by Leo only — the hover gate is absolute; L9, L12, L15 and
+L17 also admit documented alternate-hero routes), and all 5 seeded
+door rooms' rewards are reachable by theirs. Two checker-model
+corrections were needed to get there — the levels were never wrong:
+a spring's *range* is 20 cells (its rise stays verify_gen's 16.3),
+and drops are occluded by the surface you fall past and intercepted
+by any surface that fully covers the landing — without those rules
+the checker "cleared" L12 by falling through its crack panel. The
+Java checker implements the identical model, and verify_ai.py now
+asserts the two budget tables can never drift apart.
+
+**Verification**: all seven prior harnesses pass (gen / ai /
+migration — extended with v4 fixtures J/K/L / enemy physics / gear /
+boot / editor — extended with the P2 surface checks), plus the new
+beatability gate. Tap-parity for every pre-P2 editor action still
+holds.
+
+**Coming next (not in this build)**: P3 / v2.0 — the AUTO campaign:
+pick AUTO on the map and a designed hero attempts the whole game
+level by level, stopping honestly at the first level it can't beat.

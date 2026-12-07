@@ -60,7 +60,7 @@ public class MainActivity extends Activity {
 
     // ---------- v0.95 text-input bridge + package receiver ----------
     private EditText inputBox;
-    private int inputMode = 0;   // 0 hidden, 1 app search (live), 2 weather city (on Done), 3 builder library search (live, v1.8)
+    private int inputMode = 0;   // 0 hidden, 1 app search (live), 2 weather city (on Done), 3 builder library search (live, v1.8), 4 level name (on Done, v1.9), 5 level-code import (multiline, on Done, v1.9)
     private final BroadcastReceiver pkgRx = new BroadcastReceiver() {
         @Override public void onReceive(Context c, Intent i) {
             if (game != null) game.refreshApps(true);
@@ -164,6 +164,8 @@ public class MainActivity extends Activity {
             inputBox.setOnEditorActionListener((v, actionId, ev) -> {
                 if (actionId == EditorInfo.IME_ACTION_DONE) {
                     if (inputMode == 2 && game != null) game.onCityText(inputBox.getText().toString());
+                    else if (inputMode == 4 && game != null) game.onLevelNameText(inputBox.getText().toString());
+                    else if (inputMode == 5 && game != null) game.onImportCodeText(inputBox.getText().toString());
                     hideInput();
                     return true;
                 }
@@ -226,7 +228,49 @@ public class MainActivity extends Activity {
     }
 
     /** GameView: the SELECT menu closed — take the search keyboard down. */
-    public void hideSearchInput() { if (inputMode == 1 || inputMode == 3) hideInput(); }
+    public void hideSearchInput() { if (inputMode >= 1) hideInput(); }
+
+    /** GameView (v1.9): the builder's NAME row — a level name, delivered
+     *  on IME Done (mode 4), parked over the settings panel's name row. */
+    public void showNameInput(String current) {
+        if (inputBox == null || game == null) return;
+        try {
+            inputMode = 4;
+            inputBox.setSingleLine(true);
+            inputBox.setImeOptions(EditorInfo.IME_ACTION_DONE);
+            inputBox.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+            inputBox.setHint("LEVEL NAME, THEN DONE");
+            inputBox.setText(current == null ? "" : current);
+            inputBox.setSelection(inputBox.getText().length());
+            parkInput(game.nameInputRect());
+        } catch (Exception e) { inputMode = 0; }
+    }
+
+    /** GameView (v1.9): the picker's IMPORT — a multiline paste box for a
+     *  level code, delivered whole on IME Done (mode 5). NO_ENTER_ACTION
+     *  keeps Done an action instead of a newline in the multiline box. */
+    public void showImportInput() {
+        if (inputBox == null || game == null) return;
+        try {
+            inputMode = 5;
+            inputBox.setSingleLine(false);
+            inputBox.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_ENTER_ACTION);
+            inputBox.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+            inputBox.setHint("PASTE THE LEVEL CODE, THEN DONE");
+            inputBox.setText("");
+            parkInput(game.importInputRect());
+        } catch (Exception e) { inputMode = 0; }
+    }
+
+    /** GameView (v1.9): offer a level code to the share sheet. */
+    public void shareText(String text) {
+        try {
+            Intent i = new Intent(Intent.ACTION_SEND);
+            i.setType("text/plain");
+            i.putExtra(Intent.EXTRA_TEXT, text);
+            startActivity(Intent.createChooser(i, "Share level code"));
+        } catch (Exception ignored) {}
+    }
 
     /** GameView: Settings WEATHER CITY / the signpost wants a city name. */
     public void showCityPrompt(String current) {
@@ -243,6 +287,11 @@ public class MainActivity extends Activity {
     private void hideInput() {
         inputMode = 0;
         if (inputBox == null) return;
+        try {   // v1.9: restore the single-line shape the other modes assume
+            inputBox.setSingleLine(true);
+            inputBox.setImeOptions(EditorInfo.IME_ACTION_DONE);
+            inputBox.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        } catch (Exception ignored) {}
         try {
             InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
             if (imm != null) imm.hideSoftInputFromWindow(inputBox.getWindowToken(), 0);
