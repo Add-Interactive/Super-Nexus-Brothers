@@ -502,6 +502,67 @@ walking left, jump feeling broken.
   wild custom levels can still stump it; that's what the 3-strikes
   rotation is for.
 
+## v0.8 — THE HOME SCREEN BUILD: dock, notifications, calendar, time-of-day, themes, widget billboard, quick toggles (2026-12-07)
+
+The build that turns the game into a real daily-driver home screen. Every new
+integration is opt-in and fail-soft: no permission, no service, no widget —
+the feature quietly hides and the game runs exactly as before.
+
+- **A. FAVORITE DOCK** — 4 favorite-app slots in the SNES deck centre (above
+  the SELECT/START pills) and the same 4 slots as a slim bar on the MAP and
+  START screens, one shared state. Tap = launch. Long-press = the apps menu
+  opens in PICK mode ("PICK AN APP FOR THIS SLOT") and tapping an app assigns
+  it. Persisted as `dock_i_pkg` / `dock_i_cls`. First-run defaults come from
+  the system (default dialer, default SMS app, camera, default browser) with
+  package-guess fallbacks; an unresolved slot shows "+" and opens the picker
+  on tap.
+- **B. NOTIFICATIONS IN-WORLD** — a `NotificationListenerService` keeps
+  per-package unread counts and the latest 15 notifications; counts persist
+  to prefs so badges survive process death approximately. Red pixel badges
+  appear on in-world app pedestals and in the All Apps menu. The map's MAIL
+  signpost shows the total unread count and opens a NOTIFICATIONS game-menu
+  panel (tap a row to launch that app; an ENABLE NOTIFICATIONS footer opens
+  the system listener settings when the listener is off). Settings has a
+  NOTIFICATIONS row showing ON/OFF. **Privacy: notification text is shown
+  only inside that panel — never on the start screen or in attract mode.**
+- **C. CALENDAR SIGNPOST** — the map's NEXT signpost shows the next event
+  starting within 7 days ("TITLE - TODAY/TOMORROW/WEEKDAY + time") via
+  `CalendarContract.Instances`, re-queried on map entry and every 60s.
+  `READ_CALENDAR` is a runtime permission requested when the signpost (or the
+  Settings CALENDAR row) is tapped while ungranted; without it the signpost
+  reads "CALENDAR - TAP TO ENABLE". No calendar provider = the query returns
+  nothing and the signpost just says nothing is coming up.
+- **D. TIME-OF-DAY WORLD** — the sky on the map, start screen and in levels
+  (editor excluded) blends ~55% toward the real local hour: NIGHT 21–05
+  (deep blue, stars, moon), DAWN 05–08 (peach horizon, low sun), DAY 08–17
+  (as before, high sun), DUSK 17–21 (orange/purple, low sun, early stars).
+  Sun/moon ride the parallax background layer; zone identity survives — it's
+  a blend, not a replacement. Settings toggle TIME WORLD (default ON; OFF =
+  always DAY). Phase rechecked every ~30s.
+- **E. THEMES + PAX STYLE** — three UI packs recolor all chrome (deck,
+  menus, panels, HUD frame, map and start chrome, builder seams): CLASSIC
+  (the v0.7 look), NEXUS GLOW (near-black chrome, cyan/magenta neon trims),
+  PAPER SUNSET (warm cream panels, orange/brown ink). Settings THEME row
+  cycles them live; persisted as `set_theme`. PAX STYLE cycles Pax's cap
+  (TEAL / RED / VIOLET) in his **code-drawn** appearances — map marker,
+  progress-bar head, start-screen cast, intro card. **Honest note: the
+  in-level hero is a bitmap and stays classic teal; recoloring the bitmap
+  set is a future art task.**
+- **F. MAP WIDGET BILLBOARD** — MainActivity is now a FrameLayout hosting
+  ONE real Android widget in a pixel-framed billboard on the world map
+  (~55% wide, ~14% tall, under the header; the level bands shift down to
+  make room). Settings MAP WIDGET row: PICK runs the system widget picker +
+  bind + configure flow; REMOVE deletes it. The widget is a real view — its
+  taps go to the widget — and it only shows while the map is up with no
+  menus open. Any failure anywhere in the host flow = no billboard, game
+  unaffected.
+- **G. QUICK TOGGLES** — a big-row panel from the pause menu and from
+  Settings: WIFI and BLUETOOTH open their system settings pages, TORCH flips
+  the real camera torch (guarded, toast on failure), DO NOT DISTURB opens
+  notification-policy settings, BRIGHTNESS is an in-panel slider that writes
+  system brightness when the write-settings grant exists (otherwise tapping
+  it opens that grant screen), AIRPLANE opens its settings page.
+
 ## v0.1 scope vs roadmap
 
 In v0.1: load screen, world map + progression, full level engine, reactive

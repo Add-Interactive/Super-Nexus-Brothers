@@ -1,5 +1,6 @@
 package com.addinteractive.supernexus;
 
+import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -20,6 +21,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.os.BatteryManager;
 import android.os.Build;
+import android.provider.Settings;
 import android.util.Log;
 import android.view.MotionEvent;
 import android.view.View;
@@ -80,6 +82,15 @@ import java.util.Set;
  * a surface that moves out from under an enemy drops it onto whatever is below.
  * v0.4: side-scroller engine (270-cell seeded levels, pits + crossing aids, follow
  * camera, SNES controller deck). All art is original.
+ * v0.8: THE HOME SCREEN BUILD — favorite-app DOCK (deck centre + map/start bars,
+ * long-press reassigns), NOTIFICATIONS in-world (listener service: unread badges
+ * on icon spots + apps menu, MAIL signpost panel on the map), CALENDAR next-event
+ * signpost, TIME-OF-DAY WORLD (sky blends dawn/day/dusk/night by the real clock),
+ * three UI THEMES (CLASSIC / NEXUS GLOW / PAPER SUNSET) + PAX cap styles, a real
+ * Android WIDGET billboard on the map (AppWidgetHost, hosted by MainActivity),
+ * and a QUICK TOGGLES panel (Wi-Fi / Bluetooth / torch / DND / brightness /
+ * airplane). Every integration is opt-in and fails soft: no permission, no
+ * service, no widget — the game just runs as it did in v0.7.
  */
 public class GameView extends View {
     // ---------- screens ----------
@@ -321,6 +332,85 @@ public class GameView extends View {
     float hintRunT = 0f, hintPitX = -1f, hintTurtleX = -1f, hintTurtleY = 0f,
             hintPowerX = -1f, hintPowerY = 0f;
     int shellCombo = 0;            // sliding-shell kill chain (rising SFX pitch)
+
+    // ---------- v0.8 HOME SCREEN BUILD ----------
+    // THEMES: one palette read by every chrome draw path (deck, menus, HUD,
+    // panels). World/level art keeps its zone palettes; only chrome themes.
+    static class Theme {
+        int panel, panelText, panelDim, edge, edge2, deckBg, deckBody, deckHi,
+            deckInk, deckText, accent, accent2, inkOnAccent, pill, btnOk, btnWarn,
+            btnX, btnY, btnA, btnB;
+    }
+    static final Theme[] THEMES = new Theme[3];
+    static final String[] THEME_NAMES = {"CLASSIC", "NEXUS GLOW", "PAPER SUNSET"};
+    static {
+        Theme c = new Theme();   // CLASSIC — the v0.7 look
+        c.panel = 0xF5101420; c.panelText = 0xFFFFFFFF; c.panelDim = 0xFF9FD8FF;
+        c.edge = 0xFF2EC4B6; c.edge2 = 0xFFFFD23F; c.deckBg = 0xFF1B1B21;
+        c.deckBody = 0xFFC7C7CE; c.deckHi = 0xFFDCDCE2; c.deckInk = 0xFF2B2B33;
+        c.deckText = 0xFF6A6A75; c.accent = 0xFF2EC4B6; c.accent2 = 0xFFFFD23F;
+        c.inkOnAccent = 0xFF062A28; c.pill = 0xFF5A5A64; c.btnOk = 0xFF2FA84F;
+        c.btnWarn = 0xFFE63946; c.btnX = 0xFFB9A8E8; c.btnY = 0xFFB9A8E8;
+        c.btnA = 0xFF5B3E99; c.btnB = 0xFF6A4AA8;
+        THEMES[0] = c;
+        Theme g = new Theme();   // NEXUS GLOW — near-black chrome, cyan/magenta neon
+        g.panel = 0xF5080A14; g.panelText = 0xFFE8FBFF; g.panelDim = 0xFF7FE9FF;
+        g.edge = 0xFF00E5FF; g.edge2 = 0xFFFF2FB3; g.deckBg = 0xFF05050A;
+        g.deckBody = 0xFF101018; g.deckHi = 0xFF1B1B28; g.deckInk = 0xFF181824;
+        g.deckText = 0xFF7FE9FF; g.accent = 0xFF00E5FF; g.accent2 = 0xFFFF2FB3;
+        g.inkOnAccent = 0xFF03222B; g.pill = 0xFF23233A; g.btnOk = 0xFF00C853;
+        g.btnWarn = 0xFFFF2FB3; g.btnX = 0xFF00B8D4; g.btnY = 0xFF00B8D4;
+        g.btnA = 0xFFD500F9; g.btnB = 0xFF7C4DFF;
+        THEMES[1] = g;
+        Theme s = new Theme();   // PAPER SUNSET — warm cream panels, orange/brown ink
+        s.panel = 0xF5FFF3E0; s.panelText = 0xFF4A2C14; s.panelDim = 0xFF8A5A2B;
+        s.edge = 0xFFE07B39; s.edge2 = 0xFFFF9F1C; s.deckBg = 0xFF2A1A10;
+        s.deckBody = 0xFFF3E3C2; s.deckHi = 0xFFFFF6E0; s.deckInk = 0xFF5A3A22;
+        s.deckText = 0xFF8A5A2B; s.accent = 0xFFE07B39; s.accent2 = 0xFFFF9F1C;
+        s.inkOnAccent = 0xFF331D00; s.pill = 0xFFC89B6A; s.btnOk = 0xFF7CB342;
+        s.btnWarn = 0xFFD84315; s.btnX = 0xFFF0B26B; s.btnY = 0xFFF0B26B;
+        s.btnA = 0xFFE07B39; s.btnB = 0xFFC25E1E;
+        THEMES[2] = s;
+    }
+    int setTheme = 0;              // index into THEMES (persisted set_theme)
+    Theme th() { return THEMES[Math.max(0, Math.min(2, setTheme))]; }
+    // PAX cap styles (code-drawn Pax only — the bitmap hero stays classic)
+    static final int[] PAX_CAPS = {0xFF2EC4B6, 0xFFE63946, 0xFF7A5AE0};
+    static final String[] PAX_NAMES = {"TEAL", "RED", "VIOLET"};
+    int setPax = 0;                // persisted set_pax
+    int paxCapColor() { return PAX_CAPS[Math.max(0, Math.min(2, setPax))]; }
+    boolean setTimeWorld = true;   // persisted set_timeworld (TIME WORLD toggle)
+    // DOCK: 4 favorite apps (pkg/cls per slot; null = "+" placeholder)
+    final String[] dockPkg = new String[4], dockCls = new String[4];
+    // two rect sets: the deck's (play) and the map/start bar's — separate so
+    // one screen's layout never clobbers the other's between draws.
+    final RectF[] dockDeckRects = {new RectF(), new RectF(), new RectF(), new RectF()};
+    final RectF[] dockBarRects = {new RectF(), new RectF(), new RectF(), new RectF()};
+    RectF[] dockSet() { return screen == S_LEVEL ? dockDeckRects : dockBarRects; }
+    int dockDownIdx = -1, dockPtr = -1; long dockDownT = 0; boolean dockMoved = false;
+    int appsPickSlot = -1;         // >=0: the apps menu is assigning this dock slot
+    // NOTIFICATIONS panel
+    boolean notifOpen = false; float notifScroll = 0f, notifScrollVel = 0f;
+    float notifDownY = 0f; boolean notifDragged = false;
+    final RectF btnMail = new RectF(), btnNotifClose = new RectF(), btnNotifEnable = new RectF();
+    final List<RectF> notifRowRects = new ArrayList<>();
+    final List<NotifListener.Item> notifRowItems = new ArrayList<>();
+    // CALENDAR signpost
+    final RectF btnCalSign = new RectF();
+    String calText = null; boolean calLoaded = false; long calQueryMs = 0;
+    // TIME OF DAY (0 night, 1 dawn, 2 day, 3 dusk); cached, rechecked ~30s
+    int todPhase = 2; long todCheckMs = 0;
+    // QUICK TOGGLES panel
+    boolean togglesOpen = false; boolean dragBright = false; boolean torchOn = false;
+    final RectF btnTogWifi = new RectF(), btnTogBt = new RectF(), btnTogTorch = new RectF(),
+            btnTogDnd = new RectF(), btnTogAir = new RectF(), btnTogClose = new RectF(),
+            btnTogBright = new RectF();
+    // WIDGET billboard (hosted by MainActivity; GameView only frames it)
+    boolean widgetActive = false; boolean widgetShownSent = false;
+    // extra settings rows (v0.8)
+    final RectF btnTogTimeWorld = new RectF(), btnSetTheme = new RectF(), btnSetPax = new RectF(),
+            btnSetNotif = new RectF(), btnSetCal = new RectF(), btnSetWidget = new RectF(),
+            btnSetToggles = new RectF();
     final android.graphics.Path starPath = new android.graphics.Path();
     final float[] nodeX = new float[20], nodeY = new float[20];
     final Set<Integer> customSet = new HashSet<>();   // levels with a saved custom layout
@@ -418,11 +508,14 @@ public class GameView extends View {
     float btnCx, btnCy, btnR, btnSpread;           // action-button diamond geometry (px)
     float btnAX, btnAY, btnBX, btnBY, btnXX, btnXY, btnYX, btnYY;
     void layoutPad() {
-        float cy = viewH + deckH * 0.52f;
+        // v0.8: the deck centre column now carries the DOCK row at the top;
+        // the cross/diamond sit a little lower and slightly smaller.
+        float cy = viewH + deckH * 0.58f;
+        layoutDockRow(dockDeckRects, W / 2f, viewH + deckH * 0.085f, Math.min(C * 3.1f, deckH * 0.24f));
         // D-pad cross on the left of the deck (arm length clamped so the cross
         // never runs off the left edge on narrow screens)
         dpadCx = W * 0.185f; dpadCy = cy;
-        dpadArm = Math.min(deckH * 0.335f, W * 0.17f);   // centre -> tip of one arm
+        dpadArm = Math.min(deckH * 0.28f, W * 0.17f);   // centre -> tip of one arm
         dpadThick = deckH * 0.21f;                 // arm thickness
         float t = dpadThick / 2f, a = dpadArm;
         padLeft.set(dpadCx - a, dpadCy - t, dpadCx - t, dpadCy + t);
@@ -432,7 +525,7 @@ public class GameView extends View {
         // action diamond on the right: X top, Y left, A right, B bottom (SNES layout).
         // Radius/spread are width-clamped so A always fits inside the screen.
         btnCx = W * 0.80f; btnCy = cy;
-        btnR = Math.min(deckH * 0.15f, W * 0.062f); btnSpread = btnR * 1.55f;
+        btnR = Math.min(deckH * 0.135f, W * 0.062f); btnSpread = btnR * 1.55f;
         btnAX = btnCx + btnSpread; btnAY = btnCy;
         btnBX = btnCx; btnBY = btnCy + btnSpread;
         btnXX = btnCx; btnXY = btnCy - btnSpread;
@@ -450,7 +543,8 @@ public class GameView extends View {
         padLeft.inset(-dg, -dg); padRight.inset(-dg, -dg);
         padUp.inset(-dg, -dg); padDown.inset(-dg, -dg);
         // centre pills: SELECT = ALL APPS (left), START = MAP (right)
-        float pw = C * 5.2f, ph = C * 1.25f, py = viewH + deckH * 0.40f;
+        // (v0.8: moved below the dock row, slightly slimmer, still tappable)
+        float pw = C * 4.9f, ph = C * 1.2f, py = viewH + deckH * 0.44f;
         btnAppsLvl.set(W / 2f - pw - C * 0.55f, py, W / 2f - C * 0.55f, py + ph);
         btnMap.set(W / 2f + C * 0.55f, py, W / 2f + C * 0.55f + pw, py + ph);
     }
@@ -530,6 +624,10 @@ public class GameView extends View {
         setHaptics = prefs.getBoolean("set_haptics", true);
         setAttract = prefs.getBoolean("set_attract", true);
         setIntro = prefs.getBoolean("set_intro", true);
+        // v0.8 settings
+        setTheme = prefs.getInt("set_theme", 0);
+        setPax = prefs.getInt("set_pax", 0);
+        setTimeWorld = prefs.getBoolean("set_timeworld", true);
         taught1 = prefs.getBoolean("taught1", false);
         snd = new Snd();
         try { vib = (android.os.Vibrator) c.getSystemService(Context.VIBRATOR_SERVICE); }
@@ -541,6 +639,7 @@ public class GameView extends View {
         bmpPaint.setAntiAlias(false);
         loadArt();
         loadApps();
+        loadDock();
         refreshCustomSet();
         // v0.5 ONE-TIME migration (Jeff's order, 2026-12-07): level 1's old
         // saved layout is wiped unconditionally so level 1 starts fresh on
@@ -658,8 +757,282 @@ public class GameView extends View {
     void saveSettings() {
         prefs.edit().putInt("set_music", setMusic).putInt("set_sfx", setSfx)
                 .putBoolean("set_haptics", setHaptics).putBoolean("set_attract", setAttract)
-                .putBoolean("set_intro", setIntro).apply();
+                .putBoolean("set_intro", setIntro)
+                .putInt("set_theme", setTheme).putInt("set_pax", setPax)
+                .putBoolean("set_timeworld", setTimeWorld).apply();
         if (snd != null) snd.setSfxVol(setSfx / 100f);
+    }
+
+    // ================= v0.8 DOCK =================
+    /** Load the 4 dock slots: saved choice first, else resolve the system
+     *  defaults (dialer / SMS / camera / browser) once and persist them. */
+    void loadDock() {
+        boolean anySaved = false;
+        for (int i = 0; i < 4; i++) {
+            dockPkg[i] = prefs.getString("dock_" + i + "_pkg", null);
+            dockCls[i] = prefs.getString("dock_" + i + "_cls", null);
+            if (dockPkg[i] != null) anySaved = true;
+        }
+        if (anySaved) return;
+        String[] pkgs = new String[4];
+        try {   // dialer
+            android.telecom.TelecomManager tm = (android.telecom.TelecomManager) host.getSystemService(Context.TELECOM_SERVICE);
+            if (tm != null) pkgs[0] = tm.getDefaultDialerPackage();
+        } catch (Exception ignored) {}
+        try { pkgs[1] = android.provider.Telephony.Sms.getDefaultSmsPackage(host); } catch (Exception ignored) {}
+        try {   // camera: whoever answers the capture intent
+            Intent ci = new Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE);
+            ResolveInfo ri = host.getPackageManager().resolveActivity(ci, 0);
+            if (ri != null && ri.activityInfo != null) pkgs[2] = ri.activityInfo.packageName;
+        } catch (Exception ignored) {}
+        try {   // browser: whoever answers a web link
+            Intent bi = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse("http://example.com"));
+            ResolveInfo ri = host.getPackageManager().resolveActivity(bi, 0);
+            if (ri != null && ri.activityInfo != null) pkgs[3] = ri.activityInfo.packageName;
+        } catch (Exception ignored) {}
+        String[] guesses = {"com.google.android.dialer", "com.google.android.apps.messaging",
+                "com.google.android.GoogleCamera", "com.android.chrome"};
+        String[] samsung = {"com.samsung.android.dialer", "com.samsung.android.messaging",
+                "com.sec.android.app.camera", "com.sec.android.app.sbrowser"};
+        for (int i = 0; i < 4; i++) {
+            String want = pkgs[i];
+            AppEntry e = want != null ? appByPkg(want) : null;
+            if (e == null) e = appByPkg(guesses[i]);
+            if (e == null) e = appByPkg(samsung[i]);
+            if (e != null) { dockPkg[i] = e.pkg; dockCls[i] = e.cls; }
+        }
+        saveDock();
+    }
+    void saveDock() {
+        SharedPreferences.Editor ed = prefs.edit();
+        for (int i = 0; i < 4; i++) {
+            ed.putString("dock_" + i + "_pkg", dockPkg[i]);
+            ed.putString("dock_" + i + "_cls", dockCls[i]);
+        }
+        ed.apply();
+    }
+    AppEntry dockApp(int i) { return dockPkg[i] != null ? appByPkg(dockPkg[i]) : null; }
+    /** Lay out the 4 dock slots centred on cx at row y with square size s. */
+    void layoutDockRow(RectF[] into, float cx, float y, float s) {
+        float gap = C * 0.7f, total = 4 * s + 3 * gap, x = cx - total / 2f;
+        for (int i = 0; i < 4; i++) into[i].set(x + i * (s + gap), y, x + i * (s + gap) + s, y + s);
+    }
+    int dockAt(float x, float y) {
+        RectF[] set = dockSet();
+        for (int i = 0; i < 4; i++) if (set[i].contains(x, y)) return i;
+        return -1;
+    }
+    void launchDock(int i) {
+        if (dockPkg[i] == null) { openAppsForPick(i); return; }   // "+" slot opens the picker
+        sfx(Snd.TAP); buzzMenu();
+        host.launchApp(dockPkg[i], dockCls[i]);
+    }
+    void openAppsForPick(int slot) {
+        appsPickSlot = slot;
+        appsOpen = true; appScroll = 0; appScrollVel = 0;
+        sfx(Snd.TAP); buzzMenu();
+    }
+    /** Draw the dock row at the given rects. barCol < 0 = no backing bar. */
+    void drawDockRow(Canvas cv, RectF[] rects, int barCol) {
+        RectF r0 = rects[0], r3 = rects[3];
+        if (barCol >= 0) {
+            roundRectPx(cv, r0.left - C * 0.8f, r0.top - C * 0.55f,
+                    (r3.right - r0.left) + C * 1.6f, r0.height() + C * 1.1f, C * 0.9f, 0xB8101420);
+            roundRectPx(cv, r0.left - C * 0.8f, r0.top - C * 0.55f,
+                    (r3.right - r0.left) + C * 1.6f, 3, C * 0.4f, th().accent);
+        }
+        for (int i = 0; i < 4; i++) {
+            RectF r = rects[i];
+            boolean held = dockDownIdx == i && rects == dockSet();
+            roundRectPx(cv, r.left + 2, r.top + 3, r.width(), r.height(), C * 0.7f, 0xFF0A0A0E);
+            roundRectPx(cv, r.left, r.top, r.width(), r.height(), C * 0.7f, held ? th().accent : th().deckBody);
+            AppEntry a = dockApp(i);
+            if (a != null && a.icon != null) {
+                float pad = r.width() * 0.13f;
+                cv.drawBitmap(a.icon, null, new RectF(r.left + pad, r.top + pad, r.right - pad, r.bottom - pad), null);
+            } else if (a != null) {
+                String l1 = a.label.length() > 4 ? a.label.substring(0, 4) : a.label;
+                textPx(cv, l1, r.centerX(), r.centerY() + C * 0.4f, C * 1.0f, th().deckText, Paint.Align.CENTER);
+            } else {
+                textPx(cv, "+", r.centerX(), r.centerY() + C * 1.1f, C * 2.2f, th().deckText, Paint.Align.CENTER);
+            }
+            int nb = notifCountFor(dockPkg[i]);
+            if (nb > 0) drawBadge(cv, r.right - C * 0.15f, r.top + C * 0.15f, nb);
+        }
+    }
+    /** Red pixel badge with a count (shared: dock, apps menu, icon spots). */
+    void drawBadge(Canvas cv, float cx, float cy, int n) {
+        float r = C * 0.78f;
+        circlePx(cv, cx, cy, r + 2, 0xFFFFFFFF);
+        circlePx(cv, cx, cy, r, 0xFFE63946);
+        textPx(cv, n > 99 ? "99" : String.valueOf(n), cx, cy + C * 0.42f, C * 0.95f, 0xFFFFFFFF, Paint.Align.CENTER);
+    }
+
+    // ================= v0.8 NOTIFICATIONS =================
+    boolean notifEnabled() {
+        try {
+            String flat = android.provider.Settings.Secure.getString(
+                    host.getContentResolver(), "enabled_notification_listeners");
+            return flat != null && flat.contains(host.getPackageName());
+        } catch (Exception e) { return false; }
+    }
+    int notifCountFor(String pkg) {
+        if (pkg == null) return 0;
+        try {
+            if (NotifListener.connected) {
+                synchronized (NotifListener.latest) {
+                    Integer c = NotifListener.counts.get(pkg);
+                    return c != null ? c : 0;
+                }
+            }
+            // service hasn't connected in this process: fall back to the
+            // persisted counts snapshot the service wrote earlier.
+            String flat = prefs.getString("notif_counts", "");
+            if (flat != null && !flat.isEmpty()) {
+                for (String part : flat.split(";")) {
+                    int eq = part.lastIndexOf('=');
+                    if (eq > 0 && part.substring(0, eq).equals(pkg))
+                        return Integer.parseInt(part.substring(eq + 1));
+                }
+            }
+        } catch (Exception ignored) {}
+        return 0;
+    }
+    int notifTotal() {
+        int t = 0;
+        try {
+            if (NotifListener.connected) {
+                synchronized (NotifListener.latest) {
+                    for (int v : NotifListener.counts.values()) t += v;
+                }
+            } else {
+                String flat = prefs.getString("notif_counts", "");
+                if (flat != null && !flat.isEmpty())
+                    for (String part : flat.split(";")) {
+                        int eq = part.lastIndexOf('=');
+                        if (eq > 0) try { t += Integer.parseInt(part.substring(eq + 1)); } catch (Exception ignored) {}
+                    }
+            }
+        } catch (Exception ignored) {}
+        return t;
+    }
+    static String relTime(long when) {
+        long m = Math.max(0, (System.currentTimeMillis() - when) / 60000);
+        if (m < 1) return "NOW";
+        if (m < 60) return m + "M AGO";
+        long h = m / 60;
+        if (h < 24) return h + "H AGO";
+        return (h / 24) + "D AGO";
+    }
+
+    // ================= v0.8 CALENDAR =================
+    boolean calGranted() {
+        try { return host.checkSelfPermission(android.Manifest.permission.READ_CALENDAR)
+                == PackageManager.PERMISSION_GRANTED; }
+        catch (Exception e) { return false; }
+    }
+    /** Next event within 7 days, formatted for the signpost. Cached 60s.
+     *  Returns null when there is nothing to show (no permission -> the
+     *  caller shows the TAP TO ENABLE text; provider errors hide it). */
+    String calNext() {
+        long now = System.currentTimeMillis();
+        if (calLoaded && now - calQueryMs < 60000) return calText;
+        calLoaded = true; calQueryMs = now;
+        calText = null;
+        if (!calGranted()) return null;
+        try {
+            android.content.ContentResolver cr = host.getContentResolver();
+            android.database.Cursor cur = android.provider.CalendarContract.Instances.query(
+                    cr, new String[]{"title", "begin"},
+                    now, now + 7L * 24 * 3600 * 1000);
+            if (cur != null) {
+                try {
+                    if (cur.moveToFirst()) {
+                        String title = cur.getString(0);
+                        long begin = cur.getLong(1);
+                        java.util.Calendar cb = java.util.Calendar.getInstance();
+                        cb.setTimeInMillis(begin);
+                        java.util.Calendar cn = java.util.Calendar.getInstance();
+                        String day;
+                        java.util.Calendar ct = (java.util.Calendar) cn.clone();
+                        ct.add(java.util.Calendar.DAY_OF_YEAR, 1);
+                        if (cb.get(java.util.Calendar.YEAR) == cn.get(java.util.Calendar.YEAR)
+                                && cb.get(java.util.Calendar.DAY_OF_YEAR) == cn.get(java.util.Calendar.DAY_OF_YEAR)) day = "TODAY";
+                        else if (cb.get(java.util.Calendar.YEAR) == ct.get(java.util.Calendar.YEAR)
+                                && cb.get(java.util.Calendar.DAY_OF_YEAR) == ct.get(java.util.Calendar.DAY_OF_YEAR)) day = "TOMORROW";
+                        else day = new SimpleDateFormat("EEE", Locale.US).format(new Date(begin)).toUpperCase(Locale.US);
+                        String tm = new SimpleDateFormat("h:mm a", Locale.US).format(new Date(begin));
+                        if (title == null || title.isEmpty()) title = "EVENT";
+                        if (title.length() > 16) title = title.substring(0, 16);
+                        calText = title.toUpperCase(Locale.US) + " - " + day + " " + tm;
+                    }
+                } finally { cur.close(); }
+            }
+        } catch (Exception ignored) { calText = null; }
+        return calText;
+    }
+
+    // ================= v0.8 TIME OF DAY =================
+    void todTick() {
+        long now = System.currentTimeMillis();
+        if (now - todCheckMs < 30000) return;
+        todCheckMs = now;
+        if (!setTimeWorld) { todPhase = 2; return; }
+        int h = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY);
+        todPhase = (h >= 21 || h < 5) ? 0 : (h < 8) ? 1 : (h < 17) ? 2 : 3;
+    }
+    /** Translucent phase tint (alpha) for flat screens (map / start). */
+    int todTint() {
+        switch (todPhase) { case 0: return 0x46060E33; case 1: return 0x38FF9A5C; case 3: return 0x40B84A8C; default: return 0; }
+    }
+    static int lerpCol(int a, int b, float f) {
+        return Color.argb(
+                (int) (Color.alpha(a) + (Color.alpha(b) - Color.alpha(a)) * f),
+                (int) (Color.red(a) + (Color.red(b) - Color.red(a)) * f),
+                (int) (Color.green(a) + (Color.green(b) - Color.green(a)) * f),
+                (int) (Color.blue(a) + (Color.blue(b) - Color.blue(a)) * f));
+    }
+    /** Sky blend overlay + sun/moon for level scenes (screen space, called
+     *  right after the background layer, before silhouettes/world). */
+    void drawTodSky(Canvas cv, LevelDef d) {
+        if (todPhase == 2) {   // DAY: a high sun, nothing else changes
+            float sx = W * 0.80f, sy = viewH * 0.13f, r = C * 1.5f;
+            circlePx(cv, sx, sy, r * 1.35f, 0x55FFE97A);
+            circlePx(cv, sx, sy, r, 0xFFFFD23F);
+            circlePx(cv, sx - r * 0.2f, sy - r * 0.2f, r * 0.55f, 0xFFFFE97A);
+            return;
+        }
+        int top, bot;
+        switch (todPhase) {
+            case 0: top = 0xFF060A24; bot = 0xFF101A3E; break;    // NIGHT
+            case 1: top = 0xFF35507E; bot = 0xFFFFB37A; break;    // DAWN
+            default: top = 0xFF3B2A6E; bot = 0xFFFF8E52; break;   // DUSK
+        }
+        // blend ~55% toward the phase palette: two translucent bands
+        int rowsTop = (int) (rows * 0.55f);
+        rect(cv, 0, 0, COLS, rowsTop, Color.argb(140, Color.red(top), Color.green(top), Color.blue(top)));
+        rect(cv, 0, rowsTop, COLS, rows - rowsTop, Color.argb(120, Color.red(bot), Color.green(bot), Color.blue(bot)));
+        if (todPhase == 0 || todPhase == 3) {   // stars (night + early dusk)
+            Random sr = new Random(99);
+            int nStars = todPhase == 0 ? 46 : 20;
+            for (int i = 0; i < nStars; i++) {
+                float sx = sr.nextFloat() * COLS, sy = sr.nextFloat() * rows * 0.55f;
+                float tw = 0.30f + 0.26f * (0.5f + 0.5f * (float) Math.sin(time * 2.2f + i * 1.9f));
+                rect(cv, sx, sy, tw, tw, 0xFFDCE9FF);
+            }
+        }
+        if (todPhase == 0) {   // moon disc with a bite
+            float mx = W * 0.76f, my = viewH * 0.15f, r = C * 1.45f;
+            circlePx(cv, mx, my, r * 1.3f, 0x33DCE9FF);
+            circlePx(cv, mx, my, r, 0xFFF2F5DC);
+            circlePx(cv, mx + r * 0.45f, my - r * 0.3f, r * 0.8f, top);
+            circlePx(cv, mx - r * 0.35f, my + r * 0.25f, r * 0.16f, 0xFFD8DCC2);
+        } else {               // low sun (dawn east / dusk west)
+            float sx = todPhase == 1 ? W * 0.74f : W * 0.22f, sy = viewH * 0.46f, r = C * 1.7f;
+            circlePx(cv, sx, sy, r * 1.5f, 0x55FF9A5C);
+            circlePx(cv, sx, sy, r, todPhase == 1 ? 0xFFFFC46B : 0xFFFF8E52);
+            circlePx(cv, sx - r * 0.2f, sy - r * 0.25f, r * 0.5f, 0xFFFFE0A3);
+        }
     }
 
     /** Par time for star awards: a length-derived cruise — the whole world
@@ -789,8 +1162,26 @@ public class GameView extends View {
         else if (screen == S_EDIT) buildCustomRuntime(edObjs, editLevel, edWorldW);
     }
 
+    // ---------- v0.8 WIDGET BILLBOARD hooks (MainActivity hosts the view) ----------
+    /** Billboard rect on the map (px): under the header, ~55% wide, ~14% tall. */
+    RectF widgetRect() { return new RectF(W * 0.225f, H * 0.135f, W * 0.775f, H * 0.29f); }
+    /** Called by the host after a widget is attached/removed. The map's node
+     *  bands shift down to make room when a widget is present. */
+    public void setWidgetActive(boolean on) {
+        if (widgetActive == on) return;
+        widgetActive = on;
+        layoutMap();
+    }
+    void syncWidget() {
+        boolean want = widgetActive && screen == S_MAP && !appsOpen && !settingsOpen
+                && !notifOpen && !togglesOpen;
+        if (want != widgetShownSent) { widgetShownSent = want; host.setWidgetShown(want); }
+    }
+
     void layoutMap() {
-        float top = H * 0.16f, bandH = H * 0.135f;
+        // v0.8: with a widget billboard hosted, the level bands start lower
+        float top = widgetActive ? H * 0.315f : H * 0.16f;
+        float bandH = widgetActive ? H * 0.115f : H * 0.135f;
         for (int i = 0; i < 20; i++) {
             int zone = i / 4, idx = i % 4;
             float fx = (zone % 2 == 0) ? idx / 3f : 1f - idx / 3f;
@@ -1584,6 +1975,7 @@ public class GameView extends View {
             lastFrameMs = nowMs;
         }
         musicTick();
+        todTick();   // v0.8: time-of-day phase (cached ~30s)
         long now = System.nanoTime();
         float dt = lastNs == 0 ? 0.016f : Math.min(0.05f, (now - lastNs) / 1e9f);
         lastNs = now;
@@ -1599,7 +1991,7 @@ public class GameView extends View {
             drawMap(cv);
             // v0.5 ATTRACT: ~25s idle on the map and the game starts playing
             // itself — the home-screen-background behaviour. Any touch ends it.
-            if (aiMode == 0 && !appsOpen && !settingsOpen && setAttract && System.currentTimeMillis() - lastTouchMs > 25000) {
+            if (aiMode == 0 && !appsOpen && !settingsOpen && !notifOpen && !togglesOpen && setAttract && System.currentTimeMillis() - lastTouchMs > 25000) {
                 startDemo(teaserBegin(), 3);   // v0.6.1: attract joins the teaser rotation (finale first)
             }
         } else if (screen == S_LEVEL) {
@@ -1608,7 +2000,7 @@ public class GameView extends View {
             // v0.7: the intro card, pause menu, settings and the clear panel
             // freeze play the same way (the level timer lives in updateLevel,
             // so it pauses in menus too, as specced).
-            boolean frozen = appsOpen || paused || settingsOpen || cardActive || clearPanel;
+            boolean frozen = appsOpen || paused || settingsOpen || cardActive || clearPanel || togglesOpen;
             if (!frozen) updateLevel(dt);
             if (cardActive) { cardT -= dt; if (cardT <= 0) cardActive = false; }
             if (clearPanel) clearT += dt;
@@ -1633,6 +2025,14 @@ public class GameView extends View {
             drawApps(cv);
         }
         if (settingsOpen) drawSettings(cv);
+        if (notifOpen) {   // v0.8: notifications panel (scroll momentum like the apps menu)
+            notifScroll += notifScrollVel;
+            notifScrollVel *= 0.90f;
+            if (notifScroll < 0) notifScroll = 0;
+            drawNotifPanel(cv);
+        }
+        if (togglesOpen) drawToggles(cv);   // v0.8 quick toggles on top of everything
+        syncWidget();   // v0.8: keep the hosted widget's visibility in step
         if (toast != null && toastT > 0 && screen != S_LOAD) drawToast(cv);   // v0.6: no toasts over the start screen / intro
         invalidate();
     }
@@ -2641,6 +3041,8 @@ public class GameView extends View {
             exitAi();                                       // any touch ends auto-play
             return true;
         }
+        if (togglesOpen) { touchToggles(e, act); return true; }   // v0.8 quick toggles own the stream
+        if (notifOpen) { touchNotif(e, act); return true; }       // v0.8 notifications panel owns the stream
         if (settingsOpen) { touchSettings(e, act); return true; }   // v0.7: sliders/toggles own the stream
         if (screen == S_LEVEL && (paused || clearPanel || cardActive)) {
             if (act == MotionEvent.ACTION_UP) tapOverlayLevel(e.getX(), e.getY());
@@ -2653,12 +3055,25 @@ public class GameView extends View {
         switch (act) {
             case MotionEvent.ACTION_DOWN:
                 downX = x; downY = y; downT = System.currentTimeMillis(); dragged = false;
+                if (!appsOpen && (screen == S_MAP || (screen == S_LOAD && startReady))) {   // v0.8 dock press tracking
+                    int dk = dockAt(x, y);
+                    if (dk >= 0) { dockDownIdx = dk; dockPtr = 0; dockDownT = System.currentTimeMillis(); dockMoved = false; }
+                }
                 return true;
             case MotionEvent.ACTION_MOVE:
                 if (Math.abs(x - downX) > C * 0.8f || Math.abs(y - downY) > C * 0.8f) dragged = true;
+                if (dockDownIdx >= 0 && dragged) dockMoved = true;
                 if (appsOpen) { float dy = downY - y; appScroll += dy; appScrollVel = Math.max(-C * 2.2f, Math.min(C * 2.2f, dy)); downY = y; }
                 return true;
             case MotionEvent.ACTION_UP:
+                if (dockDownIdx >= 0) {   // v0.8: the UP belongs to the dock
+                    int dk = dockDownIdx; dockDownIdx = -1; dockPtr = -1;
+                    if (!dockMoved) {
+                        if (System.currentTimeMillis() - dockDownT >= 500) openAppsForPick(dk);
+                        else launchDock(dk);
+                    }
+                    return true;
+                }
                 handleUpSimple(x, y);
                 return true;
         }
@@ -2679,6 +3094,13 @@ public class GameView extends View {
             case MotionEvent.ACTION_DOWN: case MotionEvent.ACTION_POINTER_DOWN: {
                 int id = e.getPointerId(idx);
                 float x = e.getX(idx), y = e.getY(idx);
+                // v0.8 DOCK first: a press on a dock slot is a launch (tap) or
+                // a reassign (long-press) — never a pad input.
+                int dk = dockAt(x, y);
+                if (dk >= 0) {
+                    dockDownIdx = dk; dockPtr = id; dockDownT = System.currentTimeMillis(); dockMoved = false;
+                    return true;
+                }
                 // directions first: the grown arm rects overlap slightly at the
                 // cross's inner corners, and a corner tap should run, not jump
                 if (padLeft.contains(x, y)) { ptrLeft = id; padL = true; return true; }
@@ -2701,12 +3123,23 @@ public class GameView extends View {
                     float x = e.getX(i), y = e.getY(i);
                     // sliding a finger between D-pad arms moves the press with it
                     dpadSlide(id, x, y);
+                    if (id == dockPtr && dockDownIdx >= 0
+                            && (Math.abs(x - dockSet()[dockDownIdx].centerX()) > C * 1.4f
+                            || Math.abs(y - dockSet()[dockDownIdx].centerY()) > C * 1.4f)) dockMoved = true;
                     if (id == 0 && (Math.abs(x - downX) > C * 0.8f || Math.abs(y - downY) > C * 0.8f)) dragged = true;
                 }
                 return true;
             }
             case MotionEvent.ACTION_UP: case MotionEvent.ACTION_POINTER_UP: case MotionEvent.ACTION_CANCEL: {
                 int id = (act == MotionEvent.ACTION_CANCEL) ? -99 : e.getPointerId(idx);
+                if (id == dockPtr || id == -99) {   // v0.8 dock release
+                    if (dockDownIdx >= 0 && act != MotionEvent.ACTION_CANCEL && !dockMoved) {
+                        if (System.currentTimeMillis() - dockDownT >= 450) openAppsForPick(dockDownIdx);
+                        else launchDock(dockDownIdx);
+                    }
+                    dockDownIdx = -1; dockPtr = -1;
+                    if (act == MotionEvent.ACTION_POINTER_UP) return true;
+                }
                 if (id == ptrJump || id == -99) { ptrJump = -1; padJ = false; if (ptrUp == -1) releaseJump(); }
                 if (id == ptrUp || id == -99) { ptrUp = -1; padU = false; if (ptrJump == -1) releaseJump(); }
                 if (id == ptrB || id == -99) { ptrB = -1; padBDown = false; }
@@ -2820,14 +3253,16 @@ public class GameView extends View {
         setupHints(curLevel);
     }
 
+    final RectF btnPauseToggles = new RectF();   // v0.8
     void drawPause(Canvas cv) {
         rectPx(cv, 0, 0, W, H, 0xA6000000);
-        float bw = W * 0.56f, bh = C * 4.1f, bx = (W - bw) / 2f, by = viewH * 0.30f;
-        bigTitle(cv, "PAUSED", COLS / 2f, by / C - 2.8f, 2.6f, 0xFFFFD23F, 0xFF8A4B00);
-        pixelButton(cv, btnPauseResume, bx, by, bw, bh, "RESUME", 0xFF2FA84F, 0xFFFFFFFF);
-        pixelButton(cv, btnPauseRestart, bx, by + C * 5.3f, bw, bh, "RESTART LEVEL", 0xFFFF9F1C, 0xFF331D00);
-        pixelButton(cv, btnPauseSettings, bx, by + C * 10.6f, bw, bh, "SETTINGS", 0xFF2EC4B6, 0xFF062A28);
-        pixelButton(cv, btnPauseQuit, bx, by + C * 15.9f, bw, bh, "QUIT TO MAP", 0xFFE63946, 0xFFFFFFFF);
+        float bw = W * 0.56f, bh = C * 3.9f, bx = (W - bw) / 2f, by = viewH * 0.24f;
+        bigTitle(cv, "PAUSED", COLS / 2f, by / C - 2.8f, 2.6f, th().accent2, 0xFF8A4B00);
+        pixelButton(cv, btnPauseResume, bx, by, bw, bh, "RESUME", th().btnOk, 0xFFFFFFFF);
+        pixelButton(cv, btnPauseRestart, bx, by + C * 5.0f, bw, bh, "RESTART LEVEL", th().accent2, th().inkOnAccent);
+        pixelButton(cv, btnPauseSettings, bx, by + C * 10.0f, bw, bh, "SETTINGS", th().accent, th().inkOnAccent);
+        pixelButton(cv, btnPauseToggles, bx, by + C * 15.0f, bw, bh, "QUICK TOGGLES", th().pill, 0xFFFFFFFF);
+        pixelButton(cv, btnPauseQuit, bx, by + C * 20.0f, bw, bh, "QUIT TO MAP", th().btnWarn, 0xFFFFFFFF);
     }
 
     /** Level intro card: WORLD x-y, level + zone names, Pax and his hearts,
@@ -2835,15 +3270,15 @@ public class GameView extends View {
     void drawCard(Canvas cv) {
         rectPx(cv, 0, 0, W, H, 0xB3000000);
         float px = W * 0.07f, pw = W * 0.86f, py = viewH * 0.20f, ph = viewH * 0.47f;
-        roundRectPx(cv, px - 4, py - 4, pw + 8, ph + 8, C * 1.2f, 0xFFFFD23F);
-        roundRectPx(cv, px, py, pw, ph, C * 1.2f, 0xF0141C2A);
-        textPx(cv, "WORLD " + (curLevel / 4 + 1) + "-" + (curLevel % 4 + 1), W / 2f, py + C * 4.4f, C * 2.8f, 0xFFFFD23F, Paint.Align.CENTER);
-        textPx(cv, LEVELS[curLevel].name.toUpperCase(java.util.Locale.US), W / 2f, py + C * 7.0f, C * 1.65f, 0xFFFFFFFF, Paint.Align.CENTER);
-        textPx(cv, LEVELS[curLevel].zone, W / 2f, py + C * 9.2f, C * 1.25f, 0xFF2EC4B6, Paint.Align.CENTER);
+        roundRectPx(cv, px - 4, py - 4, pw + 8, ph + 8, C * 1.2f, th().edge2);
+        roundRectPx(cv, px, py, pw, ph, C * 1.2f, th().panel);
+        textPx(cv, "WORLD " + (curLevel / 4 + 1) + "-" + (curLevel % 4 + 1), W / 2f, py + C * 4.4f, C * 2.8f, th().accent2, Paint.Align.CENTER);
+        textPx(cv, LEVELS[curLevel].name.toUpperCase(java.util.Locale.US), W / 2f, py + C * 7.0f, C * 1.65f, th().panelText, Paint.Align.CENTER);
+        textPx(cv, LEVELS[curLevel].zone, W / 2f, py + C * 9.2f, C * 1.25f, th().accent, Paint.Align.CENTER);
         float hu = C * 0.52f;
         for (int i = 0; i < hearts; i++)
             drawMapSprite(cv, HEART_MAP, W / 2f + (i - (hearts - 1) / 2f) * C * 5.4f - 9 * hu / 2f, py + C * 10.8f, hu, false, heartPal());
-        drawHero(cv, COLS / 2f, (py + ph) / C - 1.4f, true, 0);
+        drawPaxFigure(cv, COLS / 2f, (py + ph) / C - 1.4f, 5.2f, true);   // v0.8: styled code Pax on the card
         if ((int) (time * 2) % 2 == 0)
             textPx(cv, "TAP TO START", W / 2f, py + ph - C * 1.5f, C * 1.1f, 0xFF9FD8FF, Paint.Align.CENTER);
     }
@@ -2859,18 +3294,18 @@ public class GameView extends View {
     void drawClear(Canvas cv) {
         rectPx(cv, 0, 0, W, H, 0xB3000000);
         float px = W * 0.07f, pw = W * 0.86f, py = viewH * 0.15f, ph = viewH * 0.60f;
-        roundRectPx(cv, px - 4, py - 4, pw + 8, ph + 8, C * 1.2f, 0xFFFFD23F);
-        roundRectPx(cv, px, py, pw, ph, C * 1.2f, 0xF0141C2A);
+        roundRectPx(cv, px - 4, py - 4, pw + 8, ph + 8, C * 1.2f, th().edge2);
+        roundRectPx(cv, px, py, pw, ph, C * 1.2f, th().panel);
         bigTitle(cv, "LEVEL CLEAR!", COLS / 2f, (py + C * 4.6f) / C, 2.5f, 0xFFFFD23F, 0xFF8A4B00);
         float lx = px + pw * 0.18f, rx = px + pw * 0.82f;
-        textPx(cv, "TIME", lx, py + C * 8.6f, C * 1.5f, 0xFF9FD8FF, Paint.Align.LEFT);
-        textPx(cv, fmtTime(levelTime), rx, py + C * 8.6f, C * 1.5f, 0xFFFFFFFF, Paint.Align.RIGHT);
-        textPx(cv, "COINS", lx, py + C * 11.2f, C * 1.5f, 0xFF9FD8FF, Paint.Align.LEFT);
-        textPx(cv, "+" + (coins - levelCoins0), rx, py + C * 11.2f, C * 1.5f, 0xFFFFD23F, Paint.Align.RIGHT);
-        textPx(cv, "HEARTS LEFT", lx, py + C * 13.8f, C * 1.5f, 0xFF9FD8FF, Paint.Align.LEFT);
+        textPx(cv, "TIME", lx, py + C * 8.6f, C * 1.5f, th().panelDim, Paint.Align.LEFT);
+        textPx(cv, fmtTime(levelTime), rx, py + C * 8.6f, C * 1.5f, th().panelText, Paint.Align.RIGHT);
+        textPx(cv, "COINS", lx, py + C * 11.2f, C * 1.5f, th().panelDim, Paint.Align.LEFT);
+        textPx(cv, "+" + (coins - levelCoins0), rx, py + C * 11.2f, C * 1.5f, th().accent2, Paint.Align.RIGHT);
+        textPx(cv, "HEARTS LEFT", lx, py + C * 13.8f, C * 1.5f, th().panelDim, Paint.Align.LEFT);
         textPx(cv, String.valueOf(hearts), rx, py + C * 13.8f, C * 1.5f, 0xFFE63946, Paint.Align.RIGHT);
         if (levelIsCustom) {
-            textPx(cv, "CUSTOM BUILD - NO STARS", W / 2f, py + C * 17.6f, C * 1.3f, 0xFF9FD8FF, Paint.Align.CENTER);
+            textPx(cv, "CUSTOM BUILD - NO STARS", W / 2f, py + C * 17.6f, C * 1.3f, th().panelDim, Paint.Align.CENTER);
         } else {
             for (int k = 0; k < 3; k++) {
                 float cx = W / 2f + (k - 1) * C * 4.8f, cy = py + C * 17.4f;
@@ -2886,42 +3321,56 @@ public class GameView extends View {
             if (clearBest && clearT > 1.4f)
                 textPx(cv, "NEW BEST!", W / 2f, py + C * 20.6f, C * 1.35f, 0xFFFFD23F, Paint.Align.CENTER);
         }
-        pixelButton(cv, btnClearOk, W / 2f - W * 0.28f, py + ph - C * 5.6f, W * 0.56f, C * 4.1f, "CONTINUE", 0xFF2FA84F, 0xFFFFFFFF);
+        pixelButton(cv, btnClearOk, W / 2f - W * 0.28f, py + ph - C * 5.6f, W * 0.56f, C * 4.1f, "CONTINUE", th().btnOk, 0xFFFFFFFF);
     }
 
     /** Settings panel: music/SFX sliders + haptics/attract/intro toggles.
      *  Reachable from the pause menu, the map and the start screen. */
     void drawSettings(Canvas cv) {
-        float pw = W * 0.88f, px = (W - pw) / 2f, ph = C * 36f, py = (H - ph) / 2f;
+        float pw = W * 0.88f, px = (W - pw) / 2f, ph = C * 64f, py = (H - ph) / 2f;
         setPanel.set(px, py, px + pw, py + ph);
         rectPx(cv, 0, 0, W, H, 0xB8000000);
-        roundRectPx(cv, px - 4, py - 4, pw + 8, ph + 8, C * 1.2f, 0xFF2EC4B6);
-        roundRectPx(cv, px, py, pw, ph, C * 1.2f, 0xF5101420);
-        bigTitle(cv, "SETTINGS", COLS / 2f, (py + C * 4.2f) / C, 2.3f, 0xFFFFD23F, 0xFF8A4B00);
+        roundRectPx(cv, px - 6, py - 6, pw + 12, ph + 12, C * 1.2f, th().edge2);
+        roundRectPx(cv, px - 3, py - 3, pw + 6, ph + 6, C * 1.2f, th().edge);
+        roundRectPx(cv, px, py, pw, ph, C * 1.2f, th().panel);
+        bigTitle(cv, "SETTINGS", COLS / 2f, (py + C * 4.2f) / C, 2.3f, th().accent2, 0xFF8A4B00);
         drawSliderRow(cv, px, pw, py + C * 7.2f, "MUSIC", setMusic, setSliderMusic);
         drawSliderRow(cv, px, pw, py + C * 11.8f, "SFX", setSfx, setSliderSfx);
         drawToggleRow(cv, px, pw, py + C * 16.4f, "HAPTICS", setHaptics, btnTogHaptics);
         drawToggleRow(cv, px, pw, py + C * 20.6f, "ATTRACT MODE", setAttract, btnTogAttract);
         drawToggleRow(cv, px, pw, py + C * 24.8f, "INTRO MOVIE", setIntro, btnTogIntro);
-        pixelButton(cv, btnSettingsClose, W / 2f - W * 0.28f, py + ph - C * 5.4f, W * 0.56f, C * 4.1f, "CLOSE", 0xFF2FA84F, 0xFFFFFFFF);
+        drawToggleRow(cv, px, pw, py + C * 29.0f, "TIME WORLD", setTimeWorld, btnTogTimeWorld);
+        drawActionRow(cv, px, pw, py + C * 33.6f, "THEME", THEME_NAMES[setTheme], btnSetTheme);
+        drawActionRow(cv, px, pw, py + C * 37.8f, "PAX STYLE", PAX_NAMES[setPax], btnSetPax);
+        drawActionRow(cv, px, pw, py + C * 42.0f, "NOTIFICATIONS", notifEnabled() ? "ON" : "OFF", btnSetNotif);
+        drawActionRow(cv, px, pw, py + C * 46.2f, "CALENDAR", calGranted() ? "ON" : "OFF", btnSetCal);
+        drawActionRow(cv, px, pw, py + C * 50.4f, "MAP WIDGET", host.widgetId() >= 0 ? "REMOVE" : "PICK", btnSetWidget);
+        drawActionRow(cv, px, pw, py + C * 54.6f, "QUICK TOGGLES", "OPEN", btnSetToggles);
+        pixelButton(cv, btnSettingsClose, W / 2f - W * 0.28f, py + ph - C * 5.4f, W * 0.56f, C * 4.1f, "CLOSE", th().btnOk, 0xFFFFFFFF);
     }
 
     void drawSliderRow(Canvas cv, float px, float pw, float ry, String label, int val, RectF track) {
-        textPx(cv, label, px + C * 1.6f, ry + C * 0.5f, C * 1.45f, 0xFF9FD8FF, Paint.Align.LEFT);
-        textPx(cv, val + "%", px + pw - C * 1.6f, ry + C * 0.5f, C * 1.45f, 0xFFFFFFFF, Paint.Align.RIGHT);
-        float tx = px + pw * 0.30f, tw = pw * 0.52f, ty = ry - C * 0.55f, th = C * 1.1f;
-        track.set(tx, ty, tx + tw, ty + th);
-        roundRectPx(cv, tx, ty, tw, th, th / 2f, 0xFF2A3040);
+        textPx(cv, label, px + C * 1.6f, ry + C * 0.5f, C * 1.45f, th().panelDim, Paint.Align.LEFT);
+        textPx(cv, val + "%", px + pw - C * 1.6f, ry + C * 0.5f, C * 1.45f, th().panelText, Paint.Align.RIGHT);
+        float tx = px + pw * 0.30f, tw = pw * 0.52f, ty = ry - C * 0.55f, thgt = C * 1.1f;
+        track.set(tx, ty, tx + tw, ty + thgt);
+        roundRectPx(cv, tx, ty, tw, thgt, thgt / 2f, setTheme == 2 ? 0xFFC4A582 : 0xFF2A3040);
         float fw = tw * val / 100f;
-        if (fw > 2) roundRectPx(cv, tx, ty, fw, th, th / 2f, 0xFFFFD23F);
-        circlePx(cv, tx + fw, ty + th / 2f, C * 1.05f, 0xFFFFFFFF);
-        circlePx(cv, tx + fw, ty + th / 2f, C * 0.62f, 0xFFFF9F1C);
+        if (fw > 2) roundRectPx(cv, tx, ty, fw, thgt, thgt / 2f, th().accent2);
+        circlePx(cv, tx + fw, ty + thgt / 2f, C * 1.05f, 0xFFFFFFFF);
+        circlePx(cv, tx + fw, ty + thgt / 2f, C * 0.62f, th().accent);
     }
 
     void drawToggleRow(Canvas cv, float px, float pw, float ry, String label, boolean on, RectF btn) {
-        textPx(cv, label, px + C * 1.6f, ry + C * 0.9f, C * 1.45f, 0xFF9FD8FF, Paint.Align.LEFT);
+        textPx(cv, label, px + C * 1.6f, ry + C * 0.9f, C * 1.45f, th().panelDim, Paint.Align.LEFT);
         pixelButton(cv, btn, px + pw * 0.66f, ry - C * 0.9f, pw * 0.28f, C * 3.2f, on ? "ON" : "OFF",
-                on ? 0xFF2FA84F : 0xFF5A6272, 0xFFFFFFFF);
+                on ? th().btnOk : (setTheme == 2 ? 0xFFB08A5F : 0xFF5A6272), 0xFFFFFFFF);
+    }
+
+    /** v0.8: label + wide value button (theme name, ON/OFF, PICK/REMOVE...). */
+    void drawActionRow(Canvas cv, float px, float pw, float ry, String label, String value, RectF btn) {
+        textPx(cv, label, px + C * 1.6f, ry + C * 0.9f, C * 1.45f, th().panelDim, Paint.Align.LEFT);
+        pixelButton(cv, btn, px + pw * 0.50f, ry - C * 0.9f, pw * 0.44f, C * 3.2f, value, th().accent, th().inkOnAccent);
     }
 
     boolean inSliderBand(RectF r, float x, float y) {
@@ -2944,6 +3393,18 @@ public class GameView extends View {
             if (btnTogHaptics.contains(x, y)) { setHaptics = !setHaptics; saveSettings(); sfx(Snd.TAP); buzzMenu(); return true; }
             if (btnTogAttract.contains(x, y)) { setAttract = !setAttract; saveSettings(); sfx(Snd.TAP); buzzMenu(); return true; }
             if (btnTogIntro.contains(x, y)) { setIntro = !setIntro; saveSettings(); sfx(Snd.TAP); buzzMenu(); return true; }
+            if (btnTogTimeWorld.contains(x, y)) { setTimeWorld = !setTimeWorld; todCheckMs = 0; saveSettings(); sfx(Snd.TAP); buzzMenu(); return true; }
+            if (btnSetTheme.contains(x, y)) { setTheme = (setTheme + 1) % THEMES.length; saveSettings(); sfx(Snd.TAP); buzzMenu(); showToast("THEME: " + THEME_NAMES[setTheme]); return true; }
+            if (btnSetPax.contains(x, y)) { setPax = (setPax + 1) % PAX_CAPS.length; saveSettings(); sfx(Snd.TAP); buzzMenu(); showToast("PAX STYLE: " + PAX_NAMES[setPax]); return true; }
+            if (btnSetNotif.contains(x, y)) { sfx(Snd.TAP); buzzMenu(); host.openNotifSettings(); return true; }
+            if (btnSetCal.contains(x, y)) { sfx(Snd.TAP); buzzMenu(); if (!calGranted()) host.requestCalendar(); else showToast("CALENDAR IS ON"); return true; }
+            if (btnSetWidget.contains(x, y)) {
+                sfx(Snd.TAP); buzzMenu();
+                if (host.widgetId() >= 0) { host.removeWidget(); showToast("WIDGET REMOVED"); }
+                else host.pickWidget();
+                return true;
+            }
+            if (btnSetToggles.contains(x, y)) { settingsOpen = false; togglesOpen = true; sfx(Snd.TAP); buzzMenu(); return true; }
             if (inSliderBand(setSliderMusic, x, y)) { dragSlider = 0; setSliderVal(0, x); return true; }
             if (inSliderBand(setSliderSfx, x, y)) { dragSlider = 1; setSliderVal(1, x); return true; }
             return true;
@@ -2959,6 +3420,183 @@ public class GameView extends View {
         return true;
     }
 
+    // ---------- v0.8 NOTIFICATIONS PANEL ----------
+    /** The game-menu panel behind the MAIL signpost. Notification text lives
+     *  ONLY here — the user's own panel, opened by their tap. */
+    void drawNotifPanel(Canvas cv) {
+        rectPx(cv, 0, 0, W, H, 0xC2000000);
+        float px = W * 0.05f, pw = W * 0.90f, py = H * 0.07f, ph = H * 0.80f;
+        roundRectPx(cv, px - 6, py - 6, pw + 12, ph + 12, C * 1.1f, th().edge2);
+        roundRectPx(cv, px - 3, py - 3, pw + 6, ph + 6, C * 1.1f, th().edge);
+        roundRectPx(cv, px, py, pw, ph, C * 1.1f, th().panel);
+        textPx(cv, "NOTIFICATIONS", px + C * 2.2f, py + C * 4.0f, C * 2.0f, th().accent2, Paint.Align.LEFT);
+        btnNotifClose.set(px + pw - C * 5.6f, py + C * 1.0f, px + pw - C * 1.2f, py + C * 4.6f);
+        rectPx(cv, btnNotifClose.left, btnNotifClose.top, btnNotifClose.width(), btnNotifClose.height(), th().btnWarn);
+        textPx(cv, "X", btnNotifClose.centerX(), btnNotifClose.top + C * 2.6f, C * 1.8f, 0xFFFFFFFF, Paint.Align.CENTER);
+        float listTop = py + C * 5.6f, listBot = py + ph - C * 1.6f;
+        notifRowRects.clear(); notifRowItems.clear();
+        if (!notifEnabled()) {
+            textPx(cv, "NOTIFICATIONS ARE OFF", W / 2f, py + C * 10.5f, C * 1.5f, th().panelText, Paint.Align.CENTER);
+            textPx(cv, "TURN THEM ON TO SEE MAIL IN THE GAME", W / 2f, py + C * 13.0f, C * 1.05f, th().panelDim, Paint.Align.CENTER);
+            btnNotifEnable.set(W / 2f - W * 0.30f, py + C * 15.5f, W / 2f + W * 0.30f, py + C * 19.4f);
+            rectPx(cv, btnNotifEnable.left + 3, btnNotifEnable.top + 3, btnNotifEnable.width(), btnNotifEnable.height(), 0xFF101018);
+            rectPx(cv, btnNotifEnable.left, btnNotifEnable.top, btnNotifEnable.width(), btnNotifEnable.height(), th().accent);
+            textPx(cv, "ENABLE NOTIFICATIONS", W / 2f, btnNotifEnable.top + C * 2.6f, C * 1.35f, th().inkOnAccent, Paint.Align.CENTER);
+            return;
+        }
+        java.util.List<NotifListener.Item> items = new java.util.ArrayList<>(NotifListener.latest);
+        if (items.isEmpty()) {
+            textPx(cv, "NO NOTIFICATIONS", W / 2f, py + C * 11f, C * 1.5f, th().panelText, Paint.Align.CENTER);
+            textPx(cv, "YOU ARE ALL CAUGHT UP", W / 2f, py + C * 13.5f, C * 1.05f, th().panelDim, Paint.Align.CENTER);
+            return;
+        }
+        float rowH = C * 5.6f;
+        float totalH = items.size() * rowH;
+        if (notifScroll > totalH - (listBot - listTop)) notifScroll = Math.max(0, totalH - (listBot - listTop));
+        cv.save();
+        cv.clipRect(px, listTop, px + pw, listBot);
+        for (int i = 0; i < items.size(); i++) {
+            NotifListener.Item it = items.get(i);
+            float ry = listTop + i * rowH - notifScroll;
+            if (ry + rowH < listTop || ry > listBot) continue;
+            RectF rr = new RectF(px + C * 1.2f, ry, px + pw - C * 1.2f, ry + rowH - C * 0.7f);
+            notifRowRects.add(rr); notifRowItems.add(it);
+            rectPx(cv, rr.left, rr.top, rr.width(), rr.height(), setTheme == 2 ? 0xFFF3DFC0 : 0xFF1B2436);
+            rectPx(cv, rr.left, rr.top, 5, rr.height(), th().accent);
+            AppEntry a = appByPkg(it.pkg);
+            float isz = C * 3.2f;
+            if (a != null && a.icon != null) cv.drawBitmap(a.icon, null,
+                    new RectF(rr.left + C * 0.9f, rr.top + C * 0.8f, rr.left + C * 0.9f + isz, rr.top + C * 0.8f + isz), null);
+            String head = (it.label != null ? it.label : it.pkg).toUpperCase(Locale.US);
+            textPx(cv, head, rr.left + C * 4.8f, rr.top + C * 1.9f, C * 1.2f, th().accent2, Paint.Align.LEFT);
+            textPx(cv, relTime(it.when), rr.right - C * 0.8f, rr.top + C * 1.9f, C * 1.05f, th().panelDim, Paint.Align.RIGHT);
+            String body = (it.title != null && !it.title.isEmpty()) ? it.title
+                    : (it.text != null ? it.text : "");
+            if (it.title != null && !it.title.isEmpty() && it.text != null && !it.text.isEmpty())
+                body = it.title + " - " + it.text;
+            tp.setTextSize(C * 1.05f);
+            while (tp.measureText(body) > rr.width() - C * 5.6f && body.length() > 4)
+                body = body.substring(0, body.length() - 1);
+            textPx(cv, body, rr.left + C * 4.8f, rr.top + C * 3.9f, C * 1.05f, th().panelText, Paint.Align.LEFT);
+        }
+        cv.restore();
+    }
+    boolean touchNotif(MotionEvent e, int act) {
+        float x = e.getX(), y = e.getY();
+        if (act == MotionEvent.ACTION_DOWN) { notifDownY = y; notifDragged = false; return true; }
+        if (act == MotionEvent.ACTION_MOVE) {
+            float dy = notifDownY - y;
+            if (Math.abs(notifDownY - y) > 2) notifDragged = true;
+            notifScroll += dy; notifScrollVel = Math.max(-C * 2.2f, Math.min(C * 2.2f, dy));
+            notifDownY = y;
+            if (notifScroll < 0) notifScroll = 0;
+            return true;
+        }
+        if (act == MotionEvent.ACTION_UP) {
+            if (!notifDragged) {
+                if (btnNotifClose.contains(x, y)) { notifOpen = false; sfx(Snd.TAP); buzzMenu(); return true; }
+                if (!notifEnabled() && btnNotifEnable.contains(x, y)) { sfx(Snd.TAP); buzzMenu(); host.openNotifSettings(); return true; }
+                for (int i = 0; i < notifRowRects.size(); i++) {
+                    if (notifRowRects.get(i).contains(x, y)) {
+                        NotifListener.Item it = notifRowItems.get(i);
+                        notifOpen = false;
+                        AppEntry a = appByPkg(it.pkg);
+                        host.launchApp(it.pkg, a != null ? a.cls : null);
+                        return true;
+                    }
+                }
+            }
+            return true;
+        }
+        return true;
+    }
+
+    // ---------- v0.8 QUICK TOGGLES ----------
+    /** Big themed rows for the system toggles a launcher should reach fast.
+     *  Most open their system settings page (Android does not let a launcher
+     *  flip Wi-Fi/Bluetooth directly); TORCH flips for real; BRIGHTNESS has
+     *  an in-panel slider when write-settings is granted. */
+    void drawToggles(Canvas cv) {
+        rectPx(cv, 0, 0, W, H, 0xC2000000);
+        float px = W * 0.06f, pw = W * 0.88f, py = H * 0.10f, ph = C * 47.6f;
+        roundRectPx(cv, px - 6, py - 6, pw + 12, ph + 12, C * 1.1f, th().edge2);
+        roundRectPx(cv, px - 3, py - 3, pw + 6, ph + 6, C * 1.1f, th().edge);
+        roundRectPx(cv, px, py, pw, ph, C * 1.1f, th().panel);
+        textPx(cv, "QUICK TOGGLES", W / 2f, py + C * 4.3f, C * 2.1f, th().accent2, Paint.Align.CENTER);
+        float y = py + C * 6.4f;
+        drawTogglePanelRow(cv, "WIFI", "SETTINGS", y, btnTogWifi); y += C * 5.6f;
+        drawTogglePanelRow(cv, "BLUETOOTH", "SETTINGS", y, btnTogBt); y += C * 5.6f;
+        drawTogglePanelRow(cv, "TORCH", torchOn ? "ON" : "OFF", y, btnTogTorch); y += C * 5.6f;
+        drawTogglePanelRow(cv, "DO NOT DISTURB", "SETTINGS", y, btnTogDnd); y += C * 5.6f;
+        textPx(cv, "BRIGHTNESS", px + C * 2.2f, y + C * 0.5f, C * 1.4f, th().panelText, Paint.Align.LEFT);
+        int cur = -1;
+        try { cur = Settings.System.getInt(getContext().getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, -1); } catch (Exception ignored) {}
+        String bv = cur < 0 ? "--" : Math.round(cur / 255f * 100) + "%";
+        textPx(cv, bv, px + pw - C * 2.2f, y + C * 0.5f, C * 1.4f, th().accent2, Paint.Align.RIGHT);
+        float sx = px + C * 2.2f, sw = pw - C * 4.4f;
+        btnTogBright.set(sx, y + C * 1.1f, sx + sw, y + C * 3.0f);
+        rectPx(cv, sx, y + C * 1.1f, sw, C * 1.9f, setTheme == 2 ? 0xFFC4A582 : 0xFF39404E);
+        if (cur >= 0) {
+            rectPx(cv, sx, y + C * 1.1f, sw * (cur / 255f), C * 1.9f, th().accent);
+            float kx = sx + sw * (cur / 255f);
+            rectPx(cv, kx - C * 0.55f, y + C * 0.65f, C * 1.1f, C * 2.8f, th().accent2);
+        }
+        y += C * 5.6f;
+        drawTogglePanelRow(cv, "AIRPLANE MODE", "SETTINGS", y, btnTogAir); y += C * 5.6f;
+        pixelButton(cv, btnTogClose, px + pw * 0.22f, py + ph - C * 5.3f, pw * 0.56f, C * 3.9f, "CLOSE", th().btnOk, 0xFFFFFFFF);
+    }
+    void drawTogglePanelRow(Canvas cv, String label, String state, float y, RectF out) {
+        float px = W * 0.06f, pw = W * 0.88f;
+        out.set(px + C * 1.2f, y, px + pw - C * 1.2f, y + C * 4.3f);
+        rectPx(cv, out.left + 3, out.top + 3, out.width(), out.height(), 0xFF101018);
+        rectPx(cv, out.left, out.top, out.width(), out.height(), setTheme == 2 ? 0xFFF3DFC0 : 0xFF1B2436);
+        rectPx(cv, out.left, out.top, 5, out.height(), th().accent);
+        textPx(cv, label, out.left + C * 1.6f, out.top + C * 2.8f, C * 1.5f, th().panelText, Paint.Align.LEFT);
+        textPx(cv, state, out.right - C * 1.6f, out.top + C * 2.8f, C * 1.35f, th().accent2, Paint.Align.RIGHT);
+    }
+    boolean touchToggles(MotionEvent e, int act) {
+        float x = e.getX(), y = e.getY();
+        if (act == MotionEvent.ACTION_DOWN) {
+            if (btnTogBright.contains(x, y) && Settings.System.canWrite(getContext())) {
+                dragBright = true; setBrightnessFromX(x);
+            }
+            return true;
+        }
+        if (act == MotionEvent.ACTION_MOVE) { if (dragBright) setBrightnessFromX(x); return true; }
+        if (act == MotionEvent.ACTION_UP) {
+            if (dragBright) { dragBright = false; return true; }
+            if (btnTogClose.contains(x, y)) { togglesOpen = false; sfx(Snd.TAP); buzzMenu(); }
+            else if (btnTogWifi.contains(x, y)) { sfx(Snd.TAP); buzzMenu(); host.launchIntent(new Intent(Settings.Panel.ACTION_WIFI)); }
+            else if (btnTogBt.contains(x, y)) { sfx(Snd.TAP); buzzMenu(); host.launchIntent(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS)); }
+            else if (btnTogTorch.contains(x, y)) {
+                int r = host.toggleTorch();
+                if (r >= 0) { torchOn = r == 1; sfx(Snd.TAP); buzzMenu(); }
+                else showToast("TORCH NOT AVAILABLE");
+            }
+            else if (btnTogDnd.contains(x, y)) { sfx(Snd.TAP); buzzMenu(); host.launchIntent(new Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)); }
+            else if (btnTogAir.contains(x, y)) { sfx(Snd.TAP); buzzMenu(); host.launchIntent(new Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS)); }
+            else if (btnTogBright.contains(x, y) && !Settings.System.canWrite(getContext())) {
+                sfx(Snd.TAP); buzzMenu();
+                try {
+                    host.launchIntent(new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS,
+                            android.net.Uri.parse("package:" + getContext().getPackageName())));
+                } catch (Exception ex) { showToast("OPEN SETTINGS TO ALLOW BRIGHTNESS"); }
+            }
+            return true;
+        }
+        return true;
+    }
+    void setBrightnessFromX(float x) {
+        float frac = (x - btnTogBright.left) / btnTogBright.width();
+        frac = Math.max(0.02f, Math.min(1f, frac));
+        try {
+            ContentResolver cr = getContext().getContentResolver();
+            Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE,
+                    Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL);
+            Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS, Math.round(frac * 255f));
+        } catch (Exception ignored) {}
+    }
+
     /** Taps while a level overlay (card / clear panel / pause) owns the screen. */
     void tapOverlayLevel(float x, float y) {
         if (clearPanel) {
@@ -2972,12 +3610,20 @@ public class GameView extends View {
             if (btnPauseResume.contains(x, y)) { paused = false; sfx(Snd.PAUSE); buzzMenu(); }
             else if (btnPauseRestart.contains(x, y)) { sfx(Snd.TAP); buzzMenu(); restartLevel(); }
             else if (btnPauseSettings.contains(x, y)) { settingsOpen = true; settingsFrom = 0; sfx(Snd.TAP); buzzMenu(); }
+            else if (btnPauseToggles.contains(x, y)) { togglesOpen = true; sfx(Snd.TAP); buzzMenu(); }   // v0.8
             else if (btnPauseQuit.contains(x, y)) { paused = false; sfx(Snd.TAP); buzzMenu(); screen = S_MAP; }
         }
     }
 
     void tapMap(float x, float y) {
         if (btnSettings.contains(x, y)) { settingsOpen = true; settingsFrom = 1; sfx(Snd.TAP); buzzMenu(); return; }   // v0.7
+        if (btnMail.contains(x, y)) { notifOpen = true; notifScroll = 0; notifScrollVel = 0; sfx(Snd.TAP); buzzMenu(); return; }   // v0.8
+        if (btnCalSign.contains(x, y)) {   // v0.8 calendar signpost
+            sfx(Snd.TAP); buzzMenu();
+            if (!calGranted()) { host.requestCalendar(); showToast("ALLOW CALENDAR TO SHOW YOUR NEXT EVENT"); }
+            else { calLoaded = false; String nx = calNext(); showToast(nx != null ? "NEXT: " + nx : "NOTHING IN THE NEXT 7 DAYS"); }
+            return;
+        }
         if (btnHome.contains(x, y)) { host.requestHomeRole(); showToast("PICK SUPER NEXUS AS HOME"); return; }
         if (btnAppsMap.contains(x, y)) { appsOpen = true; appScroll = 0; return; }
         if (btnBuild.contains(x, y)) { enterEditor(Math.min(Math.max(curLevel, 0), 19)); return; }
@@ -3022,14 +3668,22 @@ public class GameView extends View {
 
     void tapAppsOverlay(float x, float y) {
         layoutAppsMenu();
-        if (btnAppsClose.contains(x, y)) { appsOpen = false; return; }
+        if (btnAppsClose.contains(x, y)) { appsOpen = false; appsPickSlot = -1; return; }
         if (x < apX || x > apX + apW || y < apInnerTop || y > apInnerBot) return;
         float contentY = y - apInnerTop + appScroll;
         for (int i = 0; i < appCellRects.size(); i++) {
             if (appCellRects.get(i).contains(x, contentY)) {
                 AppEntry a = appCellApps.get(i);
                 appsOpen = false;
-                host.launchApp(a.pkg, a.cls);
+                if (appsPickSlot >= 0) {   // v0.8: assign the dock slot instead of launching
+                    dockPkg[appsPickSlot] = a.pkg; dockCls[appsPickSlot] = a.cls;
+                    saveDock();
+                    appsPickSlot = -1;
+                    sfx(Snd.TAP); buzzMenu();
+                    showToast(a.label.toUpperCase(Locale.US) + " IS IN THE DOCK");
+                } else {
+                    host.launchApp(a.pkg, a.cls);
+                }
                 return;
             }
         }
@@ -3037,8 +3691,10 @@ public class GameView extends View {
 
     /** Back: close overlay / dialog, level -> map (or editor in test), editor -> exit flow. */
     boolean onBack() {
+        if (togglesOpen) { togglesOpen = false; return true; }   // v0.8
+        if (notifOpen) { notifOpen = false; return true; }       // v0.8
         if (settingsOpen) { settingsOpen = false; dragSlider = -1; saveSettings(); return true; }   // v0.7
-        if (appsOpen) { appsOpen = false; return true; }
+        if (appsOpen) { appsOpen = false; appsPickSlot = -1; return true; }   // v0.8: Back also cancels a dock pick
         if (aiMode != 0 && screen == S_LEVEL) { exitAi(); return true; }   // v0.5: Back ends auto-play too
         if (screen == S_LEVEL) {
             if (clearPanel) { clearPanel = false; levelDone = false; screen = S_MAP; return true; }   // v0.7
@@ -3680,6 +4336,8 @@ public class GameView extends View {
             if (teaserVeil > 0) rectPx(cv, 0, 0, W, H, Color.argb((int) (0xC8 * teaserVeil), 4, 6, 16));
         } else {
             rect(cv, 0, 0, COLS, rows, 0xFF0B1030);
+            int todT = todTint();   // v0.8: start screen follows the clock too
+            if (todT != 0) rect(cv, 0, 0, COLS, rows, todT);
             // v0.6 polish: twinkling stars (deterministic spots, breathing size)
             Random r = new Random(42);
             for (int i = 0; i < 70; i++) {
@@ -3721,7 +4379,10 @@ public class GameView extends View {
                 float[] castH = {10.5f, 8.5f, 10f, 8.2f, 10.5f};
                 for (int i = 0; i < 5; i++) {
                     float bob = (float) Math.sin(time * 2 + i * 1.3f) * 0.15f;
-                    drawBmp(cv, castB[i], castX[i], gy - bob, castH[i], false);
+                    // v0.8: Pax's cast slot is the code-drawn figure so the
+                    // PAX STYLE cap colour shows; the rest keep their art.
+                    if (i == 0) drawPaxFigure(cv, castX[i], gy - bob, castH[i], true);
+                    else drawBmp(cv, castB[i], castX[i], gy - bob, castH[i], false);
                     text(cv, CAST_NAMES[i], castX[i], gy + 2.3f, 1.0f, 0xFFFFD23F, Paint.Align.CENTER);
                 }
             } else {
@@ -3731,7 +4392,8 @@ public class GameView extends View {
         }
         // ---- button stack: translucent panel (thinner over the cinematic) ----
         float stackY = H * 0.575f, stackH = C * 11.6f;
-        int panelCol = introActive ? Color.argb((int) (0xD8 - 0x54 * introFade), 10, 12, 22) : 0xC2101420;
+        int panelCol = introActive ? Color.argb((int) (0xD8 - 0x54 * introFade), 10, 12, 22)
+                : Color.argb(0xC2, Color.red(th().panel), Color.green(th().panel), Color.blue(th().panel));
         roundRectPx(cv, W * 0.10f, stackY - C * 0.9f, W * 0.80f, stackH, C * 1.1f, panelCol);
         if (!startReady) {
             // brief LOADING shimmer (assets/apps load synchronously at boot;
@@ -3747,16 +4409,20 @@ public class GameView extends View {
         } else {
             float pulse = 1f + 0.018f * (float) Math.sin(time * 3.2f);
             float sw = W * 0.56f * pulse, sh = C * 4.4f;
-            pixelButton(cv, btnStart, (W - sw) / 2f, stackY, sw, sh, "START", 0xFFFFD23F, 0xFF5A3400);
+            pixelButton(cv, btnStart, (W - sw) / 2f, stackY, sw, sh, "START", th().accent2, th().inkOnAccent);
             float row2Y = stackY + C * 5.7f;
-            pixelButton(cv, btnStartApps, W * 0.21f, row2Y, W * 0.27f, C * 3.7f, "APPS", 0xFFFF9F1C, 0xFF331D00);
+            pixelButton(cv, btnStartApps, W * 0.21f, row2Y, W * 0.27f, C * 3.7f, "APPS", th().accent, th().inkOnAccent);
             pixelButton(cv, btnIntro, W * 0.52f, row2Y, W * 0.27f, C * 3.7f, introActive ? "INTRO ON" : "INTRO", 0xFF7A5AE0, 0xFFFFFFFF);
-            pixelButton(cv, btnSettings, W * 0.795f, C * 0.7f, W * 0.185f, C * 3.0f, "SETTINGS", 0xFF37404F, 0xFFFFFFFF);   // v0.7 gear
+            pixelButton(cv, btnSettings, W * 0.795f, C * 0.7f, W * 0.185f, C * 3.0f, "SETTINGS", th().deckInk, 0xFFFFFFFF);   // v0.7 gear
         }
         String tip = TIPS[(int) (loadT / 2.2f) % TIPS.length];
         textPx(cv, tip, W / 2f, stackY + stackH + C * 1.3f, C * 1.02f, 0xFFFFD23F, Paint.Align.CENTER);
+        if (startReady) {   // v0.8: the DOCK bar lives at the start screen's foot too
+            layoutDockRow(dockBarRects, W / 2f, H - C * 4.9f, C * 3.3f);
+            drawDockRow(cv, dockBarRects, 1);
+        }
         if (introActive) {
-            textPx(cv, "INTRO PLAYING - TAP START TO PLAY", W / 2f, H - C * 1.15f, C * 1.0f, 0xFF9FD8FF, Paint.Align.CENTER);
+            textPx(cv, "INTRO PLAYING - TAP START TO PLAY", W / 2f, H - C * 6.1f, C * 1.0f, 0xFF9FD8FF, Paint.Align.CENTER);
             // v0.6.1 TEASER caption: name the world on show (top-left corner,
             // clear of the title and the START stack) — locked worlds included.
             String tcap = "TEASER - WORLD " + (curLevel / 4 + 1) + "-" + (curLevel % 4 + 1)
@@ -3785,6 +4451,13 @@ public class GameView extends View {
                 float cxp = ((cr.nextFloat() * COLS + time * 0.5f) % (COLS + 12)) - 6, cyp = 3 + cr.nextFloat() * 5;
                 rect(cv, cxp, cyp, 7, 1.6f, 0xF2FFFFFF); rect(cv, cxp + 1.5f, cyp - 1, 4, 1, 0xF2FFFFFF);
             }
+        }
+        int todT = todTint();   // v0.8: the map sky follows the real clock too
+        if (todT != 0) rectPx(cv, 0, 0, W, H, todT);
+        if (widgetActive) {   // v0.8: pixel frame for the hosted widget billboard
+            RectF wr = widgetRect();
+            roundRectPx(cv, wr.left - 6, wr.top - 6, wr.width() + 12, wr.height() + 12, C * 0.8f, th().edge2);
+            roundRectPx(cv, wr.left - 3, wr.top - 3, wr.width() + 6, wr.height() + 6, C * 0.7f, th().edge);
         }
         bigTitle(cv, "WORLD MAP", COLS / 2f, 4.6f, 3.4f, 0xFFFFD23F, 0xFF8A4B00);
         text(cv, "20 LEVELS - 5 ZONES - CLEAR ONE TO UNLOCK THE NEXT", COLS / 2f, 7.6f, 1.05f, 0xFFFFFFFF, Paint.Align.CENTER);
@@ -3834,12 +4507,63 @@ public class GameView extends View {
                 drawStarShape(cv, nodeX[i] + (k - 1) * C * 1.15f, nodeY[i] + rad + C * 2.9f, C * 0.52f, 0xFFFFD23F);
         }
         int cur = Math.min(unlocked - 1, 19);
-        drawHero(cv, nodeX[cur] / C - 3.6f, nodeY[cur] / C + 2.1f, true, 0);
-        pixelButton(cv, btnHome, W * 0.02f, H - C * 5.2f, W * 0.225f, C * 3.6f, "SET AS HOME", 0xFF2EC4B6, 0xFF062A28);
-        pixelButton(cv, btnBuild, W * 0.2625f, H - C * 5.2f, W * 0.225f, C * 3.6f, "BUILD", 0xFFE63946, 0xFFFFFFFF);
+        drawPaxFigure(cv, nodeX[cur] / C - 3.6f, nodeY[cur] / C + 2.1f, 5.2f, true);
+        drawSignposts(cv);
+        // v0.8: the favorite DOCK bar sits above the map's button row
+        layoutDockRow(dockBarRects, W / 2f, H - C * 10.6f, C * 3.3f);
+        drawDockRow(cv, dockBarRects, 1);
+        pixelButton(cv, btnHome, W * 0.02f, H - C * 5.2f, W * 0.225f, C * 3.6f, "SET AS HOME", th().accent, th().inkOnAccent);
+        pixelButton(cv, btnBuild, W * 0.2625f, H - C * 5.2f, W * 0.225f, C * 3.6f, "BUILD", th().btnWarn, 0xFFFFFFFF);
         pixelButton(cv, btnDemo, W * 0.505f, H - C * 5.2f, W * 0.225f, C * 3.6f, "DEMO", 0xFF7A5AE0, 0xFFFFFFFF);
-        pixelButton(cv, btnAppsMap, W * 0.7475f, H - C * 5.2f, W * 0.225f, C * 3.6f, "ALL APPS", 0xFFFF9F1C, 0xFF331D00);
-        pixelButton(cv, btnSettings, W * 0.795f, C * 0.7f, W * 0.185f, C * 3.0f, "SETTINGS", 0xFF37404F, 0xFFFFFFFF);   // v0.7 gear
+        pixelButton(cv, btnAppsMap, W * 0.7475f, H - C * 5.2f, W * 0.225f, C * 3.6f, "ALL APPS", th().accent2, th().inkOnAccent);
+        pixelButton(cv, btnSettings, W * 0.795f, C * 0.7f, W * 0.185f, C * 3.0f, "SETTINGS", th().deckInk, 0xFFFFFFFF);   // v0.7 gear
+    }
+
+    /** v0.8 signposts: MAIL (unread count -> notifications panel) and NEXT
+     *  (the next calendar event -> permission / toast). Wooden boards on
+     *  posts along the bottom of the map, above the dock bar. */
+    void drawSignposts(Canvas cv) {
+        float y = H - C * 15.0f, h = C * 3.6f;
+        // ---- MAIL board (left) ----
+        btnMail.set(W * 0.02f, y, W * 0.49f, y + h);
+        drawSignBoard(cv, btnMail, 0xFF14456B);
+        textPx(cv, "MAIL", btnMail.left + C * 1.2f, y + C * 2.3f, C * 1.5f, 0xFFFFD23F, Paint.Align.LEFT);
+        int tot = notifTotal();
+        String mt = !notifEnabled() ? "TAP TO SET UP" : (tot == 0 ? "ALL READ" : tot + " UNREAD");
+        textPx(cv, mt, btnMail.left + C * 4.6f, y + C * 2.3f, C * 1.25f, 0xFFFFFFFF, Paint.Align.LEFT);
+        if (tot > 0) drawBadge(cv, btnMail.right - C * 0.9f, y + C * 0.7f, tot);
+        // ---- NEXT EVENT board (right) ----
+        btnCalSign.set(W * 0.51f, y, W * 0.98f, y + h);
+        drawSignBoard(cv, btnCalSign, 0xFF5B3E99);
+        textPx(cv, "NEXT", btnCalSign.left + C * 1.2f, y + C * 2.3f, C * 1.5f, 0xFFFFD23F, Paint.Align.LEFT);
+        String ct = !calGranted() ? "TAP TO ENABLE" : calNext();
+        if (ct == null) ct = calGranted() ? "NOTHING SOON" : "TAP TO ENABLE";
+        tp.setTextSize(C * 1.1f);
+        while (tp.measureText(ct) > btnCalSign.width() - C * 5.2f && ct.length() > 4)
+            ct = ct.substring(0, ct.length() - 1);
+        textPx(cv, ct, btnCalSign.left + C * 4.6f, y + C * 2.3f, C * 1.1f, 0xFFFFFFFF, Paint.Align.LEFT);
+    }
+    void drawSignBoard(Canvas cv, RectF r, int boardCol) {
+        // posts
+        rectPx(cv, r.left + r.width() * 0.18f, r.bottom - 2, C * 0.5f, C * 1.1f, 0xFF6B4226);
+        rectPx(cv, r.right - r.width() * 0.18f - C * 0.5f, r.bottom - 2, C * 0.5f, C * 1.1f, 0xFF6B4226);
+        // board with a lighter top edge + themed trim
+        rectPx(cv, r.left + 3, r.top + 3, r.width(), r.height(), 0xFF101018);
+        rectPx(cv, r.left, r.top, r.width(), r.height(), boardCol);
+        rectPx(cv, r.left, r.top, r.width(), 4, 0x55FFFFFF);
+        rectPx(cv, r.left, r.top, 5, r.height(), th().accent2);
+    }
+
+    /** v0.8: code-drawn Pax figure (HERO_TOP + idle legs) tinted by the PAX
+     *  STYLE cap colour. Used where Pax is drawn in code — map marker, intro
+     *  card, start cast — so the style shows there. (The in-level bitmap hero
+     *  stays classic; recoloring bitmaps is a future art task.) */
+    void drawPaxFigure(Canvas cv, float cxCells, float feetCells, float hCells, boolean faceRight) {
+        float u = (hCells * C) / 14f;   // HERO_TOP (11 rows) + legs (3 rows)
+        float xPx = cxCells * C - 10 * u / 2f, yPx = feetCells * C - 14 * u;
+        java.util.Map<Character, Integer> pal = heroPal();
+        drawMapSprite(cv, HERO_TOP, xPx, yPx, u, !faceRight, pal);
+        drawMapSprite(cv, HERO_LEGS_IDLE, xPx, yPx + 11 * u, u, !faceRight, pal);
     }
 
     // ================= SPRITES =================
@@ -3850,9 +4574,9 @@ public class GameView extends View {
     static final String[] HERO_LEGS_IDLE = {"..JJ..JJ..", "..JJ..JJ..", "..BB..BB.."};
     static final String[] HERO_LEGS_A    = {".JJ....JJ.", ".JJ....JJ.", "BBB....BBB"};
     static final String[] HERO_LEGS_B    = {"...JJJJ...", "....JJ....", "...BB.BB.."};
-    static java.util.Map<Character, Integer> heroPal() {
+    java.util.Map<Character, Integer> heroPal() {
         java.util.Map<Character, Integer> m = new java.util.HashMap<>();
-        m.put('T', 0xFF2EC4B6); m.put('H', 0xFF5A3A22); m.put('S', 0xFFFFC79A);
+        m.put('T', paxCapColor()); m.put('H', 0xFF5A3A22); m.put('S', 0xFFFFC79A);
         m.put('E', 0xFF20242E); m.put('O', 0xFFFF7A1C); m.put('J', 0xFF0E7C72);
         m.put('B', 0xFF6B4226); m.put('K', 0xFFFFD23F);
         return m;
@@ -4046,6 +4770,7 @@ public class GameView extends View {
             }
             cv.restore();
         }
+        if (!edit) drawTodSky(cv, d);   // v0.8: time-of-day blend + sun/moon (editor excluded)
         // ---- world layer (1.0x) ----
         cv.save();
         cv.translate(-cam * C, 0);
@@ -4319,19 +5044,26 @@ public class GameView extends View {
      *  the game viewport. D-pad cross left, purple diamond right, SELECT/START
      *  pills in the centre. Nothing here ever overlaps the game. */
     void drawDeck(Canvas cv) {
-        // deck backdrop (dark charcoal) + gold seam under the viewport
-        rectPx(cv, 0, viewH, W, deckH, 0xFF1B1B21);
-        rectPx(cv, 0, viewH, W, 4, 0xFFFFD23F);
-        // controller body: light retro grey, rounded
+        // deck backdrop + seam under the viewport (v0.8: themed)
+        rectPx(cv, 0, viewH, W, deckH, th().deckBg);
+        rectPx(cv, 0, viewH, W, 4, th().accent2);
+        // controller body: rounded, themed (light grey / near-black / cream)
         float bx = W * 0.025f, by = viewH + deckH * 0.07f, bw = W * 0.95f, bh = deckH * 0.86f;
         roundRectPx(cv, bx + 4, by + 6, bw, bh, C * 1.6f, 0xFF0A0A0E);
-        roundRectPx(cv, bx, by, bw, bh, C * 1.6f, 0xFFC7C7CE);
-        roundRectPx(cv, bx, by, bw, bh * 0.16f, C * 1.6f, 0xFFDCDCE2);
-        textPx(cv, "SUPER NEXUS", W / 2f, by + bh * 0.30f, C * 1.05f, 0xFF6A6A75, Paint.Align.CENTER);
+        roundRectPx(cv, bx, by, bw, bh, C * 1.6f, th().deckBody);
+        roundRectPx(cv, bx, by, bw, bh * 0.16f, C * 1.6f, th().deckHi);
+        if (setTheme == 1) {   // NEXUS GLOW: neon edge on the deck body
+            p.setColor(th().accent); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(2.5f);
+            cv.drawRoundRect(new RectF(bx, by, bx + bw, by + bh), C * 1.6f, C * 1.6f, p);
+            p.setStyle(Paint.Style.FILL);
+        }
+        // v0.8: the favorite DOCK lives in the deck centre column
+        drawDockRow(cv, dockDeckRects, -1);
+        textPx(cv, "SUPER NEXUS", W / 2f, by + bh * 0.30f, C * 1.05f, th().deckText, Paint.Align.CENTER);
         // ---- D-pad: a real plus-shaped cross ----
         float cx = dpadCx, cy = dpadCy, a = dpadArm, t = dpadThick;
-        circlePx(cv, cx, cy, a * 1.06f, 0xFFB4B4BC);   // recess ring
-        int crossCol = 0xFF2B2B33, crossHi = 0xFF45454F;
+        circlePx(cv, cx, cy, a * 1.06f, th().deckHi);   // recess ring
+        int crossCol = th().deckInk, crossHi = th().deckInk == 0xFF181824 ? 0xFF2A2A3E : 0xFF45454F;
         // shadow, then vertical + horizontal bars
         roundRectPx(cv, cx - t / 2 + 3, cy - a + 4, t, a * 2, t * 0.28f, 0xFF101014);
         roundRectPx(cv, cx - a + 3, cy - t / 2 + 4, a * 2, t, t * 0.28f, 0xFF101014);
@@ -4350,18 +5082,18 @@ public class GameView extends View {
         rectPx(cv, cx + a - t * 0.56f, cy - t * 0.16f, t * 0.34f, t * 0.32f, tick);
         rectPx(cv, cx - t * 0.16f, cy - a + t * 0.22f, t * 0.32f, t * 0.34f, tick);
         rectPx(cv, cx - t * 0.16f, cy + a - t * 0.56f, t * 0.32f, t * 0.34f, tick);
-        // ---- action diamond: X/Y light lavender, A/B deep purple (US SNES) ----
-        drawActionBtn(cv, btnXX, btnXY, btnR, false, 0xFFB9A8E8, 0xFF8F7CC9, "X", false);
-        drawActionBtn(cv, btnYX, btnYY, btnR, false, 0xFFB9A8E8, 0xFF8F7CC9, "Y", false);
-        drawActionBtn(cv, btnAX, btnAY, btnR, padJ, 0xFF5B3E99, 0xFF3E2A6B, "A", true);
-        drawActionBtn(cv, btnBX, btnBY, btnR, padBDown, 0xFF6A4AA8, 0xFF4A3280, "B", true);
-        textPx(cv, "JUMP", btnAX, btnAY + btnR + C * 0.95f, C * 0.8f, 0xFF6A6A75, Paint.Align.CENTER);
-        textPx(cv, "USE", btnBX, btnBY + btnR + C * 0.95f, C * 0.8f, 0xFF6A6A75, Paint.Align.CENTER);
+        // ---- action diamond (themed; CLASSIC keeps the US SNES purples) ----
+        drawActionBtn(cv, btnXX, btnXY, btnR, false, th().btnX, setTheme == 0 ? 0xFF8F7CC9 : th().deckInk, "X", setTheme != 0);
+        drawActionBtn(cv, btnYX, btnYY, btnR, false, th().btnY, setTheme == 0 ? 0xFF8F7CC9 : th().deckInk, "Y", setTheme != 0);
+        drawActionBtn(cv, btnAX, btnAY, btnR, padJ, th().btnA, setTheme == 0 ? 0xFF3E2A6B : th().deckInk, "A", true);
+        drawActionBtn(cv, btnBX, btnBY, btnR, padBDown, th().btnB, setTheme == 0 ? 0xFF4A3280 : th().deckInk, "B", true);
+        textPx(cv, "JUMP", btnAX, btnAY + btnR + C * 0.95f, C * 0.8f, th().deckText, Paint.Align.CENTER);
+        textPx(cv, "USE", btnBX, btnBY + btnR + C * 0.95f, C * 0.8f, th().deckText, Paint.Align.CENTER);
         // ---- centre pills: SELECT = ALL APPS, START = MAP ----
         drawPill(cv, btnAppsLvl, "SELECT");
         drawPill(cv, btnMap, testMode ? "EDIT" : "START");
-        textPx(cv, "APPS", btnAppsLvl.centerX(), btnAppsLvl.bottom + C * 1.05f, C * 0.78f, 0xFF6A6A75, Paint.Align.CENTER);
-        textPx(cv, testMode ? "EDITOR" : "MAP", btnMap.centerX(), btnMap.bottom + C * 1.05f, C * 0.78f, 0xFF6A6A75, Paint.Align.CENTER);
+        textPx(cv, "APPS", btnAppsLvl.centerX(), btnAppsLvl.bottom + C * 1.05f, C * 0.78f, th().deckText, Paint.Align.CENTER);
+        textPx(cv, testMode ? "EDITOR" : "MAP", btnMap.centerX(), btnMap.bottom + C * 1.05f, C * 0.78f, th().deckText, Paint.Align.CENTER);
     }
     void drawActionBtn(Canvas cv, float cx, float cy, float r, boolean pressed, int col, int edge, String label, boolean dark) {
         float sink = pressed ? r * 0.08f : 0f;
@@ -4373,8 +5105,8 @@ public class GameView extends View {
     }
     void drawPill(Canvas cv, RectF r, String label) {
         roundRectPx(cv, r.left + 2, r.top + 3, r.width(), r.height(), r.height() / 2f, 0xFF8E8E99);
-        roundRectPx(cv, r.left, r.top, r.width(), r.height(), r.height() / 2f, 0xFF5A5A64);
-        textPx(cv, label, r.centerX(), r.top - C * 0.35f, C * 0.8f, 0xFF6A6A75, Paint.Align.CENTER);
+        roundRectPx(cv, r.left, r.top, r.width(), r.height(), r.height() / 2f, th().pill);
+        textPx(cv, label, r.centerX(), r.top - C * 0.35f, C * 0.8f, th().deckText, Paint.Align.CENTER);
     }
 
     // ================= OBJECT DRAWING =================
@@ -4709,8 +5441,10 @@ public class GameView extends View {
         if (s.app.icon != null) {
             cv.drawBitmap(s.app.icon, null, new RectF(ix * C, iy * C, (ix + size) * C, (iy + size) * C), null);
         } else {
-            rect(cv, ix, iy, size, size, 0xFF2EC4B6);
+            rect(cv, ix, iy, size, size, th().accent);
         }
+        int nb = notifCountFor(s.app.pkg);   // v0.8: unread badge on the pedestal icon
+        if (nb > 0) drawBadge(cv, (ix + size) * C - C * 0.25f, iy * C + C * 0.35f, nb);
         float tw = (time * 1.4f + s.x) % 1.4f;
         if (tw < 0.7f) {
             float sxp = ix - 0.7f, syp = iy + tw * 2f;
@@ -4916,11 +5650,11 @@ public class GameView extends View {
         rect(cv, 0, 4.7f, COLS, 0.3f, 0xFFFFD23F);
         // v0.6 polish: thin pixel frame around the HUD bar — teal top line,
         // stepped gold corners, a hairline inner shadow under the gold seam
-        rectPx(cv, 0, 0, W, 3, 0xFF2EC4B6);
-        rectPx(cv, 0, 0, C * 1.1f, C * 0.42f, 0xFFFFD23F);
-        rectPx(cv, 0, 0, C * 0.42f, C * 1.1f, 0xFFFFD23F);
-        rectPx(cv, W - C * 1.1f, 0, C * 1.1f, C * 0.42f, 0xFFFFD23F);
-        rectPx(cv, W - C * 0.42f, 0, C * 0.42f, C * 1.1f, 0xFFFFD23F);
+        rectPx(cv, 0, 0, W, 3, th().accent);
+        rectPx(cv, 0, 0, C * 1.1f, C * 0.42f, th().accent2);
+        rectPx(cv, 0, 0, C * 0.42f, C * 1.1f, th().accent2);
+        rectPx(cv, W - C * 1.1f, 0, C * 1.1f, C * 0.42f, th().accent2);
+        rectPx(cv, W - C * 0.42f, 0, C * 0.42f, C * 1.1f, th().accent2);
         rectPx(cv, 0, 5f * C, W, 2, 0x33000000);
         int zone = curLevel / 4 + 1, lvl = curLevel % 4 + 1;
         text(cv, "WORLD " + zone + "-" + lvl, 1.2f, 2f, 1.5f, 0xFFFFFFFF, Paint.Align.LEFT);
@@ -4939,13 +5673,13 @@ public class GameView extends View {
         rectPx(cv, pbX - 2, pbY - 2, pbW + 4, pbH + 4, 0xD9101018);
         rectPx(cv, pbX, pbY, pbW, pbH, 0xFF232A3A);
         float frac = worldW > 0 ? Math.max(0, Math.min(1f, hx / worldW)) : 0;
-        rectPx(cv, pbX, pbY, pbW * frac, pbH, 0xFF2EC4B6);
+        rectPx(cv, pbX, pbY, pbW * frac, pbH, th().accent);
         for (int sIdx = 1; sIdx < 5; sIdx++) rectPx(cv, pbX + pbW * sIdx / 5f - 1, pbY, 2, pbH, 0xFF9FB6D8);
         float dotX = pbX + pbW * frac;
         // v0.6 polish: the progress marker is a mini Pax head (teal cap + face)
         rectPx(cv, dotX - C * 0.34f, pbY + pbH * 0.18f, C * 0.68f, C * 0.52f, 0xFFF2C49B);
-        rectPx(cv, dotX - C * 0.42f, pbY - C * 0.30f, C * 0.84f, C * 0.34f, 0xFF1FA08C);
-        rectPx(cv, dotX - C * 0.52f, pbY + C * 0.02f, C * 1.04f, C * 0.16f, 0xFF1FA08C);
+        rectPx(cv, dotX - C * 0.42f, pbY - C * 0.30f, C * 0.84f, C * 0.34f, paxCapColor());
+        rectPx(cv, dotX - C * 0.52f, pbY + C * 0.02f, C * 1.04f, C * 0.16f, paxCapColor());
         rectPx(cv, pbX + pbW - C * 0.55f, pbY - C * 0.85f, C * 0.28f, C * 0.85f, 0xFFD8DEE8);
         rectPx(cv, pbX + pbW - C * 0.27f, pbY - C * 0.85f, C * 0.85f, C * 0.5f, 0xFFFFD23F);
     }
@@ -5067,7 +5801,7 @@ public class GameView extends View {
         drawEditorTopBar(cv);
         // reserved builder deck space below the level
         rectPx(cv, 0, viewH, W, H - viewH, 0xFF14181F);
-        rectPx(cv, 0, viewH, W, 4, 0xFF2EC4B6);
+        rectPx(cv, 0, viewH, W, 4, th().accent);
         drawEditorDeck(cv);
         if (trayOpen) drawTray(cv);
         if (modal != null) drawModal(cv);
@@ -5252,17 +5986,19 @@ public class GameView extends View {
     void drawApps(Canvas cv) {
         layoutAppsMenu();
         rectPx(cv, 0, 0, W, H, 0x59040912);                       // slight dim — the game shows through
-        // chunky pixel border: gold outer, dark teal step, translucent panel
-        rectPx(cv, apX - C * 0.32f, apY - C * 0.32f, apW + C * 0.64f, apH + C * 0.64f, 0xFFFFD23F);
-        rectPx(cv, apX - C * 0.16f, apY - C * 0.16f, apW + C * 0.32f, apH + C * 0.32f, 0xFF0B4F47);
-        rectPx(cv, apX, apY, apW, apH, 0xDE101826);
+        // chunky pixel border + translucent panel (v0.8: themed; GLOW gets
+        // its neon edge from the palette's edge colours)
+        rectPx(cv, apX - C * 0.32f, apY - C * 0.32f, apW + C * 0.64f, apH + C * 0.64f, th().edge2);
+        rectPx(cv, apX - C * 0.16f, apY - C * 0.16f, apW + C * 0.32f, apH + C * 0.32f, th().edge);
+        rectPx(cv, apX, apY, apW, apH, Color.argb(0xDE, Color.red(th().panel), Color.green(th().panel), Color.blue(th().panel)));
         rectPx(cv, apX, apY, apW, C * 0.28f, 0x3DFFFFFF);
         // banner header: ribbon + title + close X
         float ribY = apY + C * 0.85f;
         rectPx(cv, apX + C * 1.1f, ribY, apW - C * 5.9f, C * 3.3f, 0xFF8A4B00);
-        rectPx(cv, apX + C * 1.1f, ribY + C * 0.28f, apW - C * 5.9f, C * 2.75f, 0xFFFFD23F);
-        textPx(cv, "SELECT APP", apX + C * 2.1f, ribY + C * 2.42f, C * 1.85f, 0xFF5A3400, Paint.Align.LEFT);
-        textPx(cv, "TAP AN ICON TO OPEN IT", apX + apW / 2f, apY + C * 5.15f, C * 0.92f, 0xFF9FB6D8, Paint.Align.CENTER);
+        rectPx(cv, apX + C * 1.1f, ribY + C * 0.28f, apW - C * 5.9f, C * 2.75f, th().accent2);
+        boolean picking = appsPickSlot >= 0;   // v0.8 dock pick mode
+        textPx(cv, picking ? "PICK AN APP FOR THIS SLOT" : "SELECT APP", apX + C * 2.1f, ribY + C * 2.42f, picking ? C * 1.35f : C * 1.85f, 0xFF5A3400, Paint.Align.LEFT);
+        textPx(cv, picking ? "TAP AN APP TO PUT IT IN THE DOCK" : "TAP AN ICON TO OPEN IT", apX + apW / 2f, apY + C * 5.15f, C * 0.92f, th().panelDim, Paint.Align.CENTER);
         rectPx(cv, btnAppsClose.left, btnAppsClose.top, btnAppsClose.width(), btnAppsClose.height(), 0xFFE63946);
         rectPx(cv, btnAppsClose.left, btnAppsClose.top, btnAppsClose.width(), 4, 0xFFFF8A95);
         textPx(cv, "X", btnAppsClose.centerX(), btnAppsClose.top + C * 2.5f, C * 2f, 0xFFFFFFFF, Paint.Align.CENTER);
@@ -5275,12 +6011,12 @@ public class GameView extends View {
             float hy = cy;
             cy += headH;
             if (hy + headH > apInnerTop && hy < apInnerBot) {
-                // section banner: dark teal strip, gold notch, name + count
-                rectPx(cv, apX + C * 0.7f, hy + C * 0.35f, apW - C * 1.4f, C * 2.1f, 0xFF14456B);
-                rectPx(cv, apX + C * 0.7f, hy + C * 0.35f, C * 0.5f, C * 2.1f, 0xFFFFD23F);
+                // section banner: themed strip, accent notch, name + count
+                rectPx(cv, apX + C * 0.7f, hy + C * 0.35f, apW - C * 1.4f, C * 2.1f, th().deckInk);
+                rectPx(cv, apX + C * 0.7f, hy + C * 0.35f, C * 0.5f, C * 2.1f, th().accent2);
                 textPx(cv, sec.name, apX + C * 1.7f, hy + C * 1.85f, C * 1.3f, 0xFFFFFFFF, Paint.Align.LEFT);
                 String cnt = String.valueOf(sec.items.size());
-                textPx(cv, cnt, apX + apW - C * 1.5f, hy + C * 1.85f, C * 1.15f, 0xFF9FD8FF, Paint.Align.RIGHT);
+                textPx(cv, cnt, apX + apW - C * 1.5f, hy + C * 1.85f, C * 1.15f, th().panelDim, Paint.Align.RIGHT);
             }
             for (int i = 0; i < sec.items.size(); i++) {
                 AppEntry a = sec.items.get(i);
@@ -5292,9 +6028,11 @@ public class GameView extends View {
                 float isz = C * 4.6f;
                 if (a.icon != null) cv.drawBitmap(a.icon, null,
                         new RectF(ax + (colW - isz) / 2, ay + C * 0.55f, ax + (colW + isz) / 2, ay + C * 0.55f + isz), null);
-                else rectPx(cv, ax + (colW - isz) / 2, ay + C * 0.55f, isz, isz, 0xFF2EC4B6);
+                else rectPx(cv, ax + (colW - isz) / 2, ay + C * 0.55f, isz, isz, th().accent);
+                int nb = notifCountFor(a.pkg);   // v0.8: unread badge in the menu too
+                if (nb > 0) drawBadge(cv, ax + (colW + isz) / 2 - C * 0.3f, ay + C * 0.85f, nb);
                 String lbl = a.label.length() > 13 ? a.label.substring(0, 13) : a.label;
-                textPx(cv, lbl, ax + colW / 2, ay + C * 0.55f + isz + C * 1.25f, C * 1.0f, 0xFFFFFFFF, Paint.Align.CENTER);
+                textPx(cv, lbl, ax + colW / 2, ay + C * 0.55f + isz + C * 1.25f, C * 1.0f, th().panelText, Paint.Align.CENTER);
             }
             cy += ((sec.items.size() + 2) / 3) * cellH + C * 0.8f;
         }
