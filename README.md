@@ -2166,6 +2166,24 @@ read-only: its only state is view state, and it touches no gameplay
 code path. All nine harnesses pass (gen / ai / migration / enemy
 physics / gear / boot / editor / beatability / help).
 
+## v2.2-beta2 — TIME-OF-DAY TINT FIX (2026-12-07)
+
+Jeff's 17:43 phone report: *"a weird yellowish tint throughout
+everything."* He was right. The time-of-day blend laid two flat
+translucent bands over the whole background — at dusk the lower band
+was a saturated orange at nearly half strength — and because the zone
+art is a full painted scene, the whole world read yellow. Version-name
+**2.2-beta2**, version-code **31**.
+
+Time-of-day is sky light now, not a colour filter. The blend is a
+vertical gradient: strongest at the top of the sky, fading to nothing
+at the ground line, so the ground, the bricks, your hero and the
+enemies keep their true colours while the sky still turns golden at
+dusk and soft at dawn (both also run gentler than before — about half
+the old strength, less yellow in the mix). Night keeps its old depth
+up top and fades the same way. The sun and moon are unchanged, and
+TIME WORLD off still means no tint at all.
+
 ## v2.2-beta1 — BETA CLEANUP: the CODE_REVIEW fixes, dressed for friends (2026-12-07)
 
 The full-codebase review (`CODE_REVIEW.md`) graded the game for a new

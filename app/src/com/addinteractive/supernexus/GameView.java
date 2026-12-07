@@ -120,7 +120,7 @@ import java.util.Set;
 public class GameView extends View {
     // ---------- screens ----------
     static final int S_LOAD = 0, S_MAP = 1, S_LEVEL = 2, S_EDIT = 3;
-    static final String BUILD_VERSION = "2.2-beta1";   // v2.2: shown in Settings + HELP > ABOUT (build.sh stamps the same string)
+    static final String BUILD_VERSION = "2.2-beta2";   // v2.2: shown in Settings + HELP > ABOUT (build.sh stamps the same string)
     int screen = S_LOAD;
     float loadT = 0f;   // v0.6: start-screen clock (was the load timer; the start screen no longer auto-advances)
     static final String[] TIPS = {
@@ -3254,13 +3254,32 @@ public class GameView extends View {
         int top, bot;
         switch (todPhase) {
             case 0: top = 0xFF060A24; bot = 0xFF101A3E; break;    // NIGHT
-            case 1: top = 0xFF35507E; bot = 0xFFFFB37A; break;    // DAWN
-            default: top = 0xFF3B2A6E; bot = 0xFFFF8E52; break;   // DUSK
+            case 1: top = 0xFF35507E; bot = 0xFFF8BA8A; break;    // DAWN (v2.2-beta2: softer horizon)
+            default: top = 0xFF3B2A6E; bot = 0xFFEE9E6E; break;   // DUSK (v2.2-beta2: less saturated)
         }
-        // blend ~55% toward the phase palette: two translucent bands
-        int rowsTop = (int) (rows * 0.55f);
-        rect(cv, 0, 0, COLS, rowsTop, Color.argb(140, Color.red(top), Color.green(top), Color.blue(top)));
-        rect(cv, 0, rowsTop, COLS, rows - rowsTop, Color.argb(120, Color.red(bot), Color.green(bot), Color.blue(bot)));
+        // v2.2-beta2 TINT FIX: the old blend laid two FLAT translucent
+        // bands over the whole background — the lower one a saturated
+        // orange at alpha 120 — and since the zone art is a full painted
+        // scene, that read as a yellow filter over EVERYTHING at dawn/
+        // dusk (Jeff's 17:43 phone report). Time-of-day is SKY LIGHT
+        // now: a vertical gradient, strongest at the top of the sky,
+        // fading to nothing at the ground line, so terrain, hero and
+        // enemies keep their true colours. Dawn/dusk also run at ~half
+        // the old alpha; night keeps its old strength at the sky.
+        int maxA = todPhase == 0 ? 140 : 72;
+        float horizon = Math.min(rows, Math.max(4f, groundY));
+        int bands = 16;
+        for (int i = 0; i < bands; i++) {
+            float f0 = i / (float) bands, f1 = (i + 1) / (float) bands;
+            float fm = (f0 + f1) * 0.5f;
+            int a = (int) (maxA * (1f - fm) * (1f - fm));
+            if (a <= 0) continue;
+            int col = Color.argb(a,
+                    (int) (Color.red(top) + (Color.red(bot) - Color.red(top)) * fm),
+                    (int) (Color.green(top) + (Color.green(bot) - Color.green(top)) * fm),
+                    (int) (Color.blue(top) + (Color.blue(bot) - Color.blue(top)) * fm));
+            rect(cv, 0, horizon * f0, COLS, horizon * (f1 - f0) + 0.06f, col);
+        }
         if (todPhase == 0 || todPhase == 3) {   // stars (night + early dusk)
             Random sr = new Random(99);
             int nStars = todPhase == 0 ? 46 : 20;
