@@ -255,6 +255,32 @@ seeded default.
 - Builder/custom levels remain **single-screen** for now (camera locked);
   wide 5-screen building is a future update.
 
+## v0.4.1 — first phone-test fixes (2026-12-07)
+
+From Jeff's first v0.4 phone test: level 1 not scrolling, hero disappearing
+walking left, jump feeling broken.
+
+- **Level 1 scrolls again**: a custom-level file saved by the builder —
+  even SAVE pressed with no real edits — shadowed the wide seeded level in
+  play. Now a stored layout that is object-for-object the seeded default is
+  migrated away (file deleted, logcat `SNB`) and the wide level is used; the
+  comparison regenerates the seeded layout at the file's own ground anchor,
+  so v0.3-era saves are recognised too. The builder also refuses to write a
+  custom file for an unedited default layout. Genuinely edited levels are
+  untouched.
+- **Hero no longer vanishes facing left**: bitmap flipping used an inverted
+  destination rect (left > right), which some Canvas implementations draw as
+  nothing. Flipping now uses a canvas translate/scale(-1,1) transform — hero,
+  his outline stamps, and turtles alike.
+- **Jump fixed + controls polished**: a quick tap could deliver DOWN+UP
+  between two frames, and the variable-height cut then clamped the jump on
+  its very first frame (~0.8-cell hop). The cut now waits 0.09s, so every
+  tap gives a real hop. Also: jump buffer 0.12 -> 0.15s, coyote time
+  0.10 -> 0.12s, split gravity (rise 54 / fall 74, max fall 48), softer
+  ground friction (130 -> 115), A/B touch targets +20% and D-pad arms +15%
+  beyond the drawn art, and D-pad sliding now works between all arms —
+  sliding onto the ▲ arm jumps.
+
 ## v0.1 scope vs roadmap
 
 In v0.1: load screen, world map + progression, full level engine, reactive

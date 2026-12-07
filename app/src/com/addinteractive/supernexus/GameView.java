@@ -257,6 +257,7 @@ public class GameView extends View {
     boolean hOnGround = true, hFace = true;
     Plat standPlat = null;
     float coyoteT = 0f, jumpBufT = 0f; boolean jumpHeld = false, jumpCutDone = true;
+    float jumpAge = 9f;   // v0.4.1: seconds since the current jump fired (cut guard)
     int hearts = 3; float invT = 0f, spawnFxT = 0f;
     float startX = 5, startY = 0;
     float groundY;
@@ -303,6 +304,16 @@ public class GameView extends View {
         btnYX = btnCx - btnSpread; btnYY = btnCy;
         padJump.set(btnAX - btnR, btnAY - btnR, btnAX + btnR, btnAY + btnR);   // A = JUMP
         padB.set(btnBX - btnR, btnBY - btnR, btnBX + btnR, btnBY + btnR);      // B = FAST-FALL
+        // v0.4.1: hit targets are deliberately MORE generous than the drawn
+        // art. The centres/radius above are the single source of truth for
+        // both draw and touch (verified: drawActionBtn uses btnAX/btnAY/btnR);
+        // these insets only grow the touch targets — A/B +20% of radius,
+        // D-pad arms +15% of arm thickness.
+        padJump.inset(-btnR * 0.20f, -btnR * 0.20f);
+        padB.inset(-btnR * 0.20f, -btnR * 0.20f);
+        float dg = dpadThick * 0.15f;
+        padLeft.inset(-dg, -dg); padRight.inset(-dg, -dg);
+        padUp.inset(-dg, -dg); padDown.inset(-dg, -dg);
         // centre pills: SELECT = ALL APPS (left), START = MAP (right)
         float pw = C * 5.2f, ph = C * 1.25f, py = viewH + deckH * 0.40f;
         btnAppsLvl.set(W / 2f - pw - C * 0.55f, py, W / 2f - C * 0.55f, py + ph);
@@ -404,9 +415,21 @@ public class GameView extends View {
         float wPx = hPx * b.getWidth() / (float) b.getHeight();
         float cxPx = cxCells * C, feetPx = feetCells * C;
         bmpSrc.set(0, 0, b.getWidth(), b.getHeight());
-        if (flip) bmpDst.set(cxPx + wPx / 2f, feetPx - hPx, cxPx - wPx / 2f, feetPx);
-        else bmpDst.set(cxPx - wPx / 2f, feetPx - hPx, cxPx + wPx / 2f, feetPx);
-        cv.drawBitmap(b, bmpSrc, bmpDst, bmpPaint);
+        if (flip) {
+            // v0.4.1: NEVER flip via an inverted dst rect (left > right) — some
+            // Canvas implementations draw nothing for an inverted/empty rect,
+            // which made the hero vanish whenever he faced left. Flip with a
+            // canvas transform instead (translate + scale(-1,1)).
+            cv.save();
+            cv.translate(cxPx, 0);
+            cv.scale(-1f, 1f);
+            bmpDst.set(-wPx / 2f, feetPx - hPx, wPx / 2f, feetPx);
+            cv.drawBitmap(b, bmpSrc, bmpDst, bmpPaint);
+            cv.restore();
+        } else {
+            bmpDst.set(cxPx - wPx / 2f, feetPx - hPx, cxPx + wPx / 2f, feetPx);
+            cv.drawBitmap(b, bmpSrc, bmpDst, bmpPaint);
+        }
     }
 
     void onHostResume() { battClock = 9f; }
@@ -503,7 +526,11 @@ public class GameView extends View {
         } catch (Exception e) { return false; }
     }
     /** Load a custom layout; null on any problem (caller falls back to seeded). Defensive by design. */
-    List<LObj> loadCustom(int idx) {
+    List<LObj> loadCustom(int idx) { return parseCustom(idx, true); }
+
+    /** Parse a custom layout file. clamp=true applies the play/editor safety
+     *  clamps; clamp=false returns the raw stored values (migration checks). */
+    List<LObj> parseCustom(int idx, boolean clamp) {
         try {
             File f = customFile(idx);
             if (!f.exists()) return null;
@@ -527,8 +554,10 @@ public class GameView extends View {
                 o.flip = j.optBoolean("flip", false);
                 o.rng = (float) j.optDouble("rng", 0);
                 if (j.has("pkg")) { o.pkg = j.getString("pkg"); o.cls = j.optString("cls", ""); }
-                o.x = Math.max(-2, Math.min(COLS + 2, o.x));
-                o.y = Math.max(2, Math.min(rows + 2, o.y));
+                if (clamp) {
+                    o.x = Math.max(-2, Math.min(COLS + 2, o.x));
+                    o.y = Math.max(2, Math.min(rows + 2, o.y));
+                }
                 if (o.type == O_FLAG) hasFlag = true;
                 out.add(o);
             }
@@ -538,6 +567,63 @@ public class GameView extends View {
     void deleteCustom(int idx) {
         try { customFile(idx).delete(); } catch (Exception ignored) {}
         customSet.remove(idx);
+    }
+
+    /** v0.4.1: is this layout object-for-object the SEEDED layout for idx?
+     *  genSeeded's output depends on the groundY in effect when it runs (the
+     *  platform-tier count and every ground-anchored y), so regenerate the
+     *  seeded layout with groundY temporarily set to the layout's own
+     *  START/FLAG anchor y. That reproduces the layout the builder originally
+     *  loaded even for files saved under v0.3's full-screen geometry (taller
+     *  rows -> larger groundY). App objects compare by pkg/cls, fed by the
+     *  same installed-app list genSeeded uses. Tolerance 0.6 cells (the JSON
+     *  store rounds to 0.1). */
+    boolean isSeededEquivalent(int idx, List<LObj> objs) {
+        if (objs == null) return false;
+        float anchor = Float.NaN;
+        for (LObj o : objs) if (o.type == O_START) { anchor = o.y; break; }
+        if (Float.isNaN(anchor)) for (LObj o : objs) if (o.type == O_FLAG) { anchor = o.y; break; }
+        if (Float.isNaN(anchor)) return false;
+        float savedGY = groundY;
+        groundY = anchor;
+        List<LObj> seeded = genSeeded(idx);
+        groundY = savedGY;
+        if (seeded.size() != objs.size()) return false;
+        boolean[] used = new boolean[seeded.size()];
+        for (LObj o : objs) {
+            boolean found = false;
+            for (int i = 0; i < seeded.size(); i++) {
+                if (used[i]) continue;
+                LObj s = seeded.get(i);
+                if (s.type != o.type || s.variant != o.variant || s.w != o.w || s.flip != o.flip) continue;
+                if (Math.abs(s.x - o.x) > 0.6f || Math.abs(s.y - o.y) > 0.6f || Math.abs(s.rng - o.rng) > 0.6f) continue;
+                if ((s.pkg == null) != (o.pkg == null)) continue;
+                if (s.pkg != null && !s.pkg.equals(o.pkg)) continue;
+                if (s.cls != null && o.cls != null && !s.cls.equals(o.cls)) continue;
+                used[i] = true; found = true; break;
+            }
+            if (!found) return false;
+        }
+        return true;
+    }
+
+    /** v0.4.1 migration: load the custom layout for play/editor, but a stored
+     *  layout that is just the seeded layout (SAVE pressed in the builder with
+     *  no real edits, or a v0.3-era copy of the default) is DELETED and
+     *  reported as null, so the caller falls back to the current seeded level
+     *  (the wide 5-screen one in play). A genuinely edited layout is returned
+     *  untouched. Comparison runs on the RAW stored values, before clamps. */
+    List<LObj> loadCustomOrSeeded(int idx) {
+        List<LObj> custom = loadCustom(idx);
+        if (custom == null) return null;
+        List<LObj> raw = parseCustom(idx, false);
+        if (raw != null && isSeededEquivalent(idx, raw)) {
+            Log.i("SNB", "v0.4.1 migration: level " + (idx + 1)
+                    + " custom file matches the seeded layout - deleting stale file, seeded level will be used");
+            deleteCustom(idx);
+            return null;
+        }
+        return custom;
     }
 
     // ================= LEVEL BUILD =================
@@ -947,7 +1033,7 @@ public class GameView extends View {
         buildForPlay(idx);
     }
     void buildForPlay(int idx) {
-        List<LObj> custom = loadCustom(idx);
+        List<LObj> custom = loadCustomOrSeeded(idx);
         if (custom != null) { buildRuntime(custom, idx); return; }
         List<LObj> wide = genWide(idx);
         verifyRoute(wideSegs, wide);
@@ -1115,7 +1201,7 @@ public class GameView extends View {
             hFace = want > 0;
             hLegPhRun(dt);
         } else {
-            float fr = 130f * dt;
+            float fr = 115f * dt;   // v0.4.1 polish: 130 -> 115, direction changes feel less sticky
             if (Math.abs(hvx) <= fr) hvx = 0; else hvx -= Math.signum(hvx) * fr;
         }
         // ride a moving platform we were standing on
@@ -1129,19 +1215,25 @@ public class GameView extends View {
         if (hx > worldW - 2.5f) { hx = worldW - 2.5f; hvx = Math.min(0, hvx); }
         if (hOnGround && Math.abs(hvx) > 3 && (int) (time * 9) % 3 == 0) spawnDust(hx - Math.signum(hvx) * 1.2f, hy);
         // ----- jumping: buffering + coyote -----
+        jumpAge += dt;
         if (jumpBufT > 0) jumpBufT -= dt;
-        if (hOnGround) coyoteT = 0.10f; else if (coyoteT > 0) coyoteT -= dt;
+        if (hOnGround) coyoteT = 0.12f; else if (coyoteT > 0) coyoteT -= dt;   // v0.4.1: coyote 0.10 -> 0.12
         if (jumpBufT > 0 && (hOnGround || coyoteT > 0)) {
             jumpBufT = 0; coyoteT = 0;
-            hvy = -27f; hOnGround = false; jumpCutDone = false;
+            hvy = -27f; hOnGround = false; jumpCutDone = false; jumpAge = 0f;
             for (int i = 0; i < 4; i++) spawnDust(hx + (i - 1.5f) * 0.5f, hy);
         }
-        if (!jumpHeld && !jumpCutDone && hvy < -10f) { hvy = -10f; jumpCutDone = true; }  // variable height
+        // Variable height — BUT v0.4.1: never cut in the first 0.09s of the
+        // jump. A quick tap can deliver ACTION_DOWN+UP between two frames, so
+        // jumpHeld is already false on the jump's first frame; cutting then
+        // clamped the rise -27 -> -10 in the same frame (~0.8-cell hop) and
+        // jumping felt broken. The guard guarantees a real minimum hop.
+        if (!jumpHeld && !jumpCutDone && jumpAge > 0.09f && hvy < -10f) { hvy = -10f; jumpCutDone = true; }
         if ((padD || padBDown) && !hOnGround) hvy = Math.max(hvy, 34f);                   // fast-fall / dive (D-pad down or B)
         // ----- gravity + floor (ground only exists over a ground segment in v0.4) -----
         prevHy = hy;
-        hvy += 62f * dt;
-        if (hvy > 46f) hvy = 46f;
+        hvy += (hvy < 0 ? 54f : 74f) * dt;   // v0.4.1 split gravity: gentler rise (54), snappier fall (74)
+        if (hvy > 48f) hvy = 48f;            // max fall 46 -> 48
         hy += hvy * dt;
         float floor = overGround(hx) ? groundY : 1e9f; Plat floorPlat = null; Spring floorSpring = null;
         for (Plat pl : plats) {
@@ -1227,7 +1319,7 @@ public class GameView extends View {
     void hLegPhRun(float dt) { hLegPh += dt * (4f + Math.abs(hvx) * 0.75f); }
 
     void pressJump() {
-        jumpBufT = 0.12f;
+        jumpBufT = 0.15f;   // v0.4.1 polish: buffer 0.12 -> 0.15
         jumpHeld = true;
     }
     void releaseJump() { jumpHeld = false; }
@@ -1409,12 +1501,14 @@ public class GameView extends View {
             case MotionEvent.ACTION_DOWN: case MotionEvent.ACTION_POINTER_DOWN: {
                 int id = e.getPointerId(idx);
                 float x = e.getX(idx), y = e.getY(idx);
-                if (padJump.contains(x, y)) { ptrJump = id; padJ = true; pressJump(); return true; }
-                if (padUp.contains(x, y)) { ptrUp = id; padU = true; pressJump(); return true; }
-                if (padB.contains(x, y)) { ptrB = id; padBDown = true; return true; }
+                // directions first: the grown arm rects overlap slightly at the
+                // cross's inner corners, and a corner tap should run, not jump
                 if (padLeft.contains(x, y)) { ptrLeft = id; padL = true; return true; }
                 if (padRight.contains(x, y)) { ptrRight = id; padR = true; return true; }
                 if (padDown.contains(x, y)) { ptrDown = id; padD = true; return true; }
+                if (padJump.contains(x, y)) { ptrJump = id; padJ = true; pressJump(); return true; }
+                if (padUp.contains(x, y)) { ptrUp = id; padU = true; pressJump(); return true; }
+                if (padB.contains(x, y)) { ptrB = id; padBDown = true; return true; }
                 if (id == 0 || downT == 0) { downX = x; downY = y; downT = System.currentTimeMillis(); dragged = false; }
                 return true;
             }
@@ -1422,10 +1516,9 @@ public class GameView extends View {
                 for (int i = 0; i < e.getPointerCount(); i++) {
                     int id = e.getPointerId(i);
                     float x = e.getX(i), y = e.getY(i);
-                    // sliding a finger between ◀ and ▶ switches direction
-                    if (id == ptrLeft && padRight.contains(x, y)) { ptrLeft = -1; padL = false; ptrRight = id; padR = true; }
-                    else if (id == ptrRight && padLeft.contains(x, y)) { ptrRight = -1; padR = false; ptrLeft = id; padL = true; }
-                    if (id == 0 && Math.abs(x - downX) > C * 0.8f || id == 0 && Math.abs(y - downY) > C * 0.8f) dragged = true;
+                    // sliding a finger between D-pad arms moves the press with it
+                    dpadSlide(id, x, y);
+                    if (id == 0 && (Math.abs(x - downX) > C * 0.8f || Math.abs(y - downY) > C * 0.8f)) dragged = true;
                 }
                 return true;
             }
@@ -1450,6 +1543,29 @@ public class GameView extends View {
             }
         }
         return true;
+    }
+
+    /** v0.4.1: a finger resting on any D-pad arm can SLIDE to another arm —
+     *  ◀<->▶ switches run direction (as in v0.3), ▼ joins/leaves fast-fall, and
+     *  sliding onto the ▲ arm presses JUMP (sliding off it releases the jump,
+     *  unless the A button is also held). */
+    void dpadSlide(int id, float x, float y) {
+        int cur = id == ptrLeft ? 0 : id == ptrRight ? 1 : id == ptrDown ? 2 : id == ptrUp ? 3 : -1;
+        if (cur < 0) return;
+        RectF[] arms = {padLeft, padRight, padDown, padUp};
+        if (arms[cur].contains(x, y)) return;               // still on the same arm
+        for (int n = 0; n < 4; n++) {
+            if (n == cur || !arms[n].contains(x, y)) continue;
+            if (cur == 0) { ptrLeft = -1; padL = false; }
+            else if (cur == 1) { ptrRight = -1; padR = false; }
+            else if (cur == 2) { ptrDown = -1; padD = false; }
+            else { ptrUp = -1; padU = false; if (ptrJump == -1) releaseJump(); }
+            if (n == 0) { ptrLeft = id; padL = true; }
+            else if (n == 1) { ptrRight = id; padR = true; }
+            else if (n == 2) { ptrDown = id; padD = true; }
+            else { ptrUp = id; padU = true; pressJump(); }
+            return;
+        }
     }
 
     /** Tap interactions that remain in play mode (tap-to-walk is GONE in v0.3). */
@@ -1547,7 +1663,7 @@ public class GameView extends View {
     // ================= EDITOR =================
     void enterEditor(int idx) {
         editLevel = idx;
-        List<LObj> custom = loadCustom(idx);
+        List<LObj> custom = loadCustomOrSeeded(idx);
         edObjs.clear();
         for (LObj o : (custom != null ? custom : genSeeded(idx))) edObjs.add(o.copy());
         undoStack.clear();
@@ -1659,6 +1775,16 @@ public class GameView extends View {
     }
 
     void saveEditor() {
+        // v0.4.1: never write a custom file for a layout that is still the
+        // seeded default (opening / TEST / exiting clean never reaches here,
+        // and SAVE with no real edits must not create one either — such a file
+        // would shadow the wide seeded level in play). Any stale file goes.
+        if (isSeededEquivalent(editLevel, edObjs)) {
+            deleteCustom(editLevel);
+            edDirty = false;
+            showToast("SAME AS DEFAULT - NO CUSTOM SAVED");
+            return;
+        }
         if (saveCustom(editLevel, edObjs)) { edDirty = false; showToast("LEVEL " + (editLevel + 1) + " SAVED!"); }
         else showToast("SAVE FAILED");
     }
@@ -2077,9 +2203,18 @@ public class GameView extends View {
             bmpSrc.set(0, 0, b.getWidth(), b.getHeight());
             for (int k = 0; k < 4; k++) {
                 float ox = k == 0 ? -o : k == 1 ? o : 0, oy = k == 2 ? -o : k == 3 ? o : 0;
-                if (!faceRight) bmpDst.set(cxPx + wPx / 2f + ox, feetPx - hPx + oy, cxPx - wPx / 2f + ox, feetPx + oy);
-                else bmpDst.set(cxPx - wPx / 2f + ox, feetPx - hPx + oy, cxPx + wPx / 2f + ox, feetPx + oy);
-                cv.drawBitmap(b, bmpSrc, bmpDst, outlinePaint);
+                if (!faceRight) {
+                    // v0.4.1: same transform flip as drawBmp (no inverted rects)
+                    cv.save();
+                    cv.translate(cxPx + ox, 0);
+                    cv.scale(-1f, 1f);
+                    bmpDst.set(-wPx / 2f, feetPx - hPx + oy, wPx / 2f, feetPx + oy);
+                    cv.drawBitmap(b, bmpSrc, bmpDst, outlinePaint);
+                    cv.restore();
+                } else {
+                    bmpDst.set(cxPx - wPx / 2f + ox, feetPx - hPx + oy, cxPx + wPx / 2f + ox, feetPx + oy);
+                    cv.drawBitmap(b, bmpSrc, bmpDst, outlinePaint);
+                }
             }
             bmpPaint.setAlpha(alpha);
             drawBmp(cv, b, cxCells, fy, 4.9f, !faceRight);
