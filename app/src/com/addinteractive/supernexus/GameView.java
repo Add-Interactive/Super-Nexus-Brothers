@@ -179,9 +179,11 @@ public class GameView extends View {
             O_CLIMB = 22, O_CRACK = 23,
             // v1.2 (GEAR & GATES Phase A): types 24-27 join the format; the
             // custom-JSON parser clamp rises to O_SHARD. Doors/tubes/shards
-            // are placeable PROPS in Phase A (travel/rooms/pickups land in
-            // Phase B); the gear gate is fully live (see gearRects).
-            O_DOOR = 24, O_TUBE = 25, O_GEAR_GATE = 26, O_SHARD = 27;
+            // were placeable PROPS in Phase A; v1.3 Phase B makes doors,
+            // shards and chests (28) live (tubes stay props until Phase D);
+            // the gear gate is fully live (see gearRects).
+            O_DOOR = 24, O_TUBE = 25, O_GEAR_GATE = 26, O_SHARD = 27,
+            O_CHEST = 28;   // v1.3 PHASE B: reward chest (variant: 0 gear / 1 shard / 2 spark / 3 coins; rng = gear idx / shard bit / coin count)
     // v0.9 playable cast (index = prefs "char" / CAST_NAMES order)
     static final int CH_PAX = 0, CH_BOLT = 1, CH_NOVA = 2, CH_GEAR = 3, CH_VEX = 4;
     static final String[] CAST_ABIL = {
@@ -319,12 +321,14 @@ public class GameView extends View {
         LIB.add(li(CAT_SPECIAL, O_HEART, 0, 3, "HEART CAP"));
         LIB.add(li(CAT_SPECIAL, O_BERRY, 0, 3, "POWER BERRY"));
         // v1.2 Phase A: the gear gate (BLOCKS; variant = gear index, cycled
-        // like any variant) + door/tube/shard props (SPECIAL). Doors open
-        // and tubes ride in Phase B — in Phase A they are labelled props.
+        // like any variant) + door/tube/shard props (SPECIAL).
+        // v1.3 Phase B: doors are LIVE (variant = room id; select one and
+        // tap ROOM to build its room); tubes stay props until Phase D.
         LIB.add(li(CAT_BLOCKS, O_GEAR_GATE, 0, 3, "GEAR GATE"));
-        LIB.add(li(CAT_SPECIAL, O_DOOR, 0, 3, "DOOR (PHASE B)"));
-        LIB.add(li(CAT_SPECIAL, O_TUBE, 0, 3, "TUBE (PHASE B)"));
+        LIB.add(li(CAT_SPECIAL, O_DOOR, 0, 3, "DOOR"));
+        LIB.add(li(CAT_SPECIAL, O_TUBE, 0, 3, "TUBE (PHASE D)"));
         LIB.add(li(CAT_SPECIAL, O_SHARD, 0, 2, "STAR SHARD"));
+        LIB.add(li(CAT_SPECIAL, O_CHEST, 0, 3, "CHEST"));
     }
     List<LibItem> libFor(int cat) {
         List<LibItem> out = new ArrayList<>();
@@ -761,6 +765,37 @@ public class GameView extends View {
     final List<Enemy> enemies = new ArrayList<>();
     final List<Power> powers = new ArrayList<>();
     final List<Prop> props = new ArrayList<>();
+    // ---- v1.3 PHASE B: SPACES (GEAR_AND_GATES_DESIGN §3/§4) ----
+    /** A live door: course doors (exit=false) open the room of the same
+     *  variant; room doors (exit=true) return to the course. */
+    static class DoorR { float x, y; int roomId; boolean exit; }
+    /** A live Star Shard pickup. zone < 0 = a custom level's shard: it
+     *  sparkles and pays coins but never writes prefs (§1.6 honesty). */
+    static class ShardR { float x, y; int zone, bit; boolean got; }
+    /** A reward chest. reward: 0 gear (param = gear idx), 1 shard
+     *  (param = shard bit), 2 Star Spark cache, 3 coin stash (param = coins). */
+    static class ChestR { float x, y; int reward, param; boolean opened; }
+    final List<DoorR> doors = new ArrayList<>();
+    final List<ShardR> shardRs = new ArrayList<>();
+    final List<ChestR> chests = new ArrayList<>();
+    List<LObj>[] srcRooms = null;      // room sources in room-local coords, set per build
+    boolean curCustom = false;         // the current build came from a custom file
+    boolean inRoom = false;            // the hero is inside a room strip (§3.2)
+    int roomId = -1;
+    float roomX0 = 0f;                 // strip x of the current room
+    float roomReturnX = 0f, roomReturnY = 0f, roomEntryX = 0f;
+    final int[] roomBase = new int[16];   // runtime list sizes recorded at room entry
+    boolean roomStashTaken = false, roomSparkTaken = false;   // per-run room reward flags (§3.3)
+    float stripEndW = 0f;              // rightmost x of the room strips (sky span)
+    DoorR pendingDoor = null;          // the door being faded through
+    float doorFade = 0f;               // >0 while a door transition fade runs
+    boolean roomDark = false;          // the current room is a darkness volume (§3.4/§8)
+    int arenaWave = 0;                 // Enemy Arena room state: 0 idle, 1/2 waves, 3 cleared
+    float arenaT = 0f;                 // delay before the next wave lands
+    final List<Solid> roomLock = new ArrayList<>();   // arena lock wall solids
+    int[] shardMask = new int[5];   // STAR SHARDS per zone, 4-bit (§4.1)
+    boolean genSecrets = true;         // false only while reproducing the v1.2 seeded layout (migration)
+    float courseW = 0f;                // the course's own width — par is pinned to it (§3.2)
     final List<LObj> structs = new ArrayList<>();   // stairs/slopes kept for drawing
     static class Particle { float x, y, vx, vy, life, max, size; int color; }
     final List<Particle> parts = new ArrayList<>();
@@ -849,22 +884,72 @@ public class GameView extends View {
     boolean gearOn(int g) { return gearOwned[g] && aiMode == 0 && !testMode; }
     /** Earn a piece (Phases B-D call this from pickups/drops). Written
      *  with commit(), not apply(): gear is once-per-playthrough data —
-     *  a crash after the banner must not un-earn it (§1.6). Phase A has
-     *  NO callers: nothing grants gear yet, by design. */
+     *  a crash after the banner must not un-earn it (§1.6). Phase B's
+     *  ONLY caller is openChest() — there is no debug grant, ever. */
     void grantGear(int g) {
         if (gearOwned[g]) return;
         gearOwned[g] = true;
         prefs.edit().putBoolean("gear_" + g, true).commit();
     }
     int gearCount() { int n = 0; for (boolean b : gearOwned) if (b) n++; return n; }
-    /** G2 hook: the light radius darkness volumes will punch around the
-     *  hero (base 5, Lantern 11). DORMANT in Phase A — no darkness
-     *  volume exists until Phase B/C; the L7 room and the L8 arena
-     *  consume this, and the glint range below (§4.3). */
+    /** G2 hook: the light radius darkness volumes punch around the
+     *  hero (base 5, Lantern 11). Consumed by the L7 Dark Gauntlet room
+     *  (Phase B) and the L8 arena (Phase C); glintRange feeds the shard
+     *  cue language (§4.3). */
     float lightRadius() { return gearOn(G_LANTERN) ? 11f : 5f; }
     float glintRange() { return gearOn(G_LANTERN) ? 14f : 7f; }
-    /** G3 hook: hearts a fresh run starts with (death restarts included). */
-    int runStartHearts() { return gearOn(G_TANK) ? 4 : 3; }
+    /** G3 hook: hearts a fresh run starts with (death restarts included).
+     *  v1.3: the 10-shard tier (Shard Heart, §4.2) adds +1 on top in real
+     *  play, capped at 5 — Tank + tier together top out at the cap. */
+    int runStartHearts() {
+        int h = gearOn(G_TANK) ? 4 : 3;
+        if (aiMode == 0 && !testMode && shardTotal() >= 10) h = Math.min(5, h + 1);
+        return h;
+    }
+    // ---- v1.3 STAR SHARDS (§4): per-zone 4-bit masks in prefs. Bits:
+    // 0/1 = the zone's two cloud vaults, 2 = its door room, 3 = its
+    // sub-boss arena nook (zones 1-4 land in Phases C/D; zone 5's nook
+    // is King Gear's bridge, live in Phase B). ----
+    int shardTotal() { int n = 0; for (int z = 0; z < 5; z++) n += Integer.bitCount(shardMask[z]); return n; }
+    int zoneShardCount(int z) { return Integer.bitCount(shardMask[z]); }
+    /** Tier effects read through this gate so AI/TEST/demo never feel
+     *  them (§4.2): 5 = Shard Magnet, 10 = Shard Heart, 15 = Shard
+     *  Spark, 20 = Shard Crown. */
+    boolean shardTier(int n) { return aiMode == 0 && !testMode && shardTotal() >= n; }
+    /** Earn a shard (real play only — callers gate on aiMode/testMode).
+     *  commit(), like gear: once-per-playthrough data. Completing a
+     *  zone (4/4) pays the one-time 100 coins here, at the transition —
+     *  the mask can only fill each bit once, so it can never re-pay. */
+    void grantShard(int zone, int bit) {
+        if (zone < 0 || zone > 4 || bit < 0 || bit > 3) return;
+        if ((shardMask[zone] & (1 << bit)) != 0) return;
+        boolean completes = zoneShardCount(zone) == 3;
+        shardMask[zone] |= (1 << bit);
+        prefs.edit().putInt("shards_" + zone, shardMask[zone]).commit();
+        if (completes) { addCoins(100); showToast("ZONE " + (zone + 1) + " SHARDS COMPLETE! +100 COINS"); }
+    }
+    /** Which shard bits a SEEDED level holds (map tells, §4.3): bit
+     *  indices within the level's own zone. Mirrors authorSecrets /
+     *  authorRoom exactly — keep the two in step. */
+    static int levelShardBits(int idx) {
+        switch (idx) {
+            case 1: return 0b0101;    // L2: vault A + door room
+            case 2: return 0b0010;    // L3: vault B
+            case 4: return 0b0001;    // L5: vault A
+            case 6: return 0b0110;    // L7: vault B + door room
+            case 8: return 0b0001;    // L9: vault A
+            case 9: return 0b0100;    // L10: door room
+            case 10: return 0b0010;   // L11: vault B
+            case 12: return 0b0001;   // L13: vault A
+            case 13: return 0b0100;   // L14: door room
+            case 14: return 0b0010;   // L15: vault B
+            case 16: return 0b0001;   // L17: vault A
+            case 17: return 0b0100;   // L18: door room
+            case 18: return 0b0010;   // L19: vault B
+            case 19: return 0b1000;   // L20: King Gear bridge nook
+            default: return 0;
+        }
+    }
     // gear-gate runtime rects: [x0, top, x1, bottom, gearIdx] — collision
     // only (floor / head-bump / side push-out, like climbRects but never
     // climbable). Open state is evaluated LIVE via gearGateSolid().
@@ -977,6 +1062,12 @@ public class GameView extends View {
             edBtnExit = new RectF(), edBtnUndo = new RectF(), edBtnPrev = new RectF(), edBtnNext = new RectF();
     final RectF tbDel = new RectF(), tbFlip = new RectF(), tbVar = new RectF(), tbDup = new RectF(),
             tbWm = new RectF(), tbWp = new RectF();
+    final RectF tbRoom = new RectF();   // v1.3: the door's ROOM button (§3.5)
+    // v1.3 builder ROOM mode (§3.5): editing a door's room swaps the
+    // course list for the room's own 54-cell list, and back.
+    boolean edRoomMode = false; int edRoomId = 0;
+    List<LObj> edCourseStash = null; float edCourseW = 0f;
+    List<LObj>[] edRooms = null;
     float appTrayScroll = 0f;
     // ---------- v0.5 editor: wide world + deck chrome ----------
     float edCamX = 0f;                 // editor camera (cells) for wide levels
@@ -1068,6 +1159,7 @@ public class GameView extends View {
         selChar = Math.max(0, Math.min(4, prefs.getInt("char", 0)));   // v0.9 selected cast member
         heroChar = selChar;
         for (int i = 0; i < 8; i++) gearOwned[i] = prefs.getBoolean("gear_" + i, false);   // v1.2 gear (Phase A)
+        for (int z = 0; z < 5; z++) shardMask[z] = prefs.getInt("shards_" + z, 0) & 0xF;   // v1.3 Star Shards (§4.1)
         // v0.95 persisted state
         setRinger = prefs.getBoolean("set_ringer", true);
         onboardDone = prefs.getBoolean("onboard_done", false);
@@ -2196,27 +2288,101 @@ public class GameView extends View {
     boolean saveCustom(int idx, List<LObj> objs) { return saveCustom(idx, objs, COLS); }
     /** v0.5: custom JSON v2 — stores the world width so wide (270-cell) builder
      *  levels round-trip. v1 files (no worldW field) load as legacy COLS-wide. */
-    boolean saveCustom(int idx, List<LObj> objs, float worldWCells) {
+    boolean saveCustom(int idx, List<LObj> objs, float worldWCells) { return saveCustom(idx, objs, worldWCells, null); }
+    /** v1.3: custom JSON v3 (§3.5) — a top-level "rooms" array of
+     *  {id, objects} in ROOM-LOCAL coordinates (x 0..54), written only
+     *  when at least one room is non-empty; otherwise the file stays v2.
+     *  An old build reading a v3 file rejects the version and falls back
+     *  to the seeded level — defensive by design, never a crash. */
+    boolean saveCustom(int idx, List<LObj> objs, float worldWCells, List<LObj>[] rooms) {
         try {
+            boolean hasRooms = false;
+            if (rooms != null) for (List<LObj> rl : rooms) if (rl != null && !rl.isEmpty()) { hasRooms = true; break; }
             JSONObject root = new JSONObject();
-            root.put("v", 2);
+            root.put("v", hasRooms ? 3 : 2);
             root.put("worldW", Math.round(worldWCells));
             JSONArray arr = new JSONArray();
-            for (LObj o : objs) {
-                JSONObject j = new JSONObject();
-                j.put("type", o.type); j.put("variant", o.variant);
-                j.put("x", Math.round(o.x * 10) / 10.0); j.put("y", Math.round(o.y * 10) / 10.0);
-                j.put("w", o.w); j.put("flip", o.flip); j.put("rng", Math.round(o.rng * 10) / 10.0);
-                if (o.pkg != null) { j.put("pkg", o.pkg); j.put("cls", o.cls == null ? "" : o.cls); }
-                arr.put(j);
-            }
+            for (LObj o : objs) arr.put(objJson(o));
             root.put("objects", arr);
+            if (hasRooms) {
+                JSONArray rarr = new JSONArray();
+                for (int k = 0; k < rooms.length; k++) {
+                    if (rooms[k] == null || rooms[k].isEmpty()) continue;
+                    JSONObject rj = new JSONObject();
+                    rj.put("id", k);
+                    JSONArray ro = new JSONArray();
+                    for (LObj o : rooms[k]) ro.put(objJson(o));
+                    rj.put("objects", ro);
+                    rarr.put(rj);
+                }
+                root.put("rooms", rarr);
+            }
             FileOutputStream fos = new FileOutputStream(customFile(idx));
             fos.write(root.toString().getBytes("UTF-8"));
             fos.close();
             customSet.add(idx);
             return true;
         } catch (Exception e) { return false; }
+    }
+    JSONObject objJson(LObj o) throws Exception {
+        JSONObject j = new JSONObject();
+        j.put("type", o.type); j.put("variant", o.variant);
+        j.put("x", Math.round(o.x * 10) / 10.0); j.put("y", Math.round(o.y * 10) / 10.0);
+        j.put("w", o.w); j.put("flip", o.flip); j.put("rng", Math.round(o.rng * 10) / 10.0);
+        if (o.pkg != null) { j.put("pkg", o.pkg); j.put("cls", o.cls == null ? "" : o.cls); }
+        return j;
+    }
+    /** v1.3: does this level's custom file carry a non-empty rooms array? */
+    boolean customHasRooms(int idx) {
+        try {
+            File f = customFile(idx);
+            if (!f.exists()) return false;
+            FileInputStream fis = new FileInputStream(f);
+            byte[] buf = new byte[(int) f.length()];
+            int n = fis.read(buf); fis.close();
+            if (n <= 0) return false;
+            JSONObject root = new JSONObject(new String(buf, 0, n, "UTF-8"));
+            return root.has("rooms") && root.getJSONArray("rooms").length() > 0;
+        } catch (Exception e) { return false; }
+    }
+    /** v1.3: parse a custom file's rooms (room-local coords, §3.5).
+     *  Returns four lists (empty where the file has no such room). */
+    List<LObj>[] loadCustomRooms(int idx) {
+        @SuppressWarnings("unchecked") List<LObj>[] out = new List[4];
+        for (int i = 0; i < 4; i++) out[i] = new ArrayList<>();
+        try {
+            File f = customFile(idx);
+            if (!f.exists()) return out;
+            FileInputStream fis = new FileInputStream(f);
+            byte[] buf = new byte[(int) f.length()];
+            int n = fis.read(buf); fis.close();
+            if (n <= 0) return out;
+            JSONObject root = new JSONObject(new String(buf, 0, n, "UTF-8"));
+            if (!root.has("rooms")) return out;
+            JSONArray rarr = root.getJSONArray("rooms");
+            for (int k = 0; k < rarr.length(); k++) {
+                JSONObject rj = rarr.getJSONObject(k);
+                int id = rj.optInt("id", -1);
+                if (id < 0 || id > 3) continue;
+                JSONArray arr = rj.getJSONArray("objects");
+                for (int i = 0; i < arr.length() && i < 300; i++) {
+                    JSONObject j = arr.getJSONObject(i);
+                    LObj o = new LObj();
+                    o.type = j.getInt("type");
+                    if (o.type < 0 || o.type > O_CHEST) continue;
+                    o.variant = j.optInt("variant", 0);
+                    o.x = Math.max(-2, Math.min(56, (float) j.getDouble("x")));
+                    o.y = Math.max(2, Math.min(rows + 2, (float) j.getDouble("y")));
+                    int wMax = o.type == O_GROUND ? 160 : 14;
+                    o.w = Math.max(1, Math.min(wMax, j.optInt("w", 8)));
+                    o.flip = j.optBoolean("flip", false);
+                    o.rng = (float) j.optDouble("rng", 0);
+                    if (j.has("pkg")) { o.pkg = j.getString("pkg"); o.cls = j.optString("cls", ""); }
+                    out[id].add(o);
+                }
+            }
+        } catch (Exception e) { /* rooms are optional: an unreadable array means no rooms */ }
+        return out;
     }
     /** Load a custom layout; null on any problem (caller falls back to seeded). Defensive by design. */
     List<LObj> loadCustom(int idx) { return parseCustom(idx, true); }
@@ -2233,7 +2399,7 @@ public class GameView extends View {
             if (n <= 0) return null;
             JSONObject root = new JSONObject(new String(buf, 0, n, "UTF-8"));
             int ver = root.optInt("v", 0);
-            if (ver != 1 && ver != 2) return null;   // v0.5: accept v1 (legacy) and v2 (wide)
+            if (ver != 1 && ver != 2 && ver != 3) return null;   // v0.5: v1 (legacy) + v2 (wide); v1.3: v3 adds rooms (§3.5)
             float fileW = (float) root.optDouble("worldW", COLS);
             JSONArray arr = root.getJSONArray("objects");
             List<LObj> out = new ArrayList<>();
@@ -2242,7 +2408,7 @@ public class GameView extends View {
                 JSONObject j = arr.getJSONObject(i);
                 LObj o = new LObj();
                 o.type = j.getInt("type");
-                if (o.type < 0 || o.type > O_SHARD) continue;   // v1.2: clamp raised (types 24-27 join the format)
+                if (o.type < 0 || o.type > O_CHEST) continue;   // v1.2: clamp raised (types 24-27 join the format); v1.3: 28 (chest)
                 o.variant = j.optInt("variant", 0);
                 o.x = (float) j.getDouble("x"); o.y = (float) j.getDouble("y");
                 int wMax = o.type == O_GROUND ? 160 : 14;   // ground runs are long
@@ -2356,6 +2522,20 @@ public class GameView extends View {
         return objsMatch(legacyWideSeededObjs(idx), objs);
     }
 
+    /** v1.3: the v1.2 wide seeded layout (genWide with the Phase B
+     *  secrets switched off) as editable objects — used only by the
+     *  Phase B migration in loadCustomOrSeeded. */
+    List<LObj> v12SeededObjs(int idx) {
+        genSecrets = false;
+        List<LObj> out = wideSeededObjs(idx);
+        genSecrets = true;
+        return out;
+    }
+    boolean isV12SeededEquivalent(int idx, List<LObj> objs) {
+        if (objs == null) return false;
+        return objsMatch(v12SeededObjs(idx), objs);
+    }
+
     /** Stored JSON version of a custom file (0 = no file / unreadable). */
     int customVersion(int idx) {
         try {
@@ -2382,12 +2562,23 @@ public class GameView extends View {
         if (raw == null) return custom;
         // v2 files compare against the WIDE seeded layout; v1 files against
         // the legacy single-screen seeded layout (anchor-regenerated check).
-        boolean seededCopy = customVersion(idx) >= 2
+        // v1.3: a file carrying rooms is NEVER a seeded copy.
+        boolean seededCopy = !customHasRooms(idx) && (customVersion(idx) >= 2
                 ? isWideSeededEquivalent(idx, raw)
-                : isSeededEquivalent(idx, raw);
+                : isSeededEquivalent(idx, raw));
         if (seededCopy) {
             Log.i("SNB", "migration: level " + (idx + 1)
                     + " custom file matches the seeded layout - deleting stale file, seeded level will be used");
+            deleteCustom(idx);
+            return null;
+        }
+        // v1.3 Phase B migration: a v2-era file that is just the v1.2
+        // seeded layout (an unedited builder save from before doors and
+        // vaults existed) is retired the same way, so the Phase B layout
+        // takes over. Genuinely edited files never match and survive.
+        if (customVersion(idx) >= 2 && !customHasRooms(idx) && isV12SeededEquivalent(idx, raw)) {
+            Log.i("SNB", "migration: level " + (idx + 1)
+                    + " custom file matches the v1.2 seeded layout - deleting stale file, Phase B layout will be used");
             deleteCustom(idx);
             return null;
         }
@@ -2830,6 +3021,7 @@ public class GameView extends View {
         }
         // ---- authored features per level ----
         authorLevel(idx);
+        if (genSecrets) authorSecrets(idx);   // v1.3 Phase B (§3.4/§4.1); flag off = the v1.2 layout (migration)
         // ---- auto-aids: any remaining 8-12 wide pit gets a deterministic aid ----
         for (int i = 0; i < dPits.size(); i++) {
             float pw = dPits.get(i)[1] - dPits.get(i)[0];
@@ -2898,6 +3090,131 @@ public class GameView extends View {
         dAdd(new LObj(O_START, 5, groundY));
         dAdd(new LObj(O_FLAG, WW - 5.5f, groundY));
         return dOut;
+    }
+
+    /** v1.3 PHASE B authoring (§3.4/§4.1): the course-side secrets —
+     *  the five seeded doors (x=12, on every level's opening flat) and
+     *  the ten cloud vaults. Runs inside genWide right after
+     *  authorLevel, so vault plats join the coin-line pass. The
+     *  genSecrets flag exists ONLY so the v1.3 migration can reproduce
+     *  the v1.2 seeded layout byte-for-byte and retire stale customs. */
+    void authorSecrets(int idx) {
+        switch (idx) {   // seeded doors, room 0 (§3.4 placement table)
+            case 1: case 6: case 9: case 13: case 17: {
+                LObj dr = new LObj(O_DOOR, 12, groundY); dr.variant = 0; dAdd(dr);
+                break;
+            }
+        }
+        switch (idx) {   // cloud vaults: sx = entry spring x (harness-verified on one ground run)
+            case 1: dVault(70, 0); break;                    // L2  — Zone 1 vault A
+            case 2: dVault(30, 1); break;                    // L3  — Zone 1 vault B (+ the Lantern chest)
+            case 4: dVault(64, 0); break;                    // L5  — Zone 2 vault A
+            case 6: dVault(120, 1); break;                   // L7  — Zone 2 vault B
+            case 8: dVault(150, 0); break;                   // L9  — Zone 3 vault A (past the climb gate)
+            case 10: dVault(60, 1); break;                   // L11 — Zone 3 vault B
+            case 12: dVault(58, 0); break;                   // L13 — Zone 4 vault A
+            case 14: dVault(130, 1); break;                  // L15 — Zone 4 vault B (past the dash gate)
+            case 16: dVault(140, 0); break;                  // L17 — Zone 5 vault A (past the double-jump gate)
+            case 18: dVault(56, 1); break;                   // L19 — Zone 5 vault B
+        }
+        if (idx == 2) {   // §1.1: the Glow Lantern lives in the L3 cloud vault's chest
+            LObj ch = new LObj(O_CHEST, 44.5f, groundY - 21f); ch.variant = 0; ch.rng = G_LANTERN; dAdd(ch);
+        }
+        if (idx == 19) {   // Zone 5's nook shard: on King Gear's sky bridge (§4.1)
+            LObj sh = new LObj(O_SHARD, 239, groundY - 13f); sh.rng = 3; dAdd(sh);
+        }
+    }
+    /** One cloud vault (§4.1): a spring-fed climb — spring -> dy 11.5 ->
+     *  dy 16.5 -> the vault plat at dy 21 with the shard. Every step is
+     *  plain-jumpable (the any-hero TIGHT line); the designed hero and
+     *  gear only make it easier, never possible. Three coins arc up the
+     *  spring line as the entry cue (§4.3). */
+    void dVault(float sx, int bit) {
+        dSpring(sx, groundY);
+        dAdd(new LObj(O_COIN, sx + 1.5f, groundY - 6f));
+        dAdd(new LObj(O_COIN, sx + 1.5f, groundY - 11f));
+        dAdd(new LObj(O_COIN, sx + 1.5f, groundY - 15.5f));
+        dPlat(sx - 1, 11.5f, 8, dStyle());
+        dPlat(sx + 6, 16.5f, 8, dStyle());
+        dPlat(sx + 13, 21f, 12, dStyle());
+        LObj sh = new LObj(O_SHARD, sx + 18, groundY - 21f); sh.rng = bit; dAdd(sh);
+    }
+
+    // ---- v1.3 room authoring (§3.4): room-local coords, x 0..54 ----
+    List<LObj> rOut;
+    LObj rAdd(LObj o) { rOut.add(o); return o; }
+    void rPlat(float x, float dy, int w, int style) { LObj p = new LObj(O_PLAT, x, groundY - dy); p.w = w; p.variant = style; rAdd(p); }
+    void rGround(float x, int w) { LObj g = new LObj(O_GROUND, x, groundY); g.w = w; rAdd(g); }
+    void rSolid(float x, float topY) { LObj s = new LObj(O_SOLID, x, topY); s.w = 3; rAdd(s); }
+    void rCoins(float cx, float dy, int n) { for (int i = 0; i < n; i++) rAdd(new LObj(O_COIN, cx + (i - (n - 1) / 2f) * 2f, groundY - dy)); }
+    void rEnemy(float x, int kind, float rng) { LObj e = new LObj(O_ENEMY, x, groundY); e.variant = kind; e.rng = rng; rAdd(e); }
+    void rEnemyOn(float x, float surfY, int kind, float rng) { LObj e = new LObj(O_ENEMY, x, surfY); e.variant = kind; e.rng = rng; rAdd(e); }
+    void rHaz(int type, float x, int w) { LObj h = new LObj(type, x, groundY); h.w = w; rAdd(h); }
+    void rChest(float x, float surfY, int reward, int param) { LObj c = new LObj(O_CHEST, x, surfY); c.variant = reward; c.rng = param; rAdd(c); }
+    /** The shared room shell: floor, ceiling, side walls, return door. */
+    void rShell(int roomId) {
+        rGround(0, 54);
+        LObj ceil = new LObj(O_PLAT, 0, groundY - 24); ceil.w = 54; ceil.variant = 2; rAdd(ceil);
+        for (int i = 0; i < 8; i++) { rSolid(0, groundY - 3f * (i + 1)); rSolid(51, groundY - 3f * (i + 1)); }
+        LObj dr = new LObj(O_DOOR, 3, groundY); dr.variant = roomId; rAdd(dr);
+    }
+    /** The five seeded rooms (§3.4). Returns null for levels/rooms with
+     *  no seeded room. Rewards: Spring Soles (L2), Heart Tank (L7),
+     *  Second-Star Anchor (L18, arena-spawned), shards + stashes. */
+    List<LObj> authorRoom(int idx, int roomId) {
+        if (roomId != 0) return null;
+        rOut = new ArrayList<>();
+        switch (idx) {
+            case 1: {   // L2 — CLIMB VAULT: a plat staircase over a spike bed
+                rShell(0);
+                rHaz(O_SPIKES, 20, 16);
+                rPlat(16, 5f, 7, 1); rPlat(24, 10f, 7, 1); rPlat(31, 15f, 7, 1); rPlat(38, 19.5f, 10, 1);
+                LObj sh = new LObj(O_SHARD, 27, groundY - 10f); sh.rng = 2; rAdd(sh);
+                rChest(41, groundY - 19.5f, 0, G_SOLES);
+                LObj sp = new LObj(O_SPRING, 44, groundY); rAdd(sp);
+                rEnemy(47, EK_WALKER, 2f);
+                rCoins(20, 6.5f, 3); rCoins(35, 16.5f, 3); rCoins(43, 21f, 3);
+                break;
+            }
+            case 6: {   // L7 — DARK GAUNTLET: vents light the way (darkness volume, §3.4)
+                rShell(0);
+                rHaz(O_VENT, 16, 2); rHaz(O_VENT, 30, 2); rHaz(O_VENT, 42, 2);
+                rHaz(O_SPIKES, 22, 6); rHaz(O_SPIKES, 36, 5);
+                LObj sw = new LObj(O_SAW, 24, groundY - 4.5f); sw.variant = 0; rAdd(sw);
+                rPlat(20, 5.5f, 6, 2); rPlat(34, 5.5f, 6, 2);
+                LObj sh = new LObj(O_SHARD, 37, groundY - 5.5f); sh.rng = 2; rAdd(sh);
+                rEnemy(26, EK_WALKER, 3f);
+                rChest(47, groundY, 0, G_TANK);
+                rCoins(23, 7f, 3); rCoins(45, 2.5f, 3);
+                break;
+            }
+            case 9: {   // L10 — SHELL PUZZLE: two turtles, a zigzag climb, shells for the Spiky
+                rShell(0);
+                rEnemy(20, EK_WALKER, 5f); rEnemy(34, EK_WALKER, 5f);
+                rPlat(24, 5f, 8, 6); rPlat(36, 10f, 8, 6); rPlat(24, 15f, 8, 6);
+                rEnemyOn(39, groundY - 10f, EK_SPIKY, 1.5f);
+                LObj sp = new LObj(O_SPRING, 46, groundY); rAdd(sp);
+                rChest(27, groundY - 15f, 1, 2);
+                rChest(47, groundY, 3, 30);
+                rCoins(28, 6.5f, 3); rCoins(28, 16.5f, 3);
+                break;
+            }
+            case 13: {   // L14 — ENEMY ARENA: bare room; waves + chests are runtime (updateRooms)
+                rShell(0);
+                rPlat(20, 6f, 8, 2); rPlat(34, 6f, 8, 2);
+                rCoins(27, 8f, 3);
+                break;
+            }
+            case 17: {   // L18 — ENEMY ARENA (3 waves): the Anchor's room
+                rShell(0);
+                rPlat(18, 6f, 7, 2); rPlat(30, 9f, 7, 2); rPlat(40, 6f, 7, 2);
+                rCoins(33, 11f, 3);
+                break;
+            }
+            default: return null;
+        }
+        List<LObj> r = rOut; rOut = null;
+        return r;
     }
 
     void dClimb(float x, int h) {
@@ -3268,6 +3585,7 @@ public class GameView extends View {
      *  from ground-level O_LAVA spans. A custom with NO O_GROUND objects is a
      *  legacy single-screen file: full-width ground at COLS, exactly as v0.4. */
     void buildCustomRuntime(List<LObj> objs, int idx, float ww) {
+        curCustom = true;   // v1.3: customs earn no shards/gear (§1.6) — chests/shards degrade
         List<float[]> segs = new ArrayList<>();
         List<float[]> lava = new ArrayList<>();
         for (LObj o : objs) {
@@ -3290,6 +3608,10 @@ public class GameView extends View {
         for (Particle pt : amb) recycleParticle(pt);
         parts.clear(); clouds.clear(); deco.clear(); stars.clear(); amb.clear(); powers.clear();
         climbRects.clear(); gates.clear(); gearRects.clear();   // v1.2: gearRects with the other collision rects
+        doors.clear(); shardRs.clear(); chests.clear();   // v1.3 Phase B runtime
+        inRoom = false; roomId = -1; roomDark = false; arenaWave = 0; arenaT = 0f;
+        roomLock.clear(); pendingDoor = null; doorFade = 0f;
+        roomStashTaken = false; roomSparkTaken = false;
         // v1.1: the finale's runtime state resets with every build — the
         // checkpoint is an in-attempt mercy (§5), never a saved game.
         bossShots.clear(); bossWaves.clear();
@@ -3327,6 +3649,10 @@ public class GameView extends View {
         djUsed = false; hoverT = HOVER_MAX; climbing = false; pounding = false;
         dashT = 0f; dashCdT = 0f; airDashUsed = false;
         worldW = ww;
+        courseW = ww;   // v1.3: par is pinned to the course width (§3.2)
+        stripEndW = ww;   // v1.3: room strips extend the drawn sky when present
+        if (srcRooms != null) for (List<LObj> rl : srcRooms)
+            if (rl != null && !rl.isEmpty()) { stripEndW = ww + 8f + 3 * 62f + 54f; break; }
         groundSegs.clear();
         if (segs != null) groundSegs.addAll(segs); else groundSegs.add(new float[]{0, ww});
         lavaPits.clear();
@@ -3413,11 +3739,17 @@ public class GameView extends View {
                     gearRects.add(new float[]{o.x, o.y - 5f, o.x + Math.max(1, o.w), o.y, gi});
                     break;
                 }
-                case O_DOOR: case O_TUBE: case O_SHARD: {   // v1.2 Phase A: PROPS only — travel/rooms/pickups are Phase B
-                    Prop pr = new Prop(); pr.x = o.x; pr.y = o.y;
-                    pr.type = o.type == O_DOOR ? 10 : o.type == O_TUBE ? 11 : 12;
+                case O_DOOR: {   // v1.3 Phase B: a LIVE door (§3.1)
+                    DoorR dr = new DoorR(); dr.x = o.x; dr.y = o.y;
+                    dr.roomId = Math.max(0, Math.min(3, o.variant)); dr.exit = false;
+                    doors.add(dr); break;
+                }
+                case O_TUBE: {   // tubes stay props until Phase D (§5)
+                    Prop pr = new Prop(); pr.x = o.x; pr.y = o.y; pr.type = 11;
                     pr.ph = o.x * 1.37f; props.add(pr); break;
                 }
+                case O_SHARD: addShardR(o.x, o.y, (int) o.rng, idx); break;   // v1.3 (§4)
+                case O_CHEST: addChestR(o.x, o.y, o.variant, (int) o.rng); break;   // v1.3 (§3.3)
                 case O_FLAG: flagX = o.x; flagY = o.y; break;
                 case O_START: startX = o.x; startY = o.y; break;
                 case O_COIN: { CoinP cp = new CoinP(); cp.x = o.x; cp.y = o.y; coinPs.add(cp); break; }
@@ -3450,6 +3782,298 @@ public class GameView extends View {
     }
 
     void hTargetClear() { /* tap-to-walk removed in v0.3 */ }
+
+    // ================= v1.3 PHASE B: SPACES (§3/§4) =================
+    int roomBaseDoors = 0, roomBaseShards = 0, roomBaseChests = 0;
+    DoorR promptDoor = null; ChestR promptChest = null;   // refreshed per frame; drives the ▲ prompts
+
+    /** The room sources for a seeded level: authorRoom fills room 0 for
+     *  the five door levels (§3.4); every other slot stays empty. */
+    List<LObj>[] seededRooms(int idx) {
+        @SuppressWarnings("unchecked") List<LObj>[] r = new List[4];
+        for (int i = 0; i < 4; i++) r[i] = new ArrayList<>();
+        List<LObj> room = authorRoom(idx, 0);
+        if (room != null) r[0] = room;
+        return r;
+    }
+    boolean roomDone(int idx, int roomId) { return prefs.getBoolean("room_done_" + idx + "_" + roomId, false); }
+    void markRoomDone(int idx, int roomId) { if (idx >= 0 && roomId >= 0) prefs.edit().putBoolean("room_done_" + idx + "_" + roomId, true).apply(); }
+
+    void addShardR(float x, float y, int bit, int idx) {
+        ShardR s = new ShardR(); s.x = x; s.y = y;
+        s.bit = Math.max(0, Math.min(3, bit));
+        s.zone = curCustom ? -1 : idx / 4;
+        if (s.zone >= 0 && (shardMask[s.zone] & (1 << s.bit)) != 0) return;   // earned shards never respawn
+        shardRs.add(s);
+    }
+    void addChestR(float x, float y, int variant, int param) {
+        ChestR c = new ChestR(); c.x = x; c.y = y;
+        c.reward = Math.max(0, Math.min(3, variant)); c.param = param;
+        if (c.reward == 0 && param >= 0 && param < 8 && gearOwned[param]) c.opened = true;   // earned gear rests open
+        if (c.reward == 1 && !curCustom && curLevel >= 0 && param >= 0 && param < 4
+                && (shardMask[curLevel / 4] & (1 << param)) != 0) c.opened = true;   // found shard rests open
+        if (c.reward == 2 && roomSparkTaken) c.opened = true;
+        if (c.reward == 3 && roomStashTaken) c.opened = true;
+        chests.add(c);
+    }
+
+    /** The ▲-claim scan (§3.1): grounded + hero centre within 1.6 cells
+     *  of a door's / chest's centre. Doors and chests are inert for the
+     *  AI — teasers walk past them like they aren't there. */
+    void refreshPrompts() {
+        promptDoor = null; promptChest = null;
+        if (!hOnGround || aiMode != 0 || doorFade > 0f) return;
+        float hcx = hx + 1.3f;
+        for (DoorR d : doors) if (Math.abs(hcx - (d.x + 2.5f)) <= 1.61f && Math.abs(hy - d.y) < 2.6f) { promptDoor = d; break; }
+        for (ChestR c : chests) if (!c.opened && Math.abs(hcx - (c.x + 1.7f)) <= 1.61f && Math.abs(hy - c.y) < 2.6f) { promptChest = c; break; }
+    }
+    /** Consulted by BOTH ▲ paths (tap + d-pad slide) before pressJump:
+     *  a claim consumes the press; anything else falls through to the
+     *  jump, so the claim can never trap movement. A button never claims. */
+    boolean tryClaimUp() {
+        refreshPrompts();
+        if (promptChest != null && promptDoor == null) { openChest(promptChest); return true; }
+        if (promptDoor != null && promptChest == null) { pendingDoor = promptDoor; doorFade = 0.45f; sfx(Snd.TAP); return true; }
+        if (promptDoor != null && promptChest != null) {   // both hot: the nearer centre wins
+            float hcx = hx + 1.3f;
+            if (Math.abs(hcx - (promptChest.x + 1.7f)) <= Math.abs(hcx - (promptDoor.x + 2.5f))) { openChest(promptChest); return true; }
+            pendingDoor = promptDoor; doorFade = 0.45f; sfx(Snd.TAP); return true;
+        }
+        return false;
+    }
+    void doorTransition() {
+        DoorR d = pendingDoor; pendingDoor = null;
+        if (d == null) return;
+        if (d.exit) exitRoom(); else enterRoom(d);
+    }
+
+    void recordRoomBase() {
+        roomBase[0] = plats.size(); roomBase[1] = blocks.size(); roomBase[2] = solids.size();
+        roomBase[3] = springs.size(); roomBase[4] = hazards.size(); roomBase[5] = coinPs.size();
+        roomBase[6] = spots.size(); roomBase[7] = enemies.size(); roomBase[8] = props.size();
+        roomBase[9] = structs.size(); roomBase[10] = climbRects.size(); roomBase[11] = gates.size();
+        roomBase[12] = gearRects.size(); roomBase[13] = powers.size(); roomBase[14] = groundSegs.size();
+        roomBase[15] = lavaPits.size();
+        roomBaseDoors = doors.size(); roomBaseShards = shardRs.size(); roomBaseChests = chests.size();
+    }
+    static void trunc(List<?> l, int n) { while (l.size() > n) l.remove(l.size() - 1); }
+    void truncateRoomLists() {
+        trunc(plats, roomBase[0]); trunc(blocks, roomBase[1]); trunc(solids, roomBase[2]);
+        trunc(springs, roomBase[3]); trunc(hazards, roomBase[4]); trunc(coinPs, roomBase[5]);
+        trunc(spots, roomBase[6]); trunc(enemies, roomBase[7]); trunc(props, roomBase[8]);
+        trunc(structs, roomBase[9]); trunc(climbRects, roomBase[10]); trunc(gates, roomBase[11]);
+        trunc(gearRects, roomBase[12]); trunc(powers, roomBase[13]); trunc(groundSegs, roomBase[14]);
+        trunc(lavaPits, roomBase[15]);
+        trunc(doors, roomBaseDoors); trunc(shardRs, roomBaseShards); trunc(chests, roomBaseChests);
+    }
+
+    /** Enter a room (§3.2): its objects are instantiated BEYOND the flag
+     *  at roomX0 and appended to the runtime lists; the course lists are
+     *  untouched below the recorded sizes, so exit restores the course
+     *  exactly — a ticking shell keeps its state. */
+    void enterRoom(DoorR d) {
+        roomId = d.roomId; inRoom = true;
+        roomX0 = worldW + 8f + roomId * 62f;
+        roomReturnX = hx; roomReturnY = hy;
+        recordRoomBase();
+        List<LObj> room = (srcRooms != null && roomId >= 0 && roomId < 4) ? srcRooms[roomId] : null;
+        boolean hasExit = false;
+        if (room != null) for (LObj o : room) { if (o.type == O_DOOR) hasExit = true; convertRoomObj(o, roomX0); }
+        if (!hasExit) {   // a custom room with no return door gets one: never a soft-lock
+            DoorR ed = new DoorR(); ed.x = roomX0 + 3f; ed.y = groundY; ed.roomId = roomId; ed.exit = true; doors.add(ed);
+        }
+        carrying = null;   // a carried shell is left behind at the door
+        hx = roomX0 + 12.5f; hy = groundY; prevHy = hy; hvy = 0f; hvx = 0f;   // spawn clear of the door (and of the arena lock wall)
+        hOnGround = true; standPlat = null;
+        lastSafeX = hx; lastSafeY = hy; safeClock = 0f; roomEntryX = hx;
+        camX = roomX0;
+        roomDark = !curCustom && curLevel == 6 && roomId == 0;   // the L7 Dark Gauntlet (§3.4)
+        arenaWave = 0; arenaT = 0f; roomLock.clear();
+        if (!curCustom && (curLevel == 13 || curLevel == 17) && roomId == 0 && !roomDone(curLevel, 0)) { arenaWave = 1; arenaT = 1.0f; }
+        sfx(Snd.TAP);
+    }
+    void exitRoom() {
+        truncateRoomLists();
+        inRoom = false; roomId = -1; roomDark = false; arenaWave = 0; arenaT = 0f; roomLock.clear();
+        carrying = null;
+        hx = roomReturnX; hy = roomReturnY; prevHy = hy; hvy = 0f; hvx = 0f;
+        hOnGround = true; standPlat = null;
+        camX = Math.max(0, Math.min(Math.max(0, worldW - COLS), hx - COLS * 0.40f));
+        sfx(Snd.TAP);
+    }
+
+    LObj offCopy(LObj o, float dx) { LObj c = o.copy(); c.x += dx; return c; }
+    /** Convert one room-local object into runtime lists at strip offset
+     *  off — mirrors buildRuntime's conversions for every type a room
+     *  may hold. FLAG/START/APP have no meaning inside a room. */
+    void convertRoomObj(LObj o, float off) {
+        switch (o.type) {
+            case O_PLAT: case O_MOVING: case O_CONVEYOR: {
+                Plat pl = new Plat();
+                pl.x = off + o.x; pl.y = o.y; pl.w = o.w; pl.style = o.type == O_PLAT ? o.variant : 2;
+                if (o.type == O_MOVING) { pl.dyn = o.variant == 1 ? 2 : 1; pl.baseX = pl.x; pl.baseY = o.y; pl.phase = (pl.x + o.y) * 0.37f; }
+                if (o.type == O_CONVEYOR) { pl.dyn = 3; pl.convDir = o.variant == 1 ? -1f : 1f; }
+                plats.add(pl); break;
+            }
+            case O_STAIRS: case O_SLOPE: {
+                LObj c = offCopy(o, off); structs.add(c);
+                int steps = o.type == O_STAIRS ? 3 : 6;
+                for (int i = 0; i < steps; i++) {
+                    Plat g = new Plat(); g.ghost = true;
+                    float sw = o.w / (float) steps;
+                    g.w = sw + 0.1f;
+                    g.x = o.flip ? off + o.x + o.w - sw * (i + 1) : off + o.x + sw * i;
+                    float frac = o.type == O_STAIRS ? (i + 1) / (float) steps : (i + 0.5f) / steps;
+                    g.y = o.y - 3f * frac;
+                    plats.add(g);
+                }
+                break;
+            }
+            case O_NEXUS: { Block b = new Block(); b.x = off + o.x; b.y = o.y; blocks.add(b); break; }
+            case O_SOLID: { Solid s = new Solid(); s.x = off + o.x; s.y = o.y; solids.add(s); break; }
+            case O_CLIMB: climbRects.add(new float[]{off + o.x, o.y, off + o.x + Math.max(2, o.w), o.y + Math.max(3, o.variant)}); break;
+            case O_CRACK: { Plat pl = new Plat(); pl.x = off + o.x; pl.y = o.y; pl.w = o.w; pl.style = 1; pl.cracked = true; plats.add(pl); break; }
+            case O_SPRING: { Spring s = new Spring(); s.x = off + o.x; s.y = o.y; springs.add(s); break; }
+            case O_SPIKES: case O_VENT: {
+                Haz hz = new Haz(); hz.kind = o.type == O_SPIKES ? 0 : 1;
+                hz.x = off + o.x; hz.y = o.y; hz.w = o.w; hz.phase = (hz.x * 0.7f) % 2.6f;
+                hazards.add(hz); break;
+            }
+            case O_LAVA: {
+                if (o.y >= groundY - 0.6f) lavaPits.add(new float[]{off + o.x, off + o.x + o.w});
+                else { Haz hz = new Haz(); hz.kind = 3; hz.x = off + o.x; hz.y = o.y; hz.w = o.w; hz.phase = (hz.x * 0.7f) % 2.6f; hazards.add(hz); }
+                break;
+            }
+            case O_SAW: {
+                Haz hz = new Haz(); hz.kind = 2; hz.x = off + o.x; hz.y = o.y;
+                hz.w = o.variant == 1 ? 12 : 6; hz.phase = o.flip ? 1f : 0f;
+                hazards.add(hz); break;
+            }
+            case O_STAR: case O_HEART: case O_BERRY: {
+                Power pw = new Power(); pw.kind = o.type - O_STAR; pw.x = off + o.x; pw.y = o.y; powers.add(pw); break;
+            }
+            case O_ENEMY: enemies.add(makeEnemy(offCopy(o, off), curLevel)); break;
+            case O_DECOR: { Prop pr = new Prop(); pr.x = off + o.x; pr.y = o.y; pr.type = o.variant; pr.ph = pr.x * 1.37f; props.add(pr); break; }
+            case O_GEAR_GATE: {
+                int gi = Math.max(0, Math.min(7, o.variant));
+                gearRects.add(new float[]{off + o.x, o.y - 5f, off + o.x + Math.max(1, o.w), o.y, gi});
+                break;
+            }
+            case O_DOOR: { DoorR dr = new DoorR(); dr.x = off + o.x; dr.y = o.y; dr.roomId = roomId; dr.exit = true; doors.add(dr); break; }
+            case O_TUBE: { Prop pr = new Prop(); pr.x = off + o.x; pr.y = o.y; pr.type = 11; pr.ph = pr.x * 1.37f; props.add(pr); break; }
+            case O_SHARD: addShardR(off + o.x, o.y, (int) o.rng, curLevel); break;
+            case O_CHEST: addChestR(off + o.x, o.y, o.variant, (int) o.rng); break;
+            case O_COIN: { CoinP cp = new CoinP(); cp.x = off + o.x; cp.y = o.y; coinPs.add(cp); break; }
+            case O_GROUND: groundSegs.add(new float[]{off + o.x, off + o.x + o.w}); break;
+            default: break;   // FLAG / START / APP: meaningless in a room
+        }
+    }
+
+    /** Open a chest (§3.3): bump from below or ▲-claim beside it. Gear
+     *  and shard rewards are one-visit (prefs-backed); coin stashes and
+     *  Spark caches re-fill per run; TEST/AI/customs earn nothing
+     *  persistent — the chest still opens, honestly labelled. */
+    void openChest(ChestR c) {
+        if (c.opened) return;
+        c.opened = true;
+        sfx(Snd.POWER); buzz(50);
+        for (int i = 0; i < 10; i++) spawnSpark(c.x + 1.7f, c.y - 2f, 0xFFFFD23F);
+        boolean real = aiMode == 0 && !testMode;
+        if (c.reward == 0) {   // gear
+            int g = Math.max(0, Math.min(7, c.param));
+            if (real && !curCustom && !gearOwned[g]) { grantGear(g); showToast(GEAR_NAMES[g] + " EARNED!"); if (inRoom) markRoomDone(curLevel, roomId); }
+            else if (real && !curCustom) showToast("ALREADY EARNED - CHEST EMPTY");
+            else if (real) { addCoins(15); showToast("+15 COINS (CUSTOM CHESTS PAY COINS)"); }
+            else showToast("A GEAR CHEST! (TEST EARNS NOTHING)");
+        } else if (c.reward == 1) {   // shard
+            int bit = Math.max(0, Math.min(3, c.param));
+            if (real && !curCustom && (shardMask[curLevel / 4] & (1 << bit)) == 0) {
+                grantShard(curLevel / 4, bit);
+                showToast("STAR SHARD! " + shardTotal() + "/20");
+                if (inRoom) markRoomDone(curLevel, roomId);
+            } else if (real && !curCustom) showToast("SHARD ALREADY FOUND");
+            else if (real) { addCoins(10); showToast("+10 COINS (CUSTOM CHESTS PAY COINS)"); }
+            else showToast("A SHARD CHEST! (TEST EARNS NOTHING)");
+        } else if (c.reward == 2) {   // Star Spark cache
+            if (!roomSparkTaken) {
+                roomSparkTaken = true;
+                Power pw = new Power(); pw.kind = PW_STAR; pw.x = c.x + 1.7f; pw.y = c.y; powers.add(pw);
+            }
+        } else {   // coin stash
+            if (real && !roomStashTaken) { roomStashTaken = true; int n = Math.max(1, c.param); addCoins(n); showToast("COIN STASH! +" + n); }
+            else if (real) showToast("CHEST EMPTY");
+        }
+    }
+
+    void collectShard(ShardR s) {
+        s.got = true;
+        sfx(Snd.POWER); buzz(60);
+        for (int i = 0; i < 10; i++) spawnSpark(s.x + 1f, s.y - 2f, 0xFFFFD23F);
+        if (aiMode == 0 && !testMode && s.zone >= 0) {
+            grantShard(s.zone, s.bit);
+            showToast("STAR SHARD! " + shardTotal() + "/20");
+            if (inRoom) markRoomDone(curLevel, roomId);
+        } else if (aiMode == 0 && !testMode) {   // a custom's shard: sparkle + coins, never prefs (§1.6)
+            addCoins(5);
+        }
+    }
+
+    /** Per-frame Phase B world updates, called from updateLevel: shard
+     *  pickups, chest bumps, the Enemy Arena wave machine, prompts. */
+    void updateRooms(float dt) {
+        if (aiMode == 0) {
+            for (ShardR s : shardRs) {
+                if (s.got) continue;
+                if (Math.abs((hx + 1.3f) - (s.x + 1f)) < 2.3f && hy > s.y - 6.4f && hy - 4.4f < s.y - 0.2f) collectShard(s);
+            }
+            if (hvy < -2f) for (ChestR c : chests) {   // bumped from below
+                if (c.opened) continue;
+                float headY = hy - 4.4f;
+                if (hx + 2.6f > c.x && hx < c.x + 3.4f && headY < c.y + 0.4f && headY > c.y - 1.8f) openChest(c);
+            }
+        }
+        if (inRoom && arenaWave >= 1 && arenaWave <= 3) {
+            if (arenaT > 0f) { arenaT -= dt; if (arenaT <= 0f) spawnArenaWave(arenaWave); }
+            else if (arenaAlive() == 0) {
+                if (arenaWave < arenaWaves()) { arenaWave++; arenaT = 1.1f; showToast("WAVE " + arenaWave + "!"); }
+                else { arenaWave = 9; clearArena(); }
+            }
+        }
+        refreshPrompts();
+    }
+    int arenaWaves() { return curLevel == 17 ? 3 : 2; }   // §3.4: L14 = 2 waves, L18 = 3
+    int arenaAlive() {
+        int n = 0;
+        for (Enemy e : enemies) if (e.state == 0 && e.x >= roomX0 && e.x < roomX0 + 54f) n++;
+        return n;
+    }
+    void spawnRoomEnemy(int kind, float x) {
+        LObj o = new LObj(); o.type = O_ENEMY; o.variant = kind; o.x = x; o.y = groundY; o.rng = 5f;
+        enemies.add(makeEnemy(o, curLevel));
+    }
+    void spawnArenaWave(int n) {
+        if (n == 1) {
+            // the door locks behind the hero (§3.4): a full-height wall
+            for (int i = 0; i < 8; i++) {
+                Solid s = new Solid(); s.x = roomX0 + 8.2f; s.y = groundY - 3f - 3f * i;
+                solids.add(s); roomLock.add(s);
+            }
+            spawnRoomEnemy(EK_WALKER, roomX0 + 30f); spawnRoomEnemy(EK_WALKER, roomX0 + 44f);
+            showToast("WAVE 1!");
+        } else if (n == 2) {
+            spawnRoomEnemy(EK_WALKER, roomX0 + 26f); spawnRoomEnemy(EK_SPIKY, roomX0 + 38f); spawnRoomEnemy(EK_CHARGER, roomX0 + 47f);
+            if (curLevel == 17) spawnRoomEnemy(EK_WALKER, roomX0 + 33f);
+        } else {
+            spawnRoomEnemy(EK_WALKER, roomX0 + 26f); spawnRoomEnemy(EK_BOT, roomX0 + 38f); spawnRoomEnemy(EK_CHARGER, roomX0 + 47f);
+        }
+        sfx(Snd.BUMP);
+    }
+    void clearArena() {
+        solids.removeAll(roomLock); roomLock.clear();
+        sfx(Snd.FANFARE); showToast("ARENA CLEAR!");
+        if (curLevel == 13) { addChestR(roomX0 + 38f, groundY, 1, 2); addChestR(roomX0 + 45f, groundY, 2, 0); }
+        else if (curLevel == 17) { addChestR(roomX0 + 40f, groundY, 0, G_ANCHOR); }
+    }
 
     /** v0.9: the sky band for icon clouds — top ~16-28% of the game viewport,
      *  deterministic per x so a cloud never jumps between rebuilds. */
@@ -3588,7 +4212,8 @@ public class GameView extends View {
         heroChar = aiMode == 2 ? designChar(idx) : selChar;
         List<LObj> custom = loadCustomOrSeeded(idx);
         lastBuildCustom = custom != null;   // v0.7: customs earn no stars
-        if (custom != null) { buildCustomRuntime(custom, idx, customWorldW(idx)); return; }
+        if (custom != null) { srcRooms = loadCustomRooms(idx); buildCustomRuntime(custom, idx, customWorldW(idx)); return; }
+        srcRooms = seededRooms(idx); curCustom = false;   // v1.3: room sources for this build (§3.2)
         List<LObj> wide = genWide(idx);
         verifyRoute(wideSegs, wide);
         buildRuntime(wide, idx, wideSegs, COLS * 5f, wideLava);
@@ -4336,6 +4961,9 @@ public class GameView extends View {
     }
 
     void updateLevel(float dt) {
+        // v1.3: a door transition freezes the world for the 0.45s fade —
+        // the swap happens at full black (drawLevel draws the veil).
+        if (doorFade > 0f) { doorFade -= dt; if (doorFade <= 0f) doorTransition(); return; }
         // v1.1 hit-stop (BOSS_DESIGN §6.2): a boss hit freezes the WORLD for
         // 0.09s. The gate sits on steps only — every frame still draws in
         // full (the v0.95 rule), so this reads as weight, never flicker.
@@ -4399,7 +5027,10 @@ public class GameView extends View {
         }
         hx += hvx * dt;
         if (hx < 1.5f) { hx = 1.5f; hvx = Math.max(0, hvx); }
-        if (hx > worldW - 2.5f) { hx = worldW - 2.5f; hvx = Math.min(0, hvx); }
+        if (inRoom) {   // v1.3: inside a room the strip walls are the bounds (§3.2)
+            if (hx < roomX0 + 0.5f) { hx = roomX0 + 0.5f; hvx = Math.max(0, hvx); }
+            if (hx > roomX0 + 51.5f) { hx = roomX0 + 51.5f; hvx = Math.min(0, hvx); }
+        } else if (hx > worldW - 2.5f) { hx = worldW - 2.5f; hvx = Math.min(0, hvx); }
         if (hOnGround && Math.abs(hvx) > 3 && (int) (time * 9) % 3 == 0) spawnDust(hx - Math.signum(hvx) * 1.2f, hy);
         // ----- jumping: buffering + coyote -----
         jumpAge += dt;
@@ -4566,7 +5197,8 @@ public class GameView extends View {
                 }
             }
         }
-        hx = Math.max(1.5f, Math.min(worldW - 2.5f, hx));
+        hx = inRoom ? Math.max(roomX0 + 0.5f, Math.min(roomX0 + 51.5f, hx))
+                : Math.max(1.5f, Math.min(worldW - 2.5f, hx));   // v1.3: room strip bounds (§3.2)
         // ----- v0.4: track the last safe ground spot; falling into a pit costs a heart -----
         if (hOnGround && standPlat == null && overGround(hx)) {
             safeClock += dt;
@@ -4574,14 +5206,16 @@ public class GameView extends View {
         } else safeClock = 0f;
         if (hy > rows + 2) { pitFall(); return; }
         // ----- camera follows the hero (snaps instantly after a respawn) -----
-        float camTarget = Math.max(0, Math.min(Math.max(0, worldW - COLS), hx - COLS * 0.40f));
+        // v1.3: in a room the camera pins to the strip (a room is exactly
+        // one screen wide, §3.2); on the course it follows as before.
+        float camTarget = inRoom ? roomX0 : Math.max(0, Math.min(Math.max(0, worldW - COLS), hx - COLS * 0.40f));
         // v1.1 (BOSS_DESIGN §1.2): while the fight is live the camera is
         // clamped to the pit — gate entrance at the left edge to the flag at
         // the right — so no phase of the fight ever scrolls away.
-        if (boss.present && boss.active && !boss.dead && hx > boss.gateX - 6f)
+        if (!inRoom && boss.present && boss.active && !boss.dead && hx > boss.gateX - 6f)
             camTarget = Math.max(boss.gateX - 4f, Math.min(boss.wallX + 6f - COLS, camTarget));
         camX += (camTarget - camX) * Math.min(1f, dt * 7f);
-        if (worldW <= COLS) camX = 0f;
+        if (worldW <= COLS && !inRoom) camX = 0f;
         // ----- v0.5: sliding shells defeat the enemies they roll through -----
         shellVsEnemies();
         // ----- blocks anim, coins, hazards, enemies -----
@@ -4592,11 +5226,14 @@ public class GameView extends View {
             // hero's centre accelerates toward it (40 cells/s^2, capped at
             // 18 cells/s), flying straight — no gravity while magnet-driven.
             // Fountain coins are exempt for their first 0.35s (burstT).
+            // v1.3: the 5-shard tier (Shard Magnet, §4.2) is the weaker
+            // 2.0-cell version of the same pull; the Coil overrides it.
             boolean homing = false;
-            if (gearOn(G_MAGNET) && cp.burstT <= 0f) {
+            float magR = gearOn(G_MAGNET) ? 3.5f : shardTier(5) ? 2.0f : 0f;
+            if (magR > 0f && cp.burstT <= 0f) {
                 float dx = hx - cp.x, dy = (hy - 2.2f) - cp.y;
                 float d2 = dx * dx + dy * dy;
-                if (d2 < 12.25f && d2 > 0.0001f) {
+                if (d2 < magR * magR && d2 > 0.0001f) {
                     float dd = (float) Math.sqrt(d2);
                     cp.vx += dx / dd * 40f * dt; cp.vy += dy / dd * 40f * dt;
                     float sp = (float) Math.sqrt(cp.vx * cp.vx + cp.vy * cp.vy);
@@ -4622,7 +5259,7 @@ public class GameView extends View {
             pw.got = true;
             hintPowerDone = true;   // v0.7: any pickup retires the TRY IT hint
             if (pw.kind == PW_STAR) {
-                starT = 8f;
+                starT = shardTier(15) ? 12f : 8f;   // v1.3: Shard Spark tier (§4.2)
                 sfx(Snd.POWER); buzz(60);
                 showToast("STAR SPARK! INVINCIBLE!");
                 for (int i = 0; i < 10; i++) spawnSpark(pw.x, pw.y - 1.6f, 0xFFFFD23F);
@@ -4638,23 +5275,26 @@ public class GameView extends View {
                 for (int i = 0; i < 10; i++) spawnSpark(pw.x, pw.y - 1.6f, 0xFFFF7A1C);
             }
         }
+        updateRooms(dt);   // v1.3: shard pickups, chest bumps, arena waves, ▲ prompts
         checkHazards();
         checkEnemyContacts();
         // ----- v0.9 KING GEAR (Level 20, seeded layout only) -----
         if (boss.present && !boss.dead) { bossTriggerCheck(); updateBoss(dt); checkBossContact(); }
         updateBossShots(dt);
         updateWaves(dt);
-        // ----- goal flag (v1.1: gear-sealed while the king lives) -----
-        if (!levelDone && Math.abs(hx - (flagX + 1f)) < 1.9f && Math.abs(hy - flagY) < 1.4f
+        // ----- goal flag (v1.1: gear-sealed while the king lives; v1.3:
+        // rooms are beyond the flag — a room visit can never clear) -----
+        if (!levelDone && !inRoom && Math.abs(hx - (flagX + 1f)) < 1.9f && Math.abs(hy - flagY) < 1.4f
                 && (!boss.present || boss.dead)) {
             levelDone = true; doneT = 0f;
             addCoins(10);
+            if (shardTier(20)) addCoins(25);   // v1.3: Shard Crown clear bonus (§4.2)
             sfx(Snd.FANFARE);   // v0.7
             buzzWave(new long[]{0, 50, 80, 50, 80, 90}, new int[]{0, 180, 0, 180, 0, 220});   // 3-pulse celebration
             if (aiMode == 0 && !testMode) {
                 // v0.7 STAR RATING: 1 for the clear, +1 for a near-clean run
                 // (<= 1 heart lost, pit falls included), +1 for beating par.
-                clearStars = 1 + (heartsLost <= 1 ? 1 : 0) + (levelTime <= parTime(worldW) ? 1 : 0);
+                clearStars = 1 + (heartsLost <= 1 ? 1 : 0) + (levelTime <= parTime(courseW > 0 ? courseW : worldW) ? 1 : 0);   // v1.3: par pinned to the course (§3.2)
                 clearBest = false;
                 if (!levelIsCustom) {
                     if (clearStars > bestStars(curLevel)) {
@@ -4778,6 +5418,9 @@ public class GameView extends View {
 
     /** Fell into a pit: lose a heart, respawn at the last safe ground spot with
      *  brief invincibility and a camera snap. 0 hearts = full level restart. */
+    /** v1.3: camera snap that respects the room strip (§3.2). */
+    float snapCamX() { return inRoom ? roomX0 : Math.max(0, Math.min(Math.max(0, worldW - COLS), hx - COLS * 0.40f)); }
+
     void pitFall() {
         // v1.2 G7 SECOND-STAR ANCHOR: one free pit rescue per run — the
         // fall never costs a heart and never touches the star bookkeeping.
@@ -4792,7 +5435,7 @@ public class GameView extends View {
             hx = lastSafeX; hy = lastSafeY; prevHy = hy;
             hvx = 0; hvy = 0; hOnGround = true; standPlat = null;
             invT = 1.5f; spawnFxT = 0.9f;
-            camX = Math.max(0, Math.min(Math.max(0, worldW - COLS), hx - COLS * 0.40f));
+            camX = snapCamX();
             clearPad();
             return;
         }
@@ -4821,7 +5464,7 @@ public class GameView extends View {
         hx = lastSafeX; hy = lastSafeY; prevHy = hy;
         hvx = 0; hvy = 0; hOnGround = true; standPlat = null;
         invT = 1.5f; spawnFxT = 0.9f;
-        camX = Math.max(0, Math.min(Math.max(0, worldW - COLS), hx - COLS * 0.40f));
+        camX = snapCamX();
         clearPad();
     }
 
@@ -5201,6 +5844,8 @@ public class GameView extends View {
 
     /** Start the builder WATCH: auto-play the editor's current objects. */
     void startWatch() {
+        if (edRoomMode) exitRoomEdit();   // v1.3: WATCH runs the whole level too
+        srcRooms = edRooms;
         heroChar = selChar;   // v0.9: WATCH plays the builder's selected character
         buildCustomRuntime(snapshotObjs(), editLevel, edWorldW);
         hearts = 3;
@@ -6088,7 +6733,7 @@ public class GameView extends View {
                 if (padRight.contains(x, y)) { ptrRight = id; padR = true; return true; }
                 if (padDown.contains(x, y)) { ptrDown = id; padD = true; return true; }
                 if (padJump.contains(x, y)) { ptrJump = id; padJ = true; pressJump(); return true; }
-                if (padUp.contains(x, y)) { ptrUp = id; padU = true; pressJump(); return true; }
+                if (padUp.contains(x, y)) { ptrUp = id; padU = true; if (!tryClaimUp()) pressJump(); return true; }   // v1.3: ▲ claims a door/chest first (§3.1)
                 if (padB.contains(x, y)) {
                     // v0.5: B picks up / throws a shell when one is in reach;
                     // v0.9: for Vex the press is the AIR DASH; otherwise dive.
@@ -6183,7 +6828,7 @@ public class GameView extends View {
             if (n == 0) { ptrLeft = id; padL = true; }
             else if (n == 1) { ptrRight = id; padR = true; }
             else if (n == 2) { ptrDown = id; padD = true; }
-            else { ptrUp = id; padU = true; pressJump(); }
+            else { ptrUp = id; padU = true; if (!tryClaimUp()) pressJump(); }   // v1.3: sliding onto ▲ claims too (§3.1)
             return;
         }
     }
@@ -7300,6 +7945,10 @@ public class GameView extends View {
             for (LObj o : wideSeededObjs(idx)) edObjs.add(o.copy());
             edWorldW = COLS * 5f;
         }
+        // v1.3: the level's rooms come along (§3.5) — the file's v3 rooms
+        // for a custom, the seeded rooms for a default layout.
+        edRoomMode = false; edRoomId = 0; edCourseStash = null;
+        edRooms = custom != null ? loadCustomRooms(idx) : seededRooms(idx);
         undoStack.clear();
         edSel = -1; edDirty = false; modal = null;
         dragMode = 0; armedLib = null; armedApp = null;
@@ -7355,9 +8004,10 @@ public class GameView extends View {
             case O_CLIMB: return new float[]{o.x, o.y, o.w, o.variant};
             case O_CRACK: return new float[]{o.x, o.y - 1.2f, o.w, 1.2f};
             case O_GEAR_GATE: return new float[]{o.x, o.y - 5f, o.w, 5f};   // v1.2: fixed 5-high from its base
-            case O_DOOR: return new float[]{o.x, o.y - 5.6f, 3f, 5.6f};     // v1.2 prop (incl. the ▲ plaque)
+            case O_DOOR: return new float[]{o.x - 0.35f, o.y - 11.6f, 5.7f, 11.6f};   // v1.3: the real door's bounds
             case O_TUBE: return new float[]{o.x - 0.25f, o.y - 4f, 3.5f, 4f};   // v1.2 prop
             case O_SHARD: return new float[]{o.x - 0.6f, o.y - 3.4f, 3.2f, 3.4f};   // v1.2 prop
+            case O_CHEST: return new float[]{o.x, o.y - 2.3f, 3.4f, 2.3f};   // v1.3
         }
         return new float[]{o.x, o.y, 2, 2};
     }
@@ -7395,7 +8045,9 @@ public class GameView extends View {
         return o.type == O_PLAT || o.type == O_MOVING || o.type == O_CONVEYOR
                 || o.type == O_SAW || o.type == O_DECOR || o.type == O_ENEMY
                 || o.type == O_CLIMB   // v0.9: variant = wall height
-                || o.type == O_GEAR_GATE;   // v1.2: variant = gear index
+                || o.type == O_GEAR_GATE   // v1.2: variant = gear index
+                || o.type == O_DOOR   // v1.3: variant = room id
+                || o.type == O_CHEST;   // v1.3: variant = reward kind
     }
     void cycleVariant(LObj o) {
         switch (o.type) {
@@ -7406,6 +8058,8 @@ public class GameView extends View {
             case O_ENEMY: o.variant = (o.variant + 1) % 7; break;
             case O_CLIMB: o.variant = o.variant >= 21 ? 6 : o.variant + 3; break;   // v0.9 heights 6..21
             case O_GEAR_GATE: o.variant = (o.variant + 1) % 8; break;   // v1.2: cycles the gear index
+            case O_DOOR: o.variant = (o.variant + 1) % 4; break;   // v1.3: cycles the room id
+            case O_CHEST: o.variant = (o.variant + 1) % 4; break;   // v1.3: cycles the reward kind
         }
     }
 
@@ -7421,29 +8075,67 @@ public class GameView extends View {
         edObjs.add(o);
         edSel = edObjs.size() - 1;
         markDirty();
-        // v1.2: Phase A honesty in the tray — doors/tubes are props until B
-        if (o.type == O_DOOR) showToast("DOORS OPEN IN PHASE B");
-        else if (o.type == O_TUBE) showToast("TUBES RIDE IN PHASE B");
+        // v1.3: doors are live — select one and tap ROOM to build its room.
+        // Tubes stay props until Phase D (§5) and say so.
+        if (o.type == O_DOOR) showToast("DOOR " + (o.variant + 1) + " — SELECT IT, TAP ROOM TO BUILD ITS ROOM");
+        else if (o.type == O_TUBE) showToast("TUBES RIDE IN PHASE D");
+        else if (o.type == O_CHEST) showToast("CHEST — TAP VARIANT FOR THE REWARD KIND");
         else if (o.type == O_GEAR_GATE) showToast("GATE: " + GEAR_NAMES[Math.max(0, Math.min(7, o.variant))] + " — TAP VARIANT TO CHANGE");
         editorRebuild();
         float[] a = anchorOf(o);
         burst(o.x + a[0], o.y - 0.5f, 0xFF2EC4B6);
     }
 
+    /** v1.3 ROOM mode (§3.5): swap the course list for the door's room
+     *  (54 cells, room-local coords). A fresh room is seeded with a floor
+     *  and its return door so it can never be a soft-lock. */
+    void enterRoomEdit(LObj door) {
+        int id = Math.max(0, Math.min(3, door.variant));
+        edRoomMode = true; edRoomId = id;
+        edCourseStash = new ArrayList<>(edObjs); edCourseW = edWorldW;   // edObjs is final: swap contents, not the reference
+        edObjs.clear(); edObjs.addAll(edRooms[id]);
+        if (edObjs.isEmpty()) { LObj g = new LObj(O_GROUND, 0, groundY); g.w = 54; edObjs.add(g); }
+        boolean hasDoor = false;
+        for (LObj o : edObjs) if (o.type == O_DOOR) { hasDoor = true; break; }
+        if (!hasDoor) { LObj dr = new LObj(O_DOOR, 3, groundY); dr.variant = id; edObjs.add(dr); }
+        edWorldW = 54f; edSel = -1; edCamX = 0f;
+        undoStack.clear();
+        markDirty();
+        editorRebuild();
+        showToast("ROOM " + (id + 1) + " — BUILD IT, THEN TAP EXIT ROOM");
+    }
+    void exitRoomEdit() {
+        if (!edRoomMode) return;
+        edRooms[edRoomId].clear(); edRooms[edRoomId].addAll(edObjs);   // write the room back before restoring the course
+        edObjs.clear(); edObjs.addAll(edCourseStash);
+        edWorldW = edCourseW;
+        edRoomMode = false; edSel = -1; edCamX = clampEdCam(edCamX);
+        markDirty();
+        editorRebuild();
+        showToast("BACK TO THE COURSE");
+    }
+    boolean editorHasRooms() {
+        if (edRooms == null) return false;
+        for (List<LObj> rl : edRooms) if (rl != null && !rl.isEmpty()) return true;
+        return false;
+    }
+
     void saveEditor() {
+        if (edRoomMode) exitRoomEdit();   // v1.3: saving always writes the whole level (course + rooms)
         // v0.4.1/v0.5: never write a custom file for a layout that is still
         // the seeded default (wide check on wide levels, legacy anchor check
         // on legacy ones). Any stale file goes.
-        boolean seededCopy = edWorldW > COLS
+        // v1.3: a level carrying rooms is never a seeded copy.
+        boolean seededCopy = !editorHasRooms() && (edWorldW > COLS
                 ? isWideSeededEquivalent(editLevel, edObjs)
-                : isSeededEquivalent(editLevel, edObjs);
+                : isSeededEquivalent(editLevel, edObjs));
         if (seededCopy) {
             deleteCustom(editLevel);
             edDirty = false;
             showToast("SAME AS DEFAULT - NO CUSTOM SAVED");
             return;
         }
-        if (saveCustom(editLevel, edObjs, edWorldW)) { edDirty = false; showToast("LEVEL " + (editLevel + 1) + " SAVED!"); }
+        if (saveCustom(editLevel, edObjs, edWorldW, edRooms)) { edDirty = false; showToast("LEVEL " + (editLevel + 1) + " SAVED!"); }
         else showToast("SAVE FAILED");
     }
     void tryExitEditor() {
@@ -7451,6 +8143,8 @@ public class GameView extends View {
         else { screen = S_MAP; }
     }
     void testEditor() {
+        if (edRoomMode) exitRoomEdit();   // v1.3: TEST always runs the whole level
+        srcRooms = edRooms;               // v1.3: the editor's rooms are what TEST walks into
         heroChar = selChar;   // v0.9: TEST plays the selected character
         buildCustomRuntime(snapshotObjs(), editLevel, edWorldW);
         hearts = 3;
@@ -7481,17 +8175,29 @@ public class GameView extends View {
         edContentY = viewH + C * 5.0f;
         float r1 = edContentY + C * 0.3f, r2 = r1 + C * 4.4f, bhh = C * 3.6f;
         if (!trayOpen && edSel >= 0 && edSel < edObjs.size()) {
-            // selection actions row (7 big buttons) + library/test/watch row
-            float bwA = (W - C * 1.2f - 6 * C * 0.45f) / 7f;
-            RectF[] tb = {tbDel, tbFlip, tbVar, tbDup, tbWm, tbWp, edBtnDone};
-            for (int i = 0; i < 7; i++) tb[i].set(C * 0.6f + i * (bwA + C * 0.45f), r1, C * 0.6f + i * (bwA + C * 0.45f) + bwA, r1 + bhh);
+            // selection actions row (7 big buttons; 8 with a door selected
+            // or in ROOM mode — the ROOM/EXIT button joins, §3.5)
             LObj selO = edObjs.get(edSel);
+            boolean showRoom = edRoomMode || selO.type == O_DOOR;
+            int nb = showRoom ? 8 : 7;
+            float bwA = (W - C * 1.2f - (nb - 1) * C * 0.45f) / nb;
+            RectF[] tb = showRoom ? new RectF[]{tbDel, tbFlip, tbVar, tbDup, tbRoom, tbWm, tbWp, edBtnDone}
+                    : new RectF[]{tbDel, tbFlip, tbVar, tbDup, tbWm, tbWp, edBtnDone};
+            for (int i = 0; i < nb; i++) tb[i].set(C * 0.6f + i * (bwA + C * 0.45f), r1, C * 0.6f + i * (bwA + C * 0.45f) + bwA, r1 + bhh);
+            if (!showRoom) tbRoom.set(0, 0, 0, 0);
             if (!hasVariant(selO)) tbVar.set(0, 0, 0, 0);
             if (!resizable(selO)) { tbWm.set(0, 0, 0, 0); tbWp.set(0, 0, 0, 0); }
             edBtnLib.set(C * 0.6f, r2, W * 0.45f, r2 + bhh);
             edBtnTest.set(W * 0.45f + C * 0.5f, r2, W * 0.72f, r2 + bhh);
             edBtnWatch.set(W * 0.72f + C * 0.5f, r2, W - C * 0.6f, r2 + bhh);
+        } else if (!trayOpen && edRoomMode) {
+            // v1.3: in ROOM mode with nothing selected, EXIT ROOM owns r1
+            tbRoom.set(C * 0.6f, r1, W * 0.45f, r1 + bhh);
+            edBtnLib.set(0, 0, 0, 0); edBtnTest.set(0, 0, 0, 0); edBtnWatch.set(0, 0, 0, 0);
+            edBtnSave.set(C * 0.6f, r2, W / 2f - C * 0.3f, r2 + bhh);
+            edBtnExit.set(W / 2f + C * 0.3f, r2, W - C * 0.6f, r2 + bhh);
         } else if (!trayOpen) {
+            tbRoom.set(0, 0, 0, 0);
             edBtnLib.set(C * 0.6f, r1, W * 0.45f, r1 + bhh);
             edBtnTest.set(W * 0.45f + C * 0.5f, r1, W * 0.72f, r1 + bhh);
             edBtnWatch.set(W * 0.72f + C * 0.5f, r1, W - C * 0.6f, r1 + bhh);
@@ -7573,11 +8279,17 @@ public class GameView extends View {
                         else { edObjs.add(c); edSel = edObjs.size() - 1; markDirty(); editorRebuild(); }
                         return true;
                     }
+                    if (tbRoom.width() > 0 && tbRoom.contains(x, y)) {   // v1.3: ROOM / EXIT (§3.5)
+                        if (edRoomMode) exitRoomEdit();
+                        else if (sel.type == O_DOOR) enterRoomEdit(sel);
+                        return true;
+                    }
                     if (tbWm.contains(x, y) && resizable(sel)) { pushUndo(); sel.w = Math.max(1, sel.w - 1); markDirty(); editorRebuild(); return true; }
                     if (tbWp.contains(x, y) && resizable(sel)) { pushUndo(); sel.w = Math.min(maxW(sel), sel.w + 1); markDirty(); editorRebuild(); return true; }
                     if (edBtnDone.contains(x, y)) { edSel = -1; return true; }
                 }
                 // deck: main buttons (always visible when the tray is closed)
+                if (edRoomMode && (edSel < 0 || edSel >= edObjs.size()) && tbRoom.contains(x, y)) { exitRoomEdit(); return true; }   // v1.3
                 if (edBtnLib.contains(x, y)) { trayOpen = true; return true; }
                 if (edBtnTest.contains(x, y)) { testEditor(); return true; }
                 if (edBtnWatch.contains(x, y)) { startWatch(); return true; }
@@ -7729,6 +8441,7 @@ public class GameView extends View {
                 edObjs.clear();
                 for (LObj o : seeded) edObjs.add(o.copy());
                 edWorldW = COLS * 5f; edCamX = 0f;
+                edRoomMode = false; edCourseStash = null; edRooms = seededRooms(editLevel);   // v1.3: rooms reset too
                 undoStack.clear(); edSel = -1; edDirty = false;
                 editorRebuild();
                 showToast("LEVEL RESET TO DEFAULT");
@@ -8249,11 +8962,14 @@ public class GameView extends View {
         }
         bigTitle(cv, "WORLD MAP", COLS / 2f, 4.6f, 3.4f, 0xFFFFD23F, 0xFF8A4B00);
         text(cv, "20 LEVELS - 5 ZONES - CLEAR ONE TO UNLOCK THE NEXT", COLS / 2f, 7.6f, 1.05f, 0xFFFFFFFF, Paint.Align.CENTER);
-        text(cv, "COINS: " + coins + "    STARS: " + totalStars() + "/60    GEAR: " + gearCount() + "/8", COLS / 2f, 9.8f, 1.3f, 0xFFFFD23F, Paint.Align.CENTER);   // v0.7 (+ v1.2 gear total)
+        text(cv, "COINS: " + coins + "    STARS: " + totalStars() + "/60    GEAR: " + gearCount() + "/8    SHARDS: " + shardTotal() + "/20", COLS / 2f, 9.8f, 1.3f, 0xFFFFD23F, Paint.Align.CENTER);   // v0.7 (+ v1.2 gear total, v1.3 shards)
         String[] zoneNames = {"ZONE 1 - PIXEL PLAINS", "ZONE 2 - CIRCUIT CAVERNS", "ZONE 3 - SKY CIRCUIT", "ZONE 4 - GEARWORKS DEPTHS", "ZONE 5 - STAR NEXUS CASTLE"};
         for (int z = 0; z < 5; z++) {
             float zy = (nodeY[z * 4] - C * 2.6f) / C;
             text(cv, zoneNames[z], 2, zy, 1.15f, 0xE6FFFFFF, Paint.Align.LEFT);
+            // v1.3 (§4.2): a completed zone's name wears the gold shard
+            if (zoneShardCount(z) == 4)
+                drawStarShape(cv, (2 + tp.measureText(zoneNames[z]) / C + 1.1f) * C, (zy - 0.35f) * C, C * 0.62f, 0xFFFFD23F);
         }
         p.setColor(0xFFFFE9A8); p.setStyle(Paint.Style.FILL);
         for (int i = 0; i < 19; i++) {
@@ -8293,6 +9009,13 @@ public class GameView extends View {
             int bst = bestStars(i);
             for (int k = 0; k < bst; k++)
                 drawStarShape(cv, nodeX[i] + (k - 1) * C * 1.15f, nodeY[i] + rad + C * 2.9f, C * 0.52f, 0xFFFFD23F);
+            // v1.3 (§4.3): the shard tell — a slate shard beside the name
+            // while this level still hides one, gold once all are found.
+            int sb = levelShardBits(i);
+            if (sb != 0) {
+                boolean allFound = (sb & ~shardMask[i / 4]) == 0;
+                drawStarShape(cv, nodeX[i] - rad - C * 1.15f, nodeY[i] + rad + C * 1.35f, C * 0.55f, allFound ? 0xFFFFD23F : 0xFF4A5468);
+            }
         }
         int cur = Math.min(unlocked - 1, 19);
         drawCharFigure(cv, selChar, nodeX[cur] / C - 3.6f, nodeY[cur] / C + 2.1f, 5.2f, true);   // v0.9: the marker is your chosen hero
@@ -8343,7 +9066,9 @@ public class GameView extends View {
      *  pieces in colour with name + effect card (tap a cell); unowned as
      *  silhouettes with the ZONE hint — never the level, never the spot.
      *  No shop, no equip screen: the panel says so. On a fresh save all
-     *  eight are silhouettes — honest Phase A: sources arrive in B-D. */
+     *  eight are silhouettes; v1.3 Phase B adds the shard tracker row
+     *  under the grid (sources live: rooms, vaults, arenas; the four
+     *  sub-boss pieces land in Phases C/D). */
     void drawGearPanel(Canvas cv) {
         rectPx(cv, 0, 0, W, H, 0xB3000000);
         float px = W * 0.06f, pw = W * 0.88f, py = H * 0.14f, ph = C * 40f;
@@ -8372,6 +9097,21 @@ public class GameView extends View {
                 textPx(cv, zone, r.centerX(), r.top + C * 8.6f, C * 0.82f, 0xFF4A4A58, Paint.Align.CENTER);
             }
         }
+        // v1.3 (§4.2): the shard tracker — per-zone shards + the next tier
+        float sy = py + C * 31.3f;
+        textPx(cv, "STAR SHARDS: " + shardTotal() + "/20", W / 2f, sy, C * 1.15f, 0xFFFFD23F, Paint.Align.CENTER);
+        float gw2 = C * 0.92f, zoneW = 4 * gw2 + C * 1.5f, totW = 5 * (4 * gw2) + 4 * C * 1.5f;
+        float sx0 = px + (pw - totW) / 2f;
+        for (int z = 0; z < 5; z++)
+            for (int b = 0; b < 4; b++)
+                drawStarShape(cv, sx0 + z * zoneW + b * gw2 + gw2 / 2f, sy + C * 1.55f, C * 0.42f,
+                        (shardMask[z] & (1 << b)) != 0 ? 0xFFFFD23F : 0xFF3A3F4A);
+        String tier = shardTotal() >= 20 ? "TIER: SHARD CROWN - +25 CLEAR BONUS"
+                : shardTotal() >= 15 ? "TIER: SHARD SPARK - NEXT AT 20"
+                : shardTotal() >= 10 ? "TIER: SHARD HEART - NEXT AT 15"
+                : shardTotal() >= 5 ? "TIER: SHARD MAGNET - NEXT AT 10"
+                : "NEXT TIER AT 5: SHARD MAGNET";
+        textPx(cv, tier, W / 2f, sy + C * 3.1f, C * 0.95f, th().panelDim, Paint.Align.CENTER);
         float dy = py + ph - C * 4.6f;
         if (gearSel >= 0 && gearOwned[gearSel]) {
             textPx(cv, GEAR_NAMES[gearSel], W / 2f, dy, C * 1.3f, GEAR_COL[gearSel], Paint.Align.CENTER);
@@ -8695,8 +9435,56 @@ public class GameView extends View {
     // v0.4 layers: sky (screen space) -> background bitmap at 0.35x parallax ->
     // hills at 0.6x (fallback art only) -> world objects at 1.0x, all clipped by
     // the caller to the game viewport. Editor passes edit=true (camera locked at 0).
-    void drawScene(Canvas cv, boolean edit) {
-        LevelDef d = LEVELS[curLevel];
+    /** v1.3: zone trim colours for doors (one per zone). */
+    static final int[] ZONE_TRIM = {0xFF46C93C, 0xFF37E0C8, 0xFF7FB2E5, 0xFFFF9F1C, 0xFFFFD23F};
+    /** v1.3 (§3.1): a real door — frame, zone-trim lintel, paneled leaf,
+     *  gold knob, stone step. Room (exit) doors wear blue-grey so the way
+     *  home never reads as a way in. World coords, canvas pre-translated. */
+    void drawDoorShape(Canvas cv, float x, float y, int zone, boolean exit) {
+        rect(cv, x - 0.35f, y - 11.6f, 5.7f, 11.6f, 0xFF2E2013);
+        rect(cv, x - 0.35f, y - 11.6f, 5.7f, 0.85f, ZONE_TRIM[Math.max(0, Math.min(4, zone))]);
+        rect(cv, x + 0.35f, y - 10.75f, 4.3f, 10.75f, exit ? 0xFF4E6E8C : 0xFF8A5A2B);
+        rect(cv, x + 0.9f, y - 10.05f, 3.2f, 4.1f, exit ? 0xFF3E5A76 : 0xFF74491F);
+        rect(cv, x + 0.9f, y - 5.15f, 3.2f, 4.1f, exit ? 0xFF3E5A76 : 0xFF74491F);
+        circlePx(cv, (x + 3.85f) * C, (y - 5.3f) * C, C * 0.42f, 0xFFFFD23F);
+        rect(cv, x - 0.35f, y - 0.5f, 5.7f, 0.5f, 0xFF5A6272);
+    }
+    /** v1.3 (§3.3): a reward chest — banded lid in the reward's colour;
+     *  opened chests rest with the lid tipped back. */
+    void drawChestShape(Canvas cv, ChestR c) {
+        int band = c.reward == 0 ? GEAR_COL[Math.max(0, Math.min(7, c.param))]
+                : c.reward == 1 ? 0xFFFFD23F : c.reward == 2 ? 0xFFFFF3D6 : 0xFFB0B7C3;
+        if (c.opened) {
+            rect(cv, c.x, c.y - 1.5f, 3.4f, 1.5f, 0xFF6E4520);
+            rect(cv, c.x - 0.3f, c.y - 2.7f, 3.4f, 1.15f, 0xFF8A5A2B);
+            rect(cv, c.x - 0.3f, c.y - 2.7f, 3.4f, 0.35f, band);
+        } else {
+            rect(cv, c.x, c.y - 2.3f, 3.4f, 2.3f, 0xFF8A5A2B);
+            rect(cv, c.x, c.y - 2.3f, 3.4f, 0.8f, 0xFFA56B47);
+            rect(cv, c.x + 1.45f, c.y - 2.3f, 0.5f, 2.3f, band);
+            rect(cv, c.x + 1.28f, c.y - 1.55f, 0.84f, 0.84f, 0xFFFFD23F);
+        }
+    }
+    /** v1.3 (§4): a Star Shard pickup — gold star with a pale heart, and
+     *  the GLINT cue (§4.3): a sparkle pulse every ~2.5s that carries
+     *  glintRange() cells (7, or 14 with the Lantern) so a shard calls
+     *  from off-screen before it can be seen. */
+    void drawShardPickup(Canvas cv, ShardR s, boolean edit) {
+        float bob = (float) Math.sin(time * 2.2f + s.x * 1.3f) * 0.25f;
+        float cxp = (s.x + 1f) * C, cyp = (s.y - 2f + bob) * C;
+        drawStarShape(cv, cxp, cyp, C * 1.05f, 0xFFFFD23F);
+        drawStarShape(cv, cxp, cyp, C * 0.5f, 0xFFFFF3D6);
+        if (!edit && aiMode == 0) {
+            float ph = (time * 0.4f + s.x * 0.37f) % 1f;
+            if (ph < 0.22f && Math.abs((hx + 1.3f) - (s.x + 1f)) < glintRange()) {
+                float gs = C * (0.7f + ph * 2.2f);
+                rectPx(cv, cxp - gs * 0.09f, cyp - gs, gs * 0.18f, gs * 2f, 0xFFFFF3D6);
+                rectPx(cv, cxp - gs, cyp - gs * 0.09f, gs * 2f, gs * 0.18f, 0xFFFFF3D6);
+            }
+        }
+    }
+
+    void drawScene(Canvas cv, boolean edit) {        LevelDef d = LEVELS[curLevel];
         int zone = curLevel / 4;
         float cam = edit ? edCamX : camX;   // v0.5: the editor has its own camera for wide levels
         // v1.1: stun-slam screen shake (§6.2) — ±0.15 cells, decaying with
@@ -8856,6 +9644,10 @@ public class GameView extends View {
             if (sg[1] < worldW - 0.2f) rect(cv, sg[1] - 0.45f, groundY, 0.45f, 2.2f, 0x55000000);
         }
         for (Prop pr : props) { if (onCam(cam, pr.x, 2)) drawProp(cv, pr, zone); }
+        // v1.3 Phase B: live doors, chests, shard pickups (§3/§4)
+        for (DoorR dr : doors) { if (onCam(cam, dr.x, 6)) drawDoorShape(cv, dr.x, dr.y, zone, dr.exit); }
+        for (ChestR ch : chests) { if (onCam(cam, ch.x, 4)) drawChestShape(cv, ch); }
+        for (ShardR sh : shardRs) { if (!sh.got && onCam(cam, sh.x, 3)) drawShardPickup(cv, sh, edit); }
         for (Solid s : solids) { if (onCam(cam, s.x, 3)) drawSolid(cv, s.x, s.y); }
         for (Spring s : springs) { if (onCam(cam, s.x, 3)) drawSpring(cv, s.x, s.y, s.anim); }
         for (Haz hz : hazards) { if (onCam(cam, hz.x, hz.w + 3)) drawHazard(cv, hz, d); }
@@ -9060,6 +9852,54 @@ public class GameView extends View {
         cv.restore();
     }
 
+    /** v1.3 (§3.1/§3.3): the claim prompts — a bobbing plaque over a hot
+     *  door ("▲ ENTER" / "▲ LEAVE") or chest ("▲ OPEN"). World space. */
+    void drawPrompts(Canvas cv) {
+        if (aiMode != 0 || doorFade > 0f) return;
+        if (promptDoor == null && promptChest == null) return;
+        float bob = (float) Math.sin(time * 3f) * 0.3f;
+        cv.save();
+        cv.translate(-camX * C, 0);
+        if (promptDoor != null) plaque(cv, promptDoor.x + 2.5f, promptDoor.y - 13.9f + bob, promptDoor.exit ? "▲ LEAVE" : "▲ ENTER");
+        if (promptChest != null) plaque(cv, promptChest.x + 1.7f, promptChest.y - 5.4f + bob, "▲ OPEN");
+        cv.restore();
+    }
+    // v1.3 darkness (§8): ONE radial-gradient helper, punched into a
+    // layer with DST_OUT — hero hole at lightRadius(), vent flames and
+    // unopened rewards glow small. The gradient is a unit shader whose
+    // local matrix is re-aimed per hole (no per-frame allocation).
+    Paint darkFill, darkCut; android.graphics.Matrix darkMtx;
+    void drawDarkness(Canvas cv) {
+        if (darkCut == null) {
+            darkFill = new Paint();
+            darkCut = new Paint();
+            darkCut.setXfermode(new android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.DST_OUT));
+            darkCut.setShader(new android.graphics.RadialGradient(0, 0, 1f,
+                    new int[]{0xFFFFFFFF, 0xFF9A9A9A, 0x00000000}, new float[]{0f, 0.7f, 1f},
+                    android.graphics.Shader.TileMode.CLAMP));
+            darkMtx = new android.graphics.Matrix();
+        }
+        int save = cv.saveLayer(0, 0, W, viewH, null);
+        darkFill.setColor(0xE8030408);
+        cv.drawRect(0, 0, W, viewH, darkFill);
+        punchLight(cv, (hx + 1.3f - camX) * C, (hy - 2.2f) * C, lightRadius() * C);
+        for (Haz hz : hazards) {
+            if (hz.kind != 1 || hz.x < roomX0 || hz.x > roomX0 + 54f || !ventFlaming(hz)) continue;
+            punchLight(cv, (hz.x + 1f - camX) * C, (hz.y - 2f) * C, C * 3.4f);
+        }
+        for (ChestR c : chests) if (!c.opened && c.x >= roomX0 && c.x < roomX0 + 54f)
+            punchLight(cv, (c.x + 1.7f - camX) * C, (c.y - 1.2f) * C, C * 2.2f);
+        for (ShardR s : shardRs) if (!s.got && s.x >= roomX0 && s.x < roomX0 + 54f)
+            punchLight(cv, (s.x + 1f - camX) * C, (s.y - 2f) * C, C * 2.2f);
+        cv.restoreToCount(save);
+    }
+    void punchLight(Canvas cv, float cx, float cy, float r) {
+        darkMtx.setScale(r, r);
+        darkMtx.postTranslate(cx, cy);
+        darkCut.getShader().setLocalMatrix(darkMtx);
+        cv.drawCircle(cx, cy, r, darkCut);
+    }
+
     void drawLevel(Canvas cv) {
         // ---- game viewport (top ~76%): world rendering is clipped to this rect ----
         cv.save();
@@ -9067,8 +9907,16 @@ public class GameView extends View {
         drawScene(cv, false);
         drawPlayHero(cv);
         drawHints(cv);          // v0.7: Level 1 teaching plaques (world space, under the clip)
+        if (inRoom && roomDark) drawDarkness(cv);   // v1.3: the Dark Gauntlet's light (§3.4/§8)
+        drawPrompts(cv);        // v1.3: "▲ ENTER" / "▲ OPEN" over hot doors + chests (§3.1/§3.3)
         drawEdgeArrow(cv);
         cv.restore();
+        // ---- screen space: HUD + the dedicated controller deck below ----
+        drawHUD(cv);
+        if (doorFade > 0f) {   // v1.3: door transition veil — black at the swap midpoint
+            float a = 1f - Math.abs(doorFade - 0.225f) / 0.225f;
+            rectPx(cv, 0, 0, W, viewH, Color.argb((int) (255 * Math.max(0f, Math.min(1f, a))), 2, 2, 6));
+        }
         // ---- screen space: HUD + the dedicated controller deck below ----
         drawHUD(cv);
         drawBossBar(cv);      // v1.1: the 9-segment gear HP bar (§6.1)
@@ -10065,8 +10913,13 @@ public class GameView extends View {
             rectPx(cv, dotX - C * 0.42f, pbY - C * 0.30f, C * 0.84f, C * 0.34f, headCol);
             rectPx(cv, dotX - C * 0.52f, pbY + C * 0.02f, C * 1.04f, C * 0.16f, headCol);
         }
-        rectPx(cv, pbX + pbW - C * 0.55f, pbY - C * 0.85f, C * 0.28f, C * 0.85f, 0xFFD8DEE8);
-        rectPx(cv, pbX + pbW - C * 0.27f, pbY - C * 0.85f, C * 0.85f, C * 0.5f, 0xFFFFD23F);
+        if (inRoom) {   // v1.3: in a room the bar's end wears a door, not the flag
+            rectPx(cv, pbX + pbW - C * 0.62f, pbY - C * 0.95f, C * 1.05f, C * 1.5f, 0xFF8A5A2B);
+            rectPx(cv, pbX + pbW - C * 0.62f, pbY - C * 0.95f, C * 1.05f, C * 0.22f, 0xFFFFD23F);
+        } else {
+            rectPx(cv, pbX + pbW - C * 0.55f, pbY - C * 0.85f, C * 0.28f, C * 0.85f, 0xFFD8DEE8);
+            rectPx(cv, pbX + pbW - C * 0.27f, pbY - C * 0.85f, C * 0.85f, C * 0.5f, 0xFFFFD23F);
+        }
     }
     void drawHeart(Canvas cv, float x, float y, boolean filled) {
         int col = filled ? 0xFFE63946 : 0xFF3A3F4A;
@@ -10120,10 +10973,16 @@ public class GameView extends View {
             case O_GEAR_GATE:   // v1.2: closed form in the editor (TEST renders it open, tagged)
                 drawGearGateShape(cv, o.x, o.y - 5f, o.x + o.w, o.y, Math.max(0, Math.min(7, o.variant)), false);
                 break;
-            case O_DOOR: case O_TUBE: case O_SHARD: {   // v1.2 props
-                Prop pr = new Prop(); pr.x = o.x; pr.y = o.y;
-                pr.type = o.type == O_DOOR ? 10 : o.type == O_TUBE ? 11 : 12;
-                pr.ph = o.x; drawProp(cv, pr, zone); break;
+            case O_DOOR: drawDoorShape(cv, o.x, o.y, zone, false); break;   // v1.3: the real door everywhere
+            case O_TUBE: {   // tubes stay props until Phase D
+                Prop pr = new Prop(); pr.x = o.x; pr.y = o.y; pr.type = 11; pr.ph = o.x; drawProp(cv, pr, zone); break;
+            }
+            case O_SHARD: {   // v1.3: the real pickup (glint suppressed in the editor via edit=true path)
+                ShardR sr2 = new ShardR(); sr2.x = o.x; sr2.y = o.y; drawShardPickup(cv, sr2, true); break;
+            }
+            case O_CHEST: {   // v1.3
+                ChestR cr = new ChestR(); cr.x = o.x; cr.y = o.y; cr.reward = Math.max(0, Math.min(3, o.variant)); cr.param = (int) o.rng;
+                drawChestShape(cv, cr); break;
             }
             case O_CRACK: {
                 Plat cp = new Plat(); cp.x = o.x; cp.y = o.y; cp.w = o.w; cp.cracked = true;
@@ -10235,13 +11094,18 @@ public class GameView extends View {
         textPx(cv, edHint(), W / 2f, viewH + C * 4.6f, C * 1.02f, 0xFFFFD23F, Paint.Align.CENTER);
         if (trayOpen) return;
         if (edSel >= 0 && edSel < edObjs.size()) {
-            String[] labels = {"DELETE", "FLIP", "VAR", "DUP", "W-", "W+", "DONE"};
-            int[] cols = {0xFFE63946, 0xFF2EC4B6, 0xFFFF9F1C, 0xFF46C93C, 0xFF79839A, 0xFF79839A, 0xFF2EC4B6};
-            RectF[] tb = {tbDel, tbFlip, tbVar, tbDup, tbWm, tbWp, edBtnDone};
-            for (int i = 0; i < 7; i++) pixelButtonAt(cv, tb[i], labels[i], cols[i], i == 0 || i == 2 ? 0xFFFFFFFF : 0xFF062A28);
+            boolean sr = tbRoom.width() > 0;   // v1.3: the ROOM/EXIT button joins for doors / ROOM mode
+            String[] labels = sr ? new String[]{"DELETE", "FLIP", "VAR", "DUP", edRoomMode ? "EXIT" : "ROOM", "W-", "W+", "DONE"}
+                    : new String[]{"DELETE", "FLIP", "VAR", "DUP", "W-", "W+", "DONE"};
+            int[] cols = sr ? new int[]{0xFFE63946, 0xFF2EC4B6, 0xFFFF9F1C, 0xFF46C93C, 0xFF7A5AE0, 0xFF79839A, 0xFF79839A, 0xFF2EC4B6}
+                    : new int[]{0xFFE63946, 0xFF2EC4B6, 0xFFFF9F1C, 0xFF46C93C, 0xFF79839A, 0xFF79839A, 0xFF2EC4B6};
+            RectF[] tb = sr ? new RectF[]{tbDel, tbFlip, tbVar, tbDup, tbRoom, tbWm, tbWp, edBtnDone}
+                    : new RectF[]{tbDel, tbFlip, tbVar, tbDup, tbWm, tbWp, edBtnDone};
+            for (int i = 0; i < labels.length; i++) pixelButtonAt(cv, tb[i], labels[i], cols[i], i == 0 || i == 2 ? 0xFFFFFFFF : 0xFF062A28);
         } else {
             pixelButtonAt(cv, edBtnSave, edDirty ? "SAVE *" : "SAVE", 0xFFFF9F1C, 0xFF331D00);
             pixelButtonAt(cv, edBtnExit, "EXIT", 0xFF5A6272, 0xFFFFFFFF);
+            if (edRoomMode) pixelButtonAt(cv, tbRoom, "EXIT ROOM", 0xFF7A5AE0, 0xFFFFFFFF);   // v1.3
         }
         pixelButtonAt(cv, edBtnLib, "+ LIBRARY", 0xFF2EC4B6, 0xFF062A28);
         pixelButtonAt(cv, edBtnTest, "TEST", 0xFF46C93C, 0xFF062A28);

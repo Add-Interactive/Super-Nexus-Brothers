@@ -1427,3 +1427,133 @@ use none of the new types yet.
   verify_gen, verify_ai, verify_migration, verify_enemy_physics.
 - King Gear (v1.1) untouched except the Anchor's arena exclusion,
   which is this build's hook by design. Stars/par times unchanged.
+
+## v1.3 — GEAR & GATES, PHASE B: SPACES — doors, rooms, cloud vaults, Star Shards (2026-12-07)
+
+Phase B of `GEAR_AND_GATES_DESIGN.md` (§3 doors/rooms, §4 vaults/
+shards): the world gains INTERIORS and a sky worth climbing. The first
+gear sources go live — **Spring Soles, Glow Lantern and Heart Tank are
+earnable now**, plus the Second-Star Anchor behind L18's arena — and
+16 of the 20 Star Shards can be found. A checkpoint build (no public
+release — the parent publishes).
+
+### Doors and the ▲-claim (§3.1/§3.2)
+- **The ▲-claim rule, exactly as specced:** grounded + hero centre
+  within 1.6 cells of a door's (or chest's) centre claims the ▲ press
+  BEFORE the jump — on both ▲ paths (the tap and the d-pad slide). A
+  always jumps; airborne ▲ always jumps; a missed claim is just a jump,
+  so the claim can never trap movement. When a door or chest is hot, a
+  bobbing plaque says so: **"▲ ENTER" / "▲ LEAVE" / "▲ OPEN"**.
+- **Five seeded doors** (L2/L7/L10/L14/L18 — one per zone, on each
+  level's opening flat) open **room strips**: 54-cell rooms appended
+  beyond the flag in the same runtime (`roomX0 = worldW + 8 +
+  roomId * 62`). Entering records every runtime list's size, appends
+  the room's objects, and pins the camera to the strip; exiting
+  truncates the lists back, so the course resumes EXACTLY — a ticking
+  shell keeps its state. The flag is sealed while `inRoom`, and **par
+  is pinned to `courseW`** — room/vault time can never buy or burn a
+  star. A carried shell is left behind at the door. Death in a room is
+  a normal level restart. A custom room with no return door gets one
+  auto-placed at entry — never a soft-lock.
+- **The five seeded rooms** (code-authored via `authorRoom`, all
+  sharing a shell of floor/ceiling/walls/return door):
+  - **L2 — CLIMB VAULT:** a platform staircase over a spike bed.
+    **SPRING SOLES** chest on the top platform; the room's Star Shard
+    rides the middle tier.
+  - **L7 — DARK GAUNTLET:** the game's first **darkness volume** — a
+    radial light punched around the hero at `lightRadius()` (5 cells,
+    11 with the Lantern), vent flames and unopened rewards glowing
+    small through the black. **HEART TANK** chest at the far end;
+    shard on a perch over the spikes.
+  - **L10 — SHELL PUZZLE:** two turtles to stomp and kick around a
+    zigzag climb; the **shard chest** crowns it, a 30-coin stash chest
+    waits below.
+  - **L14 — ENEMY ARENA (2 waves):** the door locks behind you (a
+    full-height wall); clear both waves and the **shard chest** + a
+    Star Spark cache chest appear.
+  - **L18 — ENEMY ARENA (3 waves):** same law, one more wave — the
+    prize is the **SECOND-STAR ANCHOR** chest.
+- **One-visit rewards, honestly kept:** gear/shard rewards persist via
+  `room_done_<level>_<room>` prefs + the ownership masks themselves —
+  repeat visits are welcome, but an earned chest rests open and pays
+  nothing twice. Coin stashes and Spark caches re-fill once per run.
+  Arena waves re-arm per run until their chest is taken; after that
+  the room is a quiet shortcut. Chests also open by **bump from
+  below**, not only by claim.
+
+### Cloud vaults + Star Shards (§4)
+- **Ten vault routes** (2 per zone) climb above the highest tiers:
+  a spring and a 3-coin arc cue the entry; the steps (dy 11.5 → 16.5
+  → 21) are plain-jumpable by ANY hero — the design's tight line.
+  Designed heroes and gear only make a vault easier, never possible.
+  In gate levels (L9/L15/L17) the vault sits PAST the hero gate, so no
+  vault is ever a flyover. The **Glow Lantern** waits in the L3
+  vault's chest, its shard beside it; Zone 5's fourth shard sits on
+  King Gear's sky bridge.
+- **Shards are per-zone 4-bit masks** in prefs (`shards_<zone>`,
+  commit()-written like gear): bits 0/1 = the zone's vaults, 2 = its
+  door room, 3 = its sub-boss nook. **Global tiers** (real play only,
+  via `shardTier()`): **5 = Shard Magnet** (coins home from 2.0 cells;
+  the Magnet Coil's 3.5 overrides), **10 = Shard Heart** (+1 starting
+  heart, stacks with the Tank to the cap of 5), **15 = Shard Spark**
+  (Star Spark lasts 12s), **20 = Shard Crown** (+25 clear bonus).
+  Completing a zone pays a one-time **100 coins** and puts a gold
+  shard beside the zone's name on the map.
+- **The cue language (§4.3):** every unfound shard GLINTS — a sparkle
+  pulse every ~2.5s that carries `glintRange()` cells (7, or 14 with
+  the Lantern), so a shard calls from off-screen; vault entries wear
+  the upward 3-coin arc. The map tells the truth per level: a slate
+  shard beside a node's name while it still hides one, gold when all
+  are found. Counters live in the map header (`SHARDS: n/20`) and in
+  the GEAR panel's new tracker (per-zone shards + the next tier).
+- **Deferred to C/D, by design:** the four sub-boss NOOK shards for
+  zones 1–4 (L4/L8/L12/L16) — those arenas don't exist until their
+  bosses do, so tiers 5/10/15 are reachable in Phase B and the Crown
+  (20) completes in Phase D. Warp tubes remain props (Phase D); the
+  tray label and placement toast say so.
+
+### Customs: JSON v3 + builder ROOM mode (§3.5)
+- Custom format bumps to **v3**: a top-level `"rooms"` array of
+  `{id, objects}` in room-local coordinates (x 0–54), written only
+  when a room is non-empty (roomless customs stay v2). v1/v2 files
+  keep loading; an old build reading a v3 file falls back to the
+  seeded level, never a crash. A file carrying rooms is never treated
+  as a seeded copy.
+- **Builder ROOM mode:** select a door and its toolbar gains an 8th
+  button — **ROOM**. The editor swaps the course for the room's own
+  54-cell list (EXIT ROOM swaps back); a fresh room is seeded with a
+  floor and its return door. SAVE writes course + rooms together;
+  TEST/WATCH exit room mode first and play the whole level, doors
+  included. Doors now cycle **variant = room id (0–3)**; the new
+  **CHEST** tray object cycles **variant = reward kind** (gear / shard
+  / spark / coins, `rng` = its parameter). In customs, chests and
+  shards degrade to coin-only rewards — customs still earn nothing
+  persistent (§1.6), and the toasts say so.
+- **Migration:** a v2-era builder file that is just the v1.2 seeded
+  layout (an unedited save from before doors/vaults) is retired on
+  load exactly like the older stale-copy migrations, so the Phase B
+  layout takes over. Genuinely edited files never match and survive.
+  (Mechanics: `genSecrets=false` reproduces the v1.2 layout for the
+  comparison; the flag exists for nothing else.)
+
+### Honesty + regression guards
+- Gear and shards stay inert in AI/TEST/demo (`gearOn` / `shardTier`
+  gates); the AI ignores doors entirely — teasers never enter rooms or
+  vaults, and found shards never respawn. `grantGear` has exactly ONE
+  caller in the whole app — `openChest` — and there is still **no
+  debug grant** (Jeff's ruling; `verify_gear.py` enforces it).
+- Doors render as real doors everywhere now (frame, zone-trim lintel,
+  paneled leaf, gold knob) in levels and in the builder; the old
+  Phase A prop drawings are retired. The GEAR panel's "sources arrive
+  in B–D" era is over for four pieces: Magnet Coil + Aegis Plating
+  still wait for their sub-bosses (Phase C), Drift Feather + Furnace
+  Charm for Phase D.
+- **Verification:** `verify_gen.py` gains the Phase B assertions
+  (doors on opening flats; every vault span inside one ground run with
+  plain-jump steps and no gate flyovers; room-strip bounds, camera
+  pin, flag seal, par pin; L7 darkness on `lightRadius()`; both ▲
+  paths routed through `tryClaimUp`). `verify_gear.py` gains the shard
+  section (bitmask round-trip, zone payout once, tier routing, and the
+  `levelShardBits` table cross-checked against the authored sources —
+  16 live, 4 deferred). All five harnesses pass; hero gates re-verified
+  with gear on; King Gear and Phase A behaviour unchanged.
