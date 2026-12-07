@@ -554,6 +554,11 @@ public class GameView extends View {
     // host pause and every ~5s in a level. Restored levels start FRESH —
     // mid-run coins/hearts are never restored (see README).
     boolean sessionRestored = false, restoreEditorPending = false; long lastSessionSaveMs = 0;
+    // v1.7 UPDATE = COLD BOOT: set in the constructor when the running
+    // versionCode differs from the stored one (or cannot be read). The
+    // session snapshot is dropped and the game boots to the loading
+    // screen like a first install; all progress is untouched.
+    boolean coldBoot = false;
     // ALLOCATION AUDIT scratch: hot draw/update paths reuse these instead
     // of allocating per frame (see README v0.99 for the before/after).
     final RectF tmpRf = new RectF(), tmpRf2 = new RectF(), rowRf = new RectF();
@@ -1325,12 +1330,52 @@ public class GameView extends View {
                 lastCrashSurface = "crash";
             }
         } catch (Throwable ignored) {}
+        // v1.7 UPDATE = COLD BOOT (Jeff's rule, 2026-12-07): every update
+        // boots like a first install — loading screen, then START — with
+        // all progress intact. The running versionCode (read live from
+        // PackageManager; the build stamps it in aapt2) is compared with
+        // the stored one BEFORE any session restore is applied:
+        //   different (upgrade OR downgrade)          -> cold boot
+        //   no stored value, but an existing save     -> cold boot (an
+        //     install that predates this feature)
+        //   no stored value and no save               -> first install;
+        //     the normal first boot already loads in
+        //   same version                              -> untouched: the
+        //     resident home keeps its place, restore works as v0.99 made it
+        // A cold boot drops ONLY the ephemeral session snapshot (the five
+        // session_* keys) — unlocks, stars, coins, gear, shards, settings,
+        // customs, dock and hidden apps are never touched. If the version
+        // read itself fails, fail SAFE toward the loading screen: a
+        // spurious cold boot costs one START tap, a missed one breaks the
+        // rule. Safe Mode is not fought: the crash boot above still wins
+        // the screen, and a Safe Mode restart never re-runs this check.
+        coldBoot = false;
+        int curVerCode = -1;
+        try {
+            curVerCode = host.getPackageManager()
+                    .getPackageInfo(host.getPackageName(), 0).versionCode;
+        } catch (Throwable ignored) { curVerCode = -1; }
+        try {
+            int storedVer = prefs.getInt("last_version_code", -1);
+            boolean hasSave = onboardDone || prefs.contains("unlocked")
+                    || prefs.contains("coins") || prefs.contains("char");
+            if (curVerCode < 0) coldBoot = true;
+            else if (storedVer < 0) coldBoot = hasSave;
+            else coldBoot = storedVer != curVerCode;
+            if (coldBoot) {
+                prefs.edit().remove("session_ms").remove("session_screen")
+                        .remove("session_level").remove("session_char")
+                        .remove("session_mapscroll").apply();
+            }
+            if (curVerCode >= 0 && storedVer != curVerCode)
+                prefs.edit().putInt("last_version_code", curVerCode).apply();
+        } catch (Throwable ignored) { coldBoot = true; }
         // v0.99 SESSION RESTORE: a < 12h-old snapshot of a map / level /
         // editor session comes back after process death. Safe Mode wins
         // over restore, and onboarding (first run) wins over both — a new
         // user always meets the game properly. Consumed on use so a second
         // cold start never loop-restores.
-        if (!safeMode && onboardDone) {
+        if (!safeMode && onboardDone && !coldBoot) {
             try {
                 long sMs = prefs.getLong("session_ms", 0);
                 int sScreen = prefs.getInt("session_screen", S_LOAD);

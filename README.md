@@ -1864,3 +1864,41 @@ verification harnesses pass, extended for Phase D.
 - Note on size: the APK is 24,235,335 bytes — the sub-boss art set
   (all four bosses) ships as height-512 renders; the growth is the
   art, not the code.
+
+## v1.7 — UPDATE = COLD BOOT: every update starts at the loading screen (2026-12-07)
+
+Jeff's rule: an update is a fresh meeting. Whenever the app's version
+changes, the game boots exactly like a first install — loading screen,
+then the start screen, and the player taps START — no matter where the
+last session left off. While the same version keeps running as the
+home screen, nothing changes: it stays where it was, and the v0.99
+session restore (WELCOME BACK after process death) works as before.
+
+- **The check**: in the GameView constructor, BEFORE any session
+  restore is applied, the running versionCode — read live from
+  PackageManager (`getPackageInfo(...).versionCode`; the build stamps
+  it in aapt2) — is compared with the stored `last_version_code` pref.
+  Different in either direction (upgrade OR downgrade) → cold boot.
+  No stored value but an existing save → cold boot (that install
+  predates this feature). No stored value and no save → the normal
+  first boot, which already loads in. Same version → untouched.
+- **What a cold boot touches**: ONLY the ephemeral session snapshot
+  (the five `session_*` keys are removed) plus `last_version_code`
+  itself. Unlocks, stars, coins, gear, shards, settings, customs,
+  dock, hidden apps — all progress — are never read for writing,
+  never removed, never reset. The WELCOME BACK toast cannot fire on a
+  cold boot: it lives inside the restore block, which is gated off.
+- **Fail-safe**: if the version read itself fails, the boot fails
+  toward the loading screen — a spurious cold boot costs one START
+  tap; a missed one would break the rule.
+- **Safe Mode is not fought**: the crash boot still wins the screen
+  when a fresh crash record exists, the version check never touches
+  the crash keys, and a Safe Mode RESTART on the same version behaves
+  exactly as it did in v0.99 — it is not an update.
+- **Verification**: new `hidden_files/verify_boot.py` ports the
+  decision and asserts the full logic table (upgrade / same / pre-
+  feature-with-save / first install / downgrade / unreadable version)
+  plus source inspection: the comparison precedes the restore, the
+  cold-boot block removes exactly the five session keys and writes
+  exactly one key, no progress key appears in it, and safeRestart()
+  is untouched. All five prior harnesses still pass.
