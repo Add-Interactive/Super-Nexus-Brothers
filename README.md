@@ -908,8 +908,10 @@ Five fixes from Jeff's v0.96 phone review, in one build.
 
 In v0.1: load screen, world map + progression, full level engine, reactive
 turtles, hero walk/jump, real app icons + app grid, SET AS HOME, HUD.
-Not yet: sound/music (visual only for now), widget hosting, hero power-ups,
-boss levels for x-4 stages.
+(Historical note: this was the v0.1 snapshot. Everything it once listed as
+"not yet" — synthesized sound/music, widget hosting, hero power-ups, and a
+boss at the end of every zone — has long since shipped; see the version
+sections below.)
 
 ## Build
 
@@ -2163,3 +2165,82 @@ help-system function writes prefs or game state. The hub is
 read-only: its only state is view state, and it touches no gameplay
 code path. All nine harnesses pass (gen / ai / migration / enemy
 physics / gear / boot / editor / beatability / help).
+
+## v2.2-beta1 — BETA CLEANUP: the CODE_REVIEW fixes, dressed for friends (2026-12-07)
+
+The full-codebase review (`CODE_REVIEW.md`) graded the game for a new
+audience — friends on unknown phones — and this build works its list.
+Version-name **2.2-beta1**, version-code **30**. A tenth harness,
+`hidden_files/verify_beta.py`, asserts every item below; all ten
+harnesses pass.
+
+**The six MUSTs:**
+
+1. **The screen can sleep again.** `MainActivity` no longer sets
+   `FLAG_KEEP_SCREEN_ON` unconditionally. `GameView.syncKeepScreenOn()`
+   recomputes the answer every frame from live state — awake ONLY
+   during active level play and AUTO (never with pause, a menu, the
+   intro card, the clear panel, or the AUTO results card up) — and
+   touches the window flag only when the answer changes. As a HOME
+   app, the phone now times out normally on the start screen and map.
+2. **Deferred init cannot die silently.** `decode()` catches
+   `Throwable` (an `OutOfMemoryError` is an `Error` — the old
+   `Exception` catch let it kill the `snb-init` thread and leave the
+   game half-initialised forever). The thread body is fully guarded and
+   the swap-in post sits *after* the guard, so it is always reached;
+   if the app query died, `applyDeferredInit` falls back to the
+   synchronous `loadApps()`. Any missing art sets the degraded state:
+   a crash-record entry (count + class name; deliberately *not*
+   `crash_last_ms`, so it can't arm the Safe-Mode boot) and an honest
+   line — `ART: FULL` vs `ART: REDUCED — LOW MEMORY` — in the Settings
+   footer and in HELP → ABOUT → THIS BUILD.
+3. **Level-code import is capped.** Gzip inflation is a bounded read:
+   past 2 MB (real codes are ~8 KB) the import fails with the existing
+   "THE CODE IS DAMAGED" message and changes nothing. The parser
+   clamps behind it are untouched.
+4. **Friends can leave.** HELP → GAME SYSTEMS gains **LEAVING MATA
+   BROS** (Settings → Apps → Default apps → Home app; uninstalling is
+   clean; you never need to uninstall to switch back), and onboarding
+   card 1 gains a line pointing at it.
+5. **The signing key is pinned.** The debug keystore is backed up to
+   `keys/debug.keystore` (see `keys/README-keys.md`), and `build.sh`
+   now **fails loudly** if the keystore is missing instead of silently
+   generating a new one — a new key would force every tester to
+   uninstall and lose all progress. (`SNB_ALLOW_KEYGEN=1` restores the
+   old behaviour for CI only.) This build's certificate SHA-256 is
+   verified identical to v2.1's at ship time.
+6. **The notification disclosure is written down.** HELP → GAME
+   SYSTEMS and onboarding card 2 both say it plainly: notification
+   text shows only in the game's own MAIL panel, on-device; the latest
+   15 live in memory; only per-app counts are kept; nothing is sent
+   anywhere. (The code was already clean — this is the telling.)
+
+**The cheap SHOULDs:** dead `lerpCol` deleted; the unused
+`com.android.vending` manifest query removed; the stale v0.1-era
+"Not yet" line in this README corrected; `verify_boot` /
+`verify_beatability` / `verify_help` now resolve the project root from
+the script location and run from any cwd; the editor draft writers got
+a `volatile` flag and distinct tmp filenames (`.draft.now.tmp` /
+`.draft.bg.tmp`) so two live writers can't interleave one file;
+`queryApps()` moved off the main thread in `refreshApps` (background
+query + posted swap, same throttle/in-flight semantics, synchronous
+fallback); `Snd.zone()` synchronized so the music-gen thread and
+`playMusic` can't double-render a loop. **Not done, deliberately:**
+the bitmap memory diet (SHOULD-1) — noted for the beta notes, not
+this build.
+
+**Beta dressing:** a gold **★ FRIENDS & FAMILY BETA ★** tag under the
+start-screen title; HELP → ABOUT gains a THIS BUILD block (version +
+art state); the Settings footer shows `MATA BROS 2.2-beta1 • ART: …`
+on every visit. **`BETA_TESTER_GUIDE.md`** at the project root covers
+installing (Chrome download, unknown-apps grant, the Play Protect
+note), setting HOME and undoing it, the three permissions and what
+each is for, what to test, the honest known-issues list, how to
+report, and the mid-run force-kill behaviour pre-answered as
+by-design.
+
+**Untouched, per the review's MUST-NOT-TOUCH list:** `BOSS_CFG` and
+every boss state machine, the physics constants, the gear invariants,
+the v1.7 cold-boot block, AUTO's integrity latches, the
+`parseCustomRoot` clamps, Safe Mode's entry paths, and the migration
+machinery.

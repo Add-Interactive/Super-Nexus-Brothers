@@ -70,7 +70,11 @@ public class MainActivity extends Activity {
     @Override protected void onCreate(Bundle s) {
         super.onCreate(s);
         installCrashHandler();   // v0.99: record + relaunch + Safe Mode boot (see below)
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        // v2.2 (CODE_REVIEW MUST-1): NO unconditional FLAG_KEEP_SCREEN_ON.
+        // GameView scopes keep-awake to active level play + AUTO via
+        // setKeepScreenOn below; everywhere else (start screen, map,
+        // menus, pause) the OS screen timeout rules — this app is the
+        // phone's HOME screen, so a stuck-awake display is a battery bug.
         root = new FrameLayout(this);
         game = new GameView(this);
         game.setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN
@@ -93,6 +97,18 @@ public class MainActivity extends Activity {
             pf.addAction(Intent.ACTION_PACKAGE_REMOVED);
             pf.addDataScheme("package");
             registerReceiver(pkgRx, pf);
+        } catch (Exception ignored) {}
+    }
+
+    // ---------- v2.2 keep-awake scoping (CODE_REVIEW MUST-1) ----------
+    /** GameView calls this when its play state changes: keep the display
+     *  awake ONLY during active level play and AUTO. Every other surface
+     *  clears the flag so the phone can sleep normally. Guarded: a window
+     *  failure must never take the game down. */
+    void setKeepScreenOn(boolean on) {
+        try {
+            if (on) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         } catch (Exception ignored) {}
     }
 

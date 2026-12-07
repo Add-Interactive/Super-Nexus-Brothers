@@ -120,6 +120,7 @@ import java.util.Set;
 public class GameView extends View {
     // ---------- screens ----------
     static final int S_LOAD = 0, S_MAP = 1, S_LEVEL = 2, S_EDIT = 3;
+    static final String BUILD_VERSION = "2.2-beta1";   // v2.2: shown in Settings + HELP > ABOUT (build.sh stamps the same string)
     int screen = S_LOAD;
     float loadT = 0f;   // v0.6: start-screen clock (was the load timer; the start screen no longer auto-advances)
     static final String[] TIPS = {
@@ -593,6 +594,16 @@ public class GameView extends View {
     final PorterDuffColorFilter outlineFilter = new PorterDuffColorFilter(0xFF0A0E18, PorterDuff.Mode.SRC_IN);
     final RectF widgetRectScratch = new RectF(), searchRectScratch = new RectF(), cityRectScratch = new RectF();
     boolean deferredInitDone = false;   // v0.99 startup: art + app list land after the first frame
+    // v2.2 (CODE_REVIEW MUST-2): degraded-init state. artDegraded is set
+    // when the deferred init finishes with any art missing (decode threw,
+    // incl. OutOfMemoryError, or the init thread died); it is shown
+    // honestly in Settings + HELP > ABOUT ("ART: FULL" vs "ART: REDUCED —
+    // LOW MEMORY") and leaves a crash-record entry. artDecodeFailed is
+    // written by decode() on the init thread, hence volatile.
+    boolean artDegraded = false;
+    volatile boolean artDecodeFailed = false;
+    String initFailClass = "";
+    boolean keepScreenOn = false;   // v2.2 (MUST-1): last state pushed to the window flag
     final RectF btnSetSafeTest = new RectF();   // settings lab row: TRY SAFE MODE
 
     // ---------- v0.95 DAILY DRIVER ----------
@@ -1214,7 +1225,7 @@ public class GameView extends View {
     final RectF libSearchRectScratch = new RectF();
     int edTipsCache = -1;                 // prefs ed_tips bitmask (lazy)
     // v1.8 (§3.13): autosave draft scheduling + the pending-draft prompt
-    long edDraftDueMs = 0; boolean edDraftWriting = false;
+    long edDraftDueMs = 0; volatile boolean edDraftWriting = false;   // v2.2 (SHOULD-2): volatile — the writer thread clears it, the UI thread reads it
     List<LObj> edDraftObjs = null; List<LObj>[] edDraftRooms = null; float edDraftWorldW = 0f;
     final RectF edBtnRedo = new RectF();
     final RectF tbCopy = new RectF(), edBtnPaste = new RectF(), edBtnPasteDone = new RectF();
@@ -1573,9 +1584,17 @@ public class GameView extends View {
                         java.io.ByteArrayInputStream bis = new java.io.ByteArrayInputStream(gz);
                         java.util.zip.GZIPInputStream gis = new java.util.zip.GZIPInputStream(bis);
                         java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
-                        byte[] b = new byte[4096]; int n;
-                        while ((n = gis.read(b)) > 0) out.write(b, 0, n);
-                        json = new String(out.toByteArray(), "UTF-8");
+                        byte[] b = new byte[4096]; int n; long inflated = 0;
+                        // v2.2 (CODE_REVIEW MUST-3): bounded read — a real
+                        // level code inflates to ~8 KB, so anything past
+                        // 2 MB is a zip bomb or corruption, never a level.
+                        // Fail with the damaged-code message, change nothing.
+                        while ((n = gis.read(b)) > 0) {
+                            inflated += n;
+                            if (inflated > 2L * 1024 * 1024) { fail = "THE CODE IS DAMAGED — IT WON'T UNPACK"; break; }
+                            out.write(b, 0, n);
+                        }
+                        if (fail == null) json = new String(out.toByteArray(), "UTF-8");
                     } catch (Exception e) { fail = "THE CODE IS DAMAGED — IT WON'T UNPACK"; }
                     if (fail == null) {
                         JSONObject root = null;
@@ -2501,8 +2520,27 @@ public class GameView extends View {
     }
 
     Bitmap decode(int id) {
+        // v2.2 (CODE_REVIEW MUST-2): catch Throwable, not just Exception —
+        // an OutOfMemoryError is an Error, and on a low-RAM phone it is
+        // exactly what a 111 MB decode can throw. A failed bitmap becomes
+        // a placeholder (every draw path already null-checks) and flags
+        // the degraded-init state instead of killing the init thread.
         try { return BitmapFactory.decodeResource(host.getResources(), id); }
-        catch (Exception e) { return null; }
+        catch (Throwable t) { artDecodeFailed = true; return null; }
+    }
+
+    /** v2.2 (MUST-2): a degraded init leaves a crash-record entry — count
+     *  + exception class name only, the crash handler's privacy rule.
+     *  Deliberately NOT crash_last_ms: that key arms the 60-second
+     *  Safe-Mode boot, and reduced art is not a crash loop. */
+    void recordInitDegradation() {
+        try {
+            SharedPreferences.Editor ed = prefs.edit();
+            ed.putInt("crash_count", prefs.getInt("crash_count", 0) + 1);
+            ed.putString("crash_last_class", initFailClass.isEmpty() ? "ArtIncomplete" : initFailClass);
+            ed.putLong("init_degraded_ms", System.currentTimeMillis());
+            ed.apply();
+        } catch (Throwable ignored) {}
     }
     void loadArt() {
         for (int i = 0; i < 5; i++) bgZone[i] = decode(BG_RES[i]);
@@ -2534,35 +2572,64 @@ public class GameView extends View {
         try {
             new Thread(() -> {
                 final Bitmap[] bg = new Bitmap[5];
-                for (int i = 0; i < 5; i++) bg[i] = decode(BG_RES[i]);
-                final Bitmap map = decode(R.drawable.bg_map);
                 final Bitmap[][] heroes = new Bitmap[5][4];
-                for (int i = 0; i < 5; i++)
-                    for (int j = 0; j < 4; j++) heroes[i][j] = decode(HERO_RES[i][j]);
                 final Bitmap[] ports = new Bitmap[5];
-                for (int i = 0; i < 5; i++) ports[i] = decode(PORT_RES[i]);
                 final Bitmap[][] anims = new Bitmap[5][];   // v1.5 extended animation sets ride the same thread
-                for (int i = 0; i < 5; i++) {
-                    anims[i] = new Bitmap[ANIM_RES[i].length];
-                    for (int j = 0; j < ANIM_RES[i].length; j++) anims[i][j] = decode(ANIM_RES[i][j]);
-                }
-                final Bitmap turtle = decode(R.drawable.turtle_walk);
-                final Bitmap shell = decode(R.drawable.turtle_shell);
                 final Bitmap[] clouds = new Bitmap[5];   // v1.0 rendered clouds ride the same thread
-                for (int i = 0; i < 5; i++) clouds[i] = decode(CLOUD_RES[i]);
                 final Bitmap[] kings = new Bitmap[9];   // v1.1 rendered boss rides the same thread
-                for (int i = 0; i < 9; i++) kings[i] = decode(KING_RES[i]);
                 final Bitmap[] brambles = new Bitmap[7], volts = new Bitmap[7];   // v1.4 sub-bosses ride the same thread
-                for (int i = 0; i < 7; i++) { brambles[i] = decode(BRAMBLE_RES[i]); volts[i] = decode(VOLT_RES[i]); }
                 final Bitmap[] gales = new Bitmap[7], forges = new Bitmap[7];   // v1.6 sub-bosses II ride the same thread
-                for (int i = 0; i < 7; i++) { gales[i] = decode(GALE_RES[i]); forges[i] = decode(FORGE_RES[i]); }
-                final List<AppEntry> freshApps = queryApps();
-                post(() -> applyDeferredInit(bg, map, heroes, ports, anims, turtle, shell, clouds, kings, brambles, volts, gales, forges, freshApps));
+                Bitmap map = null, turtle = null, shell = null;
+                List<AppEntry> freshApps = null;
+                // v2.2 (CODE_REVIEW MUST-2): the whole body is guarded.
+                // ANY failure — an Error from a decode that escaped its
+                // own catch, a Throwable out of queryApps() — is recorded
+                // and the swap-in STILL posts below with whatever art
+                // made it, so the game can never sit half-initialised
+                // with deferredInitDone stuck false.
+                try {
+                    for (int i = 0; i < 5; i++) bg[i] = decode(BG_RES[i]);
+                    map = decode(R.drawable.bg_map);
+                    for (int i = 0; i < 5; i++)
+                        for (int j = 0; j < 4; j++) heroes[i][j] = decode(HERO_RES[i][j]);
+                    for (int i = 0; i < 5; i++) ports[i] = decode(PORT_RES[i]);
+                    for (int i = 0; i < 5; i++) {
+                        anims[i] = new Bitmap[ANIM_RES[i].length];
+                        for (int j = 0; j < ANIM_RES[i].length; j++) anims[i][j] = decode(ANIM_RES[i][j]);
+                    }
+                    turtle = decode(R.drawable.turtle_walk);
+                    shell = decode(R.drawable.turtle_shell);
+                    for (int i = 0; i < 5; i++) clouds[i] = decode(CLOUD_RES[i]);
+                    for (int i = 0; i < 9; i++) kings[i] = decode(KING_RES[i]);
+                    for (int i = 0; i < 7; i++) { brambles[i] = decode(BRAMBLE_RES[i]); volts[i] = decode(VOLT_RES[i]); }
+                    for (int i = 0; i < 7; i++) { gales[i] = decode(GALE_RES[i]); forges[i] = decode(FORGE_RES[i]); }
+                    freshApps = queryApps();
+                } catch (Throwable t) {
+                    initFailClass = t == null ? "?" : t.getClass().getName();
+                }
+                // Degraded = the thread died, a decode failed, or any
+                // bitmap simply came back null. Placeholders cover the
+                // gaps; the state is surfaced in Settings + About.
+                boolean missing = artDecodeFailed || !initFailClass.isEmpty();
+                if (!missing) {
+                    for (int i = 0; i < 5 && !missing; i++) {
+                        if (bg[i] == null || ports[i] == null || clouds[i] == null) missing = true;
+                        for (int j = 0; j < 4 && !missing; j++) if (heroes[i][j] == null) missing = true;
+                    }
+                    for (int i = 0; i < 9 && !missing; i++) if (kings[i] == null) missing = true;
+                    if (map == null || turtle == null || shell == null) missing = true;
+                }
+                artDegraded = missing;
+                final Bitmap fMap = map, fTurtle = turtle, fShell = shell;
+                final List<AppEntry> fApps = freshApps;
+                post(() -> applyDeferredInit(bg, fMap, heroes, ports, anims, fTurtle, fShell, clouds, kings, brambles, volts, gales, forges, fApps));
             }, "snb-init").start();
         } catch (Throwable t) {
             deferredInitDone = true;
             try { loadArt(); } catch (Throwable ignored) {}
             try { loadApps(); } catch (Throwable ignored) {}
+            artDegraded = artDecodeFailed;
+            if (artDegraded) { initFailClass = t == null ? "?" : t.getClass().getName(); recordInitDegradation(); }
         }
     }
 
@@ -2590,6 +2657,7 @@ public class GameView extends View {
         } catch (Throwable ignored) {}
         try {
             if (freshApps != null) { apps.clear(); apps.addAll(freshApps); }
+            else loadApps();   // v2.2 (MUST-2): the init thread's app query died — fall back to the synchronous load rather than an app-less launcher
             boolean pruned = hiddenPkgs.retainAll(new HashSet<>(pkgSet()));
             if (pruned) saveHidden();
             boolean dockChanged = false;
@@ -2602,6 +2670,7 @@ public class GameView extends View {
             lastAppsRefreshMs = System.currentTimeMillis();
             refreshUsageStats();
         } catch (Throwable ignored) {}
+        if (artDegraded) recordInitDegradation();   // v2.2 (MUST-2): the degraded state leaves a paper trail
         invalidate();
     }
 
@@ -3172,13 +3241,6 @@ public class GameView extends View {
     int todTint() {
         switch (todPhase) { case 0: return 0x46060E33; case 1: return 0x38FF9A5C; case 3: return 0x40B84A8C; default: return 0; }
     }
-    static int lerpCol(int a, int b, float f) {
-        return Color.argb(
-                (int) (Color.alpha(a) + (Color.alpha(b) - Color.alpha(a)) * f),
-                (int) (Color.red(a) + (Color.red(b) - Color.red(a)) * f),
-                (int) (Color.green(a) + (Color.green(b) - Color.green(a)) * f),
-                (int) (Color.blue(a) + (Color.blue(b) - Color.blue(a)) * f));
-    }
     /** Sky blend overlay + sun/moon for level scenes (screen space, called
      *  right after the background layer, before silhouettes/world). */
     void drawTodSky(Canvas cv, LevelDef d) {
@@ -3303,13 +3365,34 @@ public class GameView extends View {
      *  MainActivity's PACKAGE_ADDED / PACKAGE_REMOVED receiver (forced).
      *  Swaps the app cache, prunes the hidden list, repairs dock slots whose
      *  app vanished (system default or "+"), rebuilds menu sections. Any
-     *  failure keeps the old cache — the launcher never blinks. */
+     *  failure keeps the old cache — the launcher never blinks.
+     *  v2.2 (CODE_REVIEW SHOULD-3): the query itself now runs on the
+     *  snb-apps thread and the swap is posted back, mirroring the
+     *  deferred-init pattern — on a 200-app phone the old main-thread
+     *  query hitched exactly when the user came home. Throttle and
+     *  in-flight semantics are unchanged (a call while a query is out is
+     *  dropped; its swap lands fresher data anyway). If the thread cannot
+     *  start, the old synchronous path runs as the fallback. */
+    volatile boolean appsRefreshInFlight = false;
     void refreshApps(boolean force) {
         if (!deferredInitDone) return;   // v0.99: the deferred swap-in owns the first app list
         long now = System.currentTimeMillis();
         if (!force && now - lastAppsRefreshMs < 1500) return;
+        if (appsRefreshInFlight) return;
         lastAppsRefreshMs = now;
-        List<AppEntry> fresh = queryApps();
+        appsRefreshInFlight = true;
+        try {
+            new Thread(() -> {
+                final List<AppEntry> fresh = queryApps();
+                post(() -> { appsRefreshInFlight = false; applyAppsRefresh(fresh); });
+            }, "snb-apps").start();
+        } catch (Throwable t) {
+            appsRefreshInFlight = false;
+            applyAppsRefresh(queryApps());
+        }
+    }
+    /** The swap half of refreshApps — always on the UI thread. */
+    void applyAppsRefresh(List<AppEntry> fresh) {
         if (fresh == null) return;
         apps.clear(); apps.addAll(fresh);
         boolean pruned = hiddenPkgs.retainAll(new HashSet<>(pkgSet()));
@@ -3885,7 +3968,7 @@ public class GameView extends View {
         String json = editorDraftJson();
         if (json == null) return;
         try {
-            File tmp = new File(customDir(), "level_" + (editLevel + 1) + ".draft.tmp");
+            File tmp = new File(customDir(), "level_" + (editLevel + 1) + ".draft.now.tmp");   // v2.2 (SHOULD-2): the sync writer gets its OWN tmp name
             FileOutputStream fos = new FileOutputStream(tmp);
             fos.write(json.getBytes("UTF-8"));
             fos.close();
@@ -3900,7 +3983,7 @@ public class GameView extends View {
         edDraftWriting = true;
         new Thread(() -> {
             try {
-                File tmp = new File(customDir(), "level_" + (idx + 1) + ".draft.tmp");
+                File tmp = new File(customDir(), "level_" + (idx + 1) + ".draft.bg.tmp");   // v2.2 (SHOULD-2): …and the async writer gets a different one — two live writers can no longer interleave one tmp file
                 FileOutputStream fos = new FileOutputStream(tmp);
                 fos.write(json.getBytes("UTF-8"));
                 fos.close();
@@ -6042,8 +6125,24 @@ public class GameView extends View {
      *  taking the home screen down. Scheduling lives in scheduleNextFrame:
      *  the loop runs only while visible, and settles to a 1 Hz tick behind
      *  frozen modals. */
+    /** v2.2 (CODE_REVIEW MUST-1): keep-awake is scoped to ACTIVE LEVEL
+     *  PLAY and AUTO only. The answer is recomputed from live state every
+     *  frame and the window flag is touched only when it changes, so the
+     *  flag can never be left set on the start screen, the map, the
+     *  editor, pause, or any menu — as a HOME app, the phone must be
+     *  allowed to time out and sleep there. modalFrozen() already covers
+     *  pause/settings/apps/gear/help/onboarding and the AUTO results
+     *  card; the intro card and the clear panel are level menus too. */
+    void syncKeepScreenOn() {
+        boolean want = !safeMode && screen == S_LEVEL && !modalFrozen() && !clearPanel && !cardActive;
+        if (want == keepScreenOn) return;
+        keepScreenOn = want;
+        host.setKeepScreenOn(want);
+    }
+
     @Override protected void onDraw(Canvas cv) {
         long t0 = System.currentTimeMillis();
+        try { syncKeepScreenOn(); } catch (Throwable ignored) {}
         if (safeMode) {
             try { drawSafeMode(cv); }
             catch (Throwable t) { try { cv.drawColor(0xFF101018); } catch (Throwable ignored) {} }
@@ -9627,7 +9726,7 @@ public class GameView extends View {
     /** Settings panel: music/SFX sliders + haptics/attract/intro toggles.
      *  Reachable from the pause menu, the map and the start screen. */
     void drawSettings(Canvas cv) {
-        float pw = W * 0.88f, px = (W - pw) / 2f, ph = C * 84.5f, py = (H - ph) / 2f;   // v0.98: panel grew for the APP ORDER row + CLOSE clearance (v0.97: 73.8); v0.99: grew again for the SAFE MODE TEST lab row
+        float pw = W * 0.88f, px = (W - pw) / 2f, ph = C * 89.5f, py = (H - ph) / 2f;   // v0.98: panel grew for the APP ORDER row + CLOSE clearance (v0.97: 73.8); v0.99: grew again for the SAFE MODE TEST lab row; v2.2: +5 for the version/art footer line
         setPanel.set(px, py, px + pw, py + ph);
         rectPx(cv, 0, 0, W, H, 0xB8000000);
         // v1.0 kit frame; the title moves up into the ribbon.
@@ -9652,6 +9751,11 @@ public class GameView extends View {
         drawActionRow(cv, px, pw, py + C * 66.8f, "REPLAY INTRO", "SHOW", btnSetReplay);   // v0.95
         drawAppOrderRow(cv, px, pw, py + C * 71.0f);   // v0.98
         drawActionRow(cv, px, pw, py + C * 75.2f, "SAFE MODE TEST", "TRY", btnSetSafeTest);   // v0.99 lab: enter Safe Mode on purpose (session only, no crash recorded)
+        // v2.2: the build identifies itself at the foot of Settings —
+        // version for bug reports, art state so a degraded init (MUST-2)
+        // is never silent.
+        textPx(cv, "MATA BROS " + BUILD_VERSION + "  •  ART: " + (artDegraded ? "REDUCED — LOW MEMORY" : "FULL"),
+                W / 2f, py + C * 81.6f, C * 1.12f, th().panelDim, Paint.Align.CENTER);
         pixelButton(cv, btnSettingsClose, W / 2f - W * 0.28f, py + ph - C * 5.4f, W * 0.56f, C * 4.1f, "CLOSE", th().btnOk, 0xFFFFFFFF);
     }
 
@@ -10099,10 +10203,15 @@ public class GameView extends View {
             obLine(cv, ty, "MATA BROS IS A HOME SCREEN,"); ty += C * 2.9f;
             obLine(cv, ty, "NOT JUST A GAME. YOUR APPS, MAIL"); ty += C * 2.9f;
             obLine(cv, ty, "AND YOUR DAY LIVE IN THE WORLD."); ty += C * 2.9f;
+            obLine(cv, ty, "SWITCH BACK ANY TIME - HELP >"); ty += C * 2.9f;   // v2.2 (MUST-4): the way out is named on card one
+            obLine(cv, ty, "GAME SYSTEMS SHOWS HOW."); ty += C * 2.9f;
         } else if (onboardCard == 1) {
             obLine(cv, ty, "TURN ON NOTIFICATIONS AND UNREAD"); ty += C * 2.9f;
             obLine(cv, ty, "BADGES APPEAR ON THE APP CLOUDS,"); ty += C * 2.9f;
             obLine(cv, ty, "THE DOCK AND THE MAIL SIGNPOST."); ty += C * 2.9f;
+            obLine(cv, ty, "TEXT LIVES ONLY IN THE MAIL PANEL,"); ty += C * 2.9f;   // v2.2 (MUST-6): the disclosure, on the card that asks
+            obLine(cv, ty, "ON THIS PHONE. ONLY COUNTS ARE"); ty += C * 2.9f;
+            obLine(cv, ty, "KEPT - NOTHING IS SENT ANYWHERE."); ty += C * 2.9f;
         } else {
             obLine(cv, ty, "TAP A HERO TO PICK THEM - EVERY"); ty += C * 2.9f;
             obLine(cv, ty, "LEVEL WAS BUILT FOR SOMEONE."); ty += C * 3.4f;
@@ -12106,6 +12215,9 @@ public class GameView extends View {
             cv.restore();
         }
         text(cv, "A PIXEL WORLD THAT IS YOUR PHONE", COLS / 2f, rows * 0.20f + 11.9f + bobT, 1.35f, 0xFFDFF3FF, Paint.Align.CENTER);
+        // v2.2: the beta tag rides under the title block — testers should
+        // never have to guess which kind of build they are holding.
+        text(cv, "★ FRIENDS & FAMILY BETA ★", COLS / 2f, rows * 0.20f + 14.8f + bobT, 1.05f, 0xFFFFD23F, Paint.Align.CENTER);
         // ---- cast row = the v0.9 CHARACTER SELECTOR (static art mode only;
         // the cinematic owns the stage otherwise) ----
         if (!introActive) {
@@ -12616,6 +12728,10 @@ public class GameView extends View {
         "B:Every update is a cold boot: a new version always opens on the loading screen and waits for your START tap. Only the 'where was I standing' snapshot is discarded - levels, stars, coins, gear and shards are never touched. On the same version there is no load screen: your home stays exactly where you left it.",
         "H:IT IS ALSO YOUR HOME SCREEN",
         "B:SET AS HOME on the map makes Mata Bros your launcher. The favourite dock, the MAIL signpost (your notifications), the calendar and weather boards, quick toggles and the widget billboard all live inside the world. Notification text only ever appears inside the MAIL panel - never on the start screen.",
+        "B:NOTIFICATION HONESTY: the game reads your notification text only to show it in the MAIL panel, on this phone. The latest 15 live in memory only; all the game keeps is a count per app, stored on the device. Nothing about your notifications is ever sent anywhere.",
+        "H:LEAVING MATA BROS",
+        "B:You can stop being the home screen at any time: open the phone's Settings, then Apps, then Default apps, then Home app, and choose another launcher. Nothing breaks - your levels, stars, coins, gear, shards and custom builds all stay saved for when you come back.",
+        "B:Uninstalling is clean too: Android removes the game and its saved data, and nothing else on your phone is touched. You never need to uninstall just to get your old home screen back - switching the default Home app is enough.",
     };
     static final String HELP_BOSS_INTRO =
         "Every boss wears a glowing core, and the core speaks one language. GOLD: shells only - stomping a gold core hurts YOU. FLARED, bright and open: shells AND stomps - that is the window. DARK: nothing hurts it, do not waste the attempt. Boss arenas checkpoint at the gate: die, and you restart at the arena door with full hearts while the boss resets. Sub-boss arenas are stingier than King Gear: a Heart Capsule appears only after your third death, and never a Power Berry.";
@@ -12718,7 +12834,7 @@ public class GameView extends View {
     final ArrayList<HLine> helpLines = new ArrayList<>();
     int helpBuiltKey = Integer.MIN_VALUE;
     float helpLinesH = 0f;
-    int helpKey() { return (helpSection + 2) * 100000 + (helpLevel + 2) * 1000 + (helpBoss + 2) * 10 + (helpTell ? 1 : 0); }
+    int helpKey() { return (helpSection + 2) * 100000 + (helpLevel + 2) * 1000 + (helpBoss + 2) * 10 + (helpTell ? 1 : 0) + (artDegraded ? 5000000 : 0); }   // v2.2: the ABOUT build lines depend on the art state
     void helpPara(char kind, String text) {
         float sz; int col; float gap;
         switch (kind) {
@@ -12745,7 +12861,14 @@ public class GameView extends View {
         if (key == helpBuiltKey) return;
         helpBuiltKey = key;
         helpLines.clear(); helpLinesH = 0f;
-        if (helpSection == 0) helpParas(HELP_ABOUT);
+        if (helpSection == 0) {
+            helpParas(HELP_ABOUT);
+            // v2.2: the build identifies itself — version + the honest
+            // art state from the deferred init (MUST-2).
+            helpPara('H', "THIS BUILD");
+            helpPara('G', "VERSION " + BUILD_VERSION.toUpperCase(Locale.US) + " - FRIENDS & FAMILY BETA, FOR DEBUG TESTING");
+            helpPara('D', artDegraded ? "ART: REDUCED - LOW MEMORY. SOME ART COULD NOT LOAD ON THIS PHONE; PLACEHOLDERS STAND IN AND THE GAME PLAYS THE SAME." : "ART: FULL - EVERY SPRITE LOADED.");
+        }
         else if (helpSection == 1) helpParas(HELP_CONTROLS);
         else if (helpSection == 2) helpParas(HELP_HEROES);
         else if (helpSection == 3) helpParas(HELP_GEAR);

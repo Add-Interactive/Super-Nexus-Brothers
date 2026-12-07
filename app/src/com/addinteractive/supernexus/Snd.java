@@ -283,7 +283,11 @@ public class Snd {
          74,-1,-1,81,-1,-1,79,-1, 77,-1,76,74,72,-1,74,-1, 76,-1,-1,-1,77,-1,79,-1, 74,-1,-1,-1,-1,-1,-1,-1},
     };
 
-    private short[] zone(int z) {
+    // v2.2 (CODE_REVIEW SHOULD-4): synchronized — the snb-music-gen thread
+    // and playMusic can both reach zone() for the same buffer; without the
+    // guard they could double-render it concurrently. The loser now just
+    // finds zoneBuf[z] already filled.
+    private synchronized short[] zone(int z) {
         if (zoneBuf[z] != null) return zoneBuf[z];
         double stepDur = 60.0 / TEMPO[z] / 2.0;
         int per = (int) (SR * stepDur);
