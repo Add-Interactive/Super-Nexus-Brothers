@@ -871,6 +871,16 @@ public class GameView extends View {
     float climbTop = 0f, climbBot = 0f, climbFaceX = 0f; int climbDir = 0;   // the face being climbed
     boolean pounding = false;      // GEARBEARD: ▼ in air — this fall is a ground pound
     float dashT = 0f, dashDir = 1f, dashCdT = 0f; boolean airDashUsed = false;   // VEX dash
+    // ---------- v1.5 ANIMATION STATE (presentation only — physics never reads any of this) ----------
+    float runPhase = 0f;         // run-cycle phase in frames, advanced by DISTANCE (WIRING §3)
+    int runIdxPrev = -1;         // last run frame index (contact-frame detection)
+    float fallT = 0f;            // sustained-fall clock: the fall pose needs vy > 2 for 60ms
+    float flipT = 0f;            // NANDO: double-jump flip window (0.28s from the kick)
+    float squashT = 0f;          // landing squash clock (0.09s, WIRING §5.1)
+    float dashHoldT = 0f;        // VEX: dash pose holds 80ms past the dash (WIRING §3)
+    float skidDustT = 0f;        // skid heel-dust emitter clock
+    boolean hoverActive = false; // BOLT: the jets actually burned this step
+    boolean skidding = false;    // grounded hard reversal (set in updateLevel, read at draw)
 
     // ================= v1.2 GEAR & GATES — PHASE A: GEAR CORE =================
     /** The eight permanent gear pieces (GEAR_AND_GATES_DESIGN §1.1). All
@@ -1126,6 +1136,21 @@ public class GameView extends View {
     // heroBmp[char][slot], slot: 0 idle, 1 walk1, 2 walk2, 3 jump (resource
     // order; drawHero's frame param maps 0 idle, 1 walk1, 3 walk2, 2 jump).
     Bitmap[][] heroBmp = new Bitmap[5][4];
+    // v1.5 ANIMATION PASS (assets-src/rendered-anim/WIRING.md): the extended
+    // sets. animBmp[char][slot]: 0..5 run1..run6, 6 fall, 7 skid, 8 ability A
+    // (Nando flip / Leo hover / Nova climb / Gearbeard guard / Vex dash),
+    // 9 ability B (Gearbeard pound only). The frames are CANVAS-normalised
+    // per sheet, so they are drawn by canvas height, bottom-anchored, and
+    // the run cycle's baked-in bob plays with no per-frame offsets.
+    Bitmap[][] animBmp = new Bitmap[5][];
+    static final int A_RUN = 0, A_FALL = 6, A_SKID = 7, A_AB1 = 8, A_AB2 = 9;
+    static final int[][] ANIM_RES = {
+        {R.drawable.pax_run1, R.drawable.pax_run2, R.drawable.pax_run3, R.drawable.pax_run4, R.drawable.pax_run5, R.drawable.pax_run6, R.drawable.pax_fall, R.drawable.pax_skid, R.drawable.pax_flip},
+        {R.drawable.bolt_run1, R.drawable.bolt_run2, R.drawable.bolt_run3, R.drawable.bolt_run4, R.drawable.bolt_run5, R.drawable.bolt_run6, R.drawable.bolt_fall, R.drawable.bolt_skid, R.drawable.bolt_hover},
+        {R.drawable.nova_run1, R.drawable.nova_run2, R.drawable.nova_run3, R.drawable.nova_run4, R.drawable.nova_run5, R.drawable.nova_run6, R.drawable.nova_fall, R.drawable.nova_skid, R.drawable.nova_climb},
+        {R.drawable.gearbeard_run1, R.drawable.gearbeard_run2, R.drawable.gearbeard_run3, R.drawable.gearbeard_run4, R.drawable.gearbeard_run5, R.drawable.gearbeard_run6, R.drawable.gearbeard_fall, R.drawable.gearbeard_skid, R.drawable.gearbeard_guard, R.drawable.gearbeard_pound},
+        {R.drawable.vex_run1, R.drawable.vex_run2, R.drawable.vex_run3, R.drawable.vex_run4, R.drawable.vex_run5, R.drawable.vex_run6, R.drawable.vex_fall, R.drawable.vex_skid, R.drawable.vex_dash},
+    };
     Bitmap[] castPortrait = new Bitmap[5];
     Bitmap[] kingBmp = new Bitmap[9];   // v1.1: rendered KING GEAR (idle, walk1, walk2, telegraph, charge, stunned, hit, defeat, roar)
     // v1.4: rendered sub-bosses (assets-src/rendered-subboss/WIRING.md) —
@@ -1312,6 +1337,10 @@ public class GameView extends View {
             for (int j = 0; j < 4; j++) heroBmp[i][j] = decode(HERO_RES[i][j]);
             castPortrait[i] = decode(PORT_RES[i]);
         }
+        for (int i = 0; i < 5; i++) {   // v1.5 extended animation sets
+            animBmp[i] = new Bitmap[ANIM_RES[i].length];
+            for (int j = 0; j < ANIM_RES[i].length; j++) animBmp[i][j] = decode(ANIM_RES[i][j]);
+        }
         turtleBmp = decode(R.drawable.turtle_walk);
         shellBmp = decode(R.drawable.turtle_shell);
         Bitmap[] cl = new Bitmap[5];   // v1.0 rendered clouds
@@ -1336,6 +1365,11 @@ public class GameView extends View {
                     for (int j = 0; j < 4; j++) heroes[i][j] = decode(HERO_RES[i][j]);
                 final Bitmap[] ports = new Bitmap[5];
                 for (int i = 0; i < 5; i++) ports[i] = decode(PORT_RES[i]);
+                final Bitmap[][] anims = new Bitmap[5][];   // v1.5 extended animation sets ride the same thread
+                for (int i = 0; i < 5; i++) {
+                    anims[i] = new Bitmap[ANIM_RES[i].length];
+                    for (int j = 0; j < ANIM_RES[i].length; j++) anims[i][j] = decode(ANIM_RES[i][j]);
+                }
                 final Bitmap turtle = decode(R.drawable.turtle_walk);
                 final Bitmap shell = decode(R.drawable.turtle_shell);
                 final Bitmap[] clouds = new Bitmap[5];   // v1.0 rendered clouds ride the same thread
@@ -1345,7 +1379,7 @@ public class GameView extends View {
                 final Bitmap[] brambles = new Bitmap[7], volts = new Bitmap[7];   // v1.4 sub-bosses ride the same thread
                 for (int i = 0; i < 7; i++) { brambles[i] = decode(BRAMBLE_RES[i]); volts[i] = decode(VOLT_RES[i]); }
                 final List<AppEntry> freshApps = queryApps();
-                post(() -> applyDeferredInit(bg, map, heroes, ports, turtle, shell, clouds, kings, brambles, volts, freshApps));
+                post(() -> applyDeferredInit(bg, map, heroes, ports, anims, turtle, shell, clouds, kings, brambles, volts, freshApps));
             }, "snb-init").start();
         } catch (Throwable t) {
             deferredInitDone = true;
@@ -1358,7 +1392,7 @@ public class GameView extends View {
      *  repair: hidden list pruned, dock slots healed (on a true first run
      *  the constructor's loadDock found an empty app list, so unresolved
      *  slots get their system defaults now), sections rebuilt. */
-    void applyDeferredInit(Bitmap[] bg, Bitmap map, Bitmap[][] heroes, Bitmap[] ports,
+    void applyDeferredInit(Bitmap[] bg, Bitmap map, Bitmap[][] heroes, Bitmap[] ports, Bitmap[][] anims,
                            Bitmap turtle, Bitmap shell, Bitmap[] clouds, Bitmap[] kings,
                            Bitmap[] brambles, Bitmap[] volts, List<AppEntry> freshApps) {
         if (deferredInitDone) return;
@@ -1368,6 +1402,7 @@ public class GameView extends View {
                 bgZone[i] = bg[i];
                 for (int j = 0; j < 4; j++) heroBmp[i][j] = heroes[i][j];
                 castPortrait[i] = ports[i];
+                animBmp[i] = anims[i];   // v1.5
             }
             bgMapBmp = map; turtleBmp = turtle; shellBmp = shell;
             setClouds(clouds);   // v1.0
@@ -3799,6 +3834,7 @@ public class GameView extends View {
         carrying = null; starT = 0f; bigT = 0f; fallVy = 0f; fallPrevFeet = startY;
         djUsed = false; hoverT = HOVER_MAX; climbing = false; pounding = false;
         dashT = 0f; dashCdT = 0f; airDashUsed = false;
+        runPhase = 0f; runIdxPrev = -1; fallT = 0f; flipT = 0f; squashT = 0f; dashHoldT = 0f; hoverActive = false; skidding = false;   // v1.5
         worldW = ww;
         courseW = ww;   // v1.3: par is pinned to the course width (§3.2)
         stripEndW = ww;   // v1.3: room strips extend the drawn sky when present
@@ -5137,6 +5173,12 @@ public class GameView extends View {
         if (invT > 0) invT -= dt;
         if (gearBumpT > 0) gearBumpT -= dt;   // v1.2: gear-gate plaque throttle
         if (spawnFxT > 0) spawnFxT -= dt;
+        // v1.5 animation clocks (presentation only — physics never reads them)
+        if (flipT > 0) flipT -= dt;
+        if (squashT > 0) squashT -= dt;
+        if (dashHoldT > 0) dashHoldT -= dt;
+        hoverActive = false;   // re-earned below if the jets burn this step
+        if (!hOnGround && hvy > 2f) fallT += dt; else fallT = 0f;   // fall pose: vy > 2 sustained 60ms (WIRING §3)
         // ----- v0.5 power-up timers -----
         if (starT > 0) {
             starT -= dt;
@@ -5175,7 +5217,7 @@ public class GameView extends View {
         if (dashT > 0) {
             dashT -= dt;
             hvx = dashDir * 30f;
-            if (dashT <= 0 && hOnGround) dashCdT = 0.6f;   // ground-dash cooldown
+            if (dashT <= 0) { dashHoldT = 0.08f; if (hOnGround) dashCdT = 0.6f; }   // v1.5: the pose holds 80ms past the dash (WIRING §3); ground-dash cooldown unchanged
         }
         hx += hvx * dt;
         if (hx < 1.5f) { hx = 1.5f; hvx = Math.max(0, hvx); }
@@ -5183,7 +5225,33 @@ public class GameView extends View {
             if (hx < roomX0 + 0.5f) { hx = roomX0 + 0.5f; hvx = Math.max(0, hvx); }
             if (hx > roomX0 + 51.5f) { hx = roomX0 + 51.5f; hvx = Math.min(0, hvx); }
         } else if (hx > worldW - 2.5f) { hx = worldW - 2.5f; hvx = Math.min(0, hvx); }
-        if (hOnGround && Math.abs(hvx) > 3 && (int) (time * 9) % 3 == 0) spawnDust(hx - Math.signum(hvx) * 1.2f, hy);
+        // v1.5 ANIMATION (WIRING §3/§5): the run cycle is tied to DISTANCE —
+        // one 6-frame cycle per 3.6 cells travelled, the effective frame
+        // duration clamped to [1/24s, 1/6s] so feet match the ground at
+        // every speed. Contact frames (run1/run5) strike dust exactly on
+        // the footfall; a hard reversal is the SKID state, with heel dust.
+        // Presentation only: nothing above or below reads any of this.
+        skidding = hOnGround && want != 0 && Math.abs(hvx) > 4f
+                && Math.signum(want) != Math.signum(hvx);
+        if (skidding) {
+            skidDustT -= dt;
+            if (skidDustT <= 0) { skidDustT = 0.06f; spawnDust(hx - Math.signum(hvx) * 1.4f, hy); }
+        } else if (hOnGround && Math.abs(hvx) > 0.6f) {
+            float adv = Math.abs(hvx) * dt * 6f / 3.6f;
+            adv = Math.max(dt * 6f, Math.min(dt * 24f, adv));   // frame-duration clamp
+            runPhase += adv;
+            int ri = ((int) runPhase) % 6;
+            if (ri != runIdxPrev) {
+                if ((ri == 0 || ri == 4) && Math.abs(hvx) > 3f) {   // run1 / run5: the footstrikes
+                    if (heroChar == CH_BOLT) spawnSpark(hx, hy - 0.1f, 0xFFFF9F1C);   // metal feet: a spark, not dust
+                    else {
+                        spawnDust(hx - Math.signum(hvx) * 0.8f, hy);
+                        if (heroChar == CH_GEAR) spawnDust(hx + Math.signum(hvx) * 0.6f, hy);   // the elder lands heavier: a second puff
+                    }
+                }
+                runIdxPrev = ri;
+            }
+        } else runIdxPrev = -1;
         // ----- jumping: buffering + coyote -----
         jumpAge += dt;
         if (jumpBufT > 0) jumpBufT -= dt;
@@ -5202,6 +5270,7 @@ public class GameView extends View {
             // horizontal speed for height (hvx x 0.55) — a height tool:
             // ~11.6 cells high, ~17 cells long (single jump: 6.75 / ~14.8).
             jumpBufT = 0; djUsed = true;
+            flipT = 0.28f;   // v1.5: Nando's tuck shows from the kick to the apex (WIRING §3)
             hvy = -23f; hvx *= 0.55f; jumpCutDone = false; jumpAge = 0f;
             sfx(Snd.JUMP); buzz(25);
             for (int i = 0; i < 6; i++) spawnSpark(hx + (i - 2.5f) * 0.6f, hy - 0.4f, 0xFF7FE9FF);
@@ -5251,6 +5320,7 @@ public class GameView extends View {
         if (heroChar == CH_BOLT && !hOnGround && !climbing && jumpHeld && hvy > 6f && hoverT > 0f) {
             hy = prevHy + 6f * dt;
             hvy = 6f;
+            hoverActive = true;   // v1.5: the hover sprite (flames included) draws this step
             hoverT -= dt;
             if ((int) (time * 14) % 2 == 0) spawnSpark(hx + (Math.random() < 0.5 ? -0.9f : 0.9f), hy + 0.3f, 0xFFFF9F1C);
         }
@@ -5292,6 +5362,7 @@ public class GameView extends View {
                 for (int i = 0; i < 6; i++) spawnSpark(hx + (i - 2.5f) * 0.6f, floor - 1, 0xFF7CFC98);
             } else {
                 if (!hOnGround && hvy > 18) for (int i = 0; i < 5; i++) spawnDust(hx + (i - 2) * 0.5f, floor);
+                if (!hOnGround && fallVy > 8f) squashT = 0.09f;   // v1.5: landing squash (WIRING §5.1) — fallVy is the pre-resolution impact speed
                 if (pounding) {   // v0.9: a pound that lands on honest ground
                     pounding = false;
                     sfx(Snd.BUMP); buzz(50);
@@ -6402,7 +6473,13 @@ public class GameView extends View {
                     break;
                 }
                 boss.tossRelT += dt;
-                if (boss.tossN > 0 && boss.tossRelT >= (boss.tossN == 2 ? 0.3f : 0.55f)) { fireGear(); boss.tossN--; }
+                // v1.5 DRIVE-BY FIX (latent v1.1 bug, flagged in v1.4's
+                // README): the FIRST gear leaves at 0.3s in both phases and
+                // only P3's second gear waits for 0.55s (0.3 + 0.25 apart,
+                // per BOSS_DESIGN §3.6). The old test keyed 0.3s on
+                // tossN == 2, so a P2 wind-up (tossN 1, stT 0.5s) expired
+                // before its 0.55s threshold and P2 tosses never fired.
+                if (boss.tossN > 0 && boss.tossRelT >= (ph == 3 && boss.tossN == 1 ? 0.55f : 0.3f)) { fireGear(); boss.tossN--; }
                 if (boss.stT <= 0) { boss.st = 0; boss.stT = 1.0f; boss.tossT = ph == 2 ? 2.6f : 2.1f; }
                 break;
             case 11:  // v1.4 VOLTCLAW OVERCHARGE (§2.2): 4.0s of swelling —
@@ -8104,25 +8181,31 @@ public class GameView extends View {
     }
     void closeWheel() { wheelOpen = false; wheelLevel = -1; wheelApps = new ArrayList<>(); }
 
-    /** v0.98: the wheel — the level's apps in a circle around its node,
-     *  level number/name at the centre. Geometry is rebuilt here every
-     *  draw (hit rects are deliberately larger than the drawn icons) and
-     *  consumed by touchWheel, the same draw/tap pairing as every panel. */
+    /** v0.98: the wheel — the level's apps in a circle, level number/name
+     *  at the centre. Geometry is rebuilt here every draw (hit rects are
+     *  deliberately larger than the drawn icons) and consumed by
+     *  touchWheel, the same draw/tap pairing as every panel.
+     *  v1.5 BIG CENTRE WHEEL (Jeff, 2026-12-07): the ring no longer opens
+     *  around the level's node — it opens CENTRED ON THE SCREEN, sized off
+     *  the smaller screen dimension, with large tappable icons. The node
+     *  only names it now. Tap an icon to launch; tap anywhere outside the
+     *  ring and touchWheel just closes it. */
     void drawWheel(Canvas cv) {
         if (!wheelOpen || wheelLevel < 0) return;
-        float cx = nodeX[wheelLevel], cy = nodeY[wheelLevel];
+        float cx = W / 2f, cy = H / 2f;
         int n = wheelApps.size();
-        float rad = C * 3.4f;
-        float iconC = n > 8 ? 0.95f : 1.15f;   // Level 1's 10 shrink a touch to fit the ring
+        float rad = Math.min(W, H) * 0.34f;
+        float iconC = n > 10 ? Math.max(1.25f, 19f / n) : 1.9f;   // big icons; only a crowded ring shrinks them
+        float disc = rad + C * 2.9f;
         // backing disc so the ring reads over the busy map
         p.setColor(0xD90B1020); p.setStyle(Paint.Style.FILL);
-        cv.drawCircle(cx, cy, rad + C * 1.9f, p);
+        cv.drawCircle(cx, cy, disc, p);
         // v1.0 kit: the wheel's frame joins the system — a double ring in
         // the theme's edge colours (outer gold rim + inner accent line).
         p.setColor(th().edge2); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(Math.max(2f, C * 0.16f));
-        cv.drawCircle(cx, cy, rad + C * 1.9f, p);
+        cv.drawCircle(cx, cy, disc, p);
         p.setColor(th().edge); p.setStrokeWidth(Math.max(1.5f, C * 0.1f));
-        cv.drawCircle(cx, cy, rad + C * 1.52f, p);
+        cv.drawCircle(cx, cy, rad + C * 1.55f, p);
         p.setStyle(Paint.Style.FILL);
         // v0.99 audit: the wheel's rects are reused across frames, not rebuilt
         for (int i = 0; i < n; i++) {
@@ -8145,13 +8228,14 @@ public class GameView extends View {
             textPx(cv, lbl, ix, iy + isz * 0.62f + C * 0.78f, C * 0.62f, 0xFFFFFFFF, Paint.Align.CENTER);
         }
         while (wheelRects.size() > n) wheelRects.remove(wheelRects.size() - 1);   // v0.99: touch iterates wheelRects — never leave stale entries past n
-        // centre: which level this is
-        textPx(cv, "LEVEL " + (wheelLevel + 1), cx, cy - C * 0.15f, C * 1.25f, th().accent2, Paint.Align.CENTER);
+        // centre: which level this is, and how much it holds
+        textPx(cv, "LEVEL " + (wheelLevel + 1), cx, cy - C * 1.15f, C * 1.45f, th().accent2, Paint.Align.CENTER);
         String nm = LEVELS[wheelLevel].name.toUpperCase(Locale.US);
         if (nm.length() > 16) nm = nm.substring(0, 16);
-        textPx(cv, nm, cx, cy + C * 1.05f, C * 0.72f, 0xFFFFFFFF, Paint.Align.CENTER);   // the wheel disc is always dark, in every theme
+        textPx(cv, nm, cx, cy + C * 0.15f, C * 0.85f, 0xFFFFFFFF, Paint.Align.CENTER);   // the wheel disc is always dark, in every theme
+        textPx(cv, n + (n == 1 ? " APP" : " APPS"), cx, cy + C * 1.25f, C * 0.8f, 0xFF9FD8FF, Paint.Align.CENTER);
         if (wheelLevel >= unlocked)
-            textPx(cv, "LEVEL LOCKED", cx, cy + C * 1.95f, C * 0.66f, 0xFFFF9F9F, Paint.Align.CENTER);
+            textPx(cv, "LEVEL LOCKED", cx, cy + C * 2.2f, C * 0.66f, 0xFFFF9F9F, Paint.Align.CENTER);
     }
 
     /** v0.98 wheel touches: the release of the finger that OPENED the
@@ -9673,11 +9757,36 @@ public class GameView extends View {
         drawHeroPlaceholder(cv, ch, cxCells, feetCells, hCells);
     }
     final Paint outlinePaint = new Paint();
-    /** Hero (v0.3 visibility hardening): soft glow + drop shadow + a crisp dark
-     *  silhouette outline behind the sprite, hurt-blink that never goes fully
-     *  invisible, and a spawn ring. Always drawn LAST in the level (on top).
-     *  frame: 0 idle, 1 walk1, 3 walk2, 2 jump. */
+    static float clampTilt(float deg, float max) { return Math.max(-max, Math.min(max, deg)); }
+    /** v1.5: landing-squash strength 0..1 (decays with squashT). */
+    float squashK() { return squashT > 0 ? Math.min(1f, squashT / 0.09f) : 0f; }
+    /** Hero, legacy frame API (v0.3 visibility hardening): soft glow + drop
+     *  shadow + a crisp dark silhouette outline behind the sprite, hurt-blink
+     *  that never goes fully invisible, and a spawn ring. Always drawn LAST
+     *  in the level (on top). frame: 0 idle, 1 walk1, 3 walk2, 2 jump.
+     *  v1.5: this is now a thin delegate over drawHeroPose — static surfaces
+     *  (start-screen figure, editor start marker) keep the shipped frames;
+     *  in-play drawing goes through drawPlayHero's pose selection. */
     void drawHero(Canvas cv, float cxCells, float feetCells, boolean faceRight, int frame) {
+        // v0.96: the selected hero's RENDERED frame. Table slot order is
+        // resource order (0 idle, 1 walk1, 2 walk2, 3 jump); the frame
+        // param keeps its historic mapping (0 idle, 1 walk1, 3 walk2, 2 jump).
+        int slot = frame == 2 ? 3 : frame == 3 ? 2 : frame;
+        Bitmap b = heroBmp[heroChar][slot];
+        float bob = frame == 0 ? (float) Math.sin(time * 2.2f) * 0.08f : 0f;
+        drawHeroPose(cv, cxCells, feetCells - bob, faceRight, b, 4.9f, 0f, 0f, 0f, false);
+    }
+    /** v1.5: the pose renderer behind drawHero. Adds the animation pass's
+     *  three draw-time degrees of freedom, all canvas transforms around the
+     *  feet anchor on the existing path (no new allocations): hCells (the
+     *  CANVAS height the bitmap scales to — Gearbeard's guard is 3.4, not
+     *  4.9), feetDrop (extra cells the canvas bottom sits BELOW the feet
+     *  point — Leo's hover, whose flame tips are the bitmap's bottom),
+     *  tiltDeg (run lean / air tilt, run + jump/fall poses only), squashK
+     *  (landing squash strength), jetsInSprite (Leo's hover art carries
+     *  its own flames, so the code jet rects stand down; the meter stays). */
+    void drawHeroPose(Canvas cv, float cxCells, float feetCells, boolean faceRight, Bitmap b,
+                      float hCells, float feetDrop, float tiltDeg, float squashK, boolean jetsInSprite) {
         // glow so he pops against the busy rendered backgrounds
         p.setColor(0x402EC4B6); p.setStyle(Paint.Style.FILL);
         tmpRf.set((cxCells - 2.6f) * C, (feetCells - 5.4f) * C, (cxCells + 2.6f) * C, (feetCells + 0.4f) * C);   // v0.99 audit: scratch rect (was new RectF x3 per frame)
@@ -9686,27 +9795,33 @@ public class GameView extends View {
         p.setColor(0x4D000000);
         tmpRf.set((cxCells - 1.7f) * C, (feetCells - 0.35f) * C, (cxCells + 1.7f) * C, (feetCells + 0.25f) * C);
         cv.drawOval(tmpRf, p);
-        // v0.96: the selected hero's RENDERED frame. Table slot order is
-        // resource order (0 idle, 1 walk1, 2 walk2, 3 jump); the frame
-        // param keeps its historic mapping (0 idle, 1 walk1, 3 walk2, 2 jump).
-        int slot = frame == 2 ? 3 : frame == 3 ? 2 : frame;
-        Bitmap b = heroBmp[heroChar][slot];
-        float bob = frame == 0 ? (float) Math.sin(time * 2.2f) * 0.08f : 0f;
-        float fy = feetCells - bob;
+        float fy = feetCells + feetDrop;
         // hurt blink: full alpha <-> ~43% alpha, never invisible
         int alpha = 255;
         if (screen == S_LEVEL && invT > 0) alpha = ((int) (time * 12) % 2 == 0) ? 255 : 110;
         if (b == null) {   // decode-failure fallback ONLY (never the normal path): plain colour block, no character art
-            drawHeroPlaceholder(cv, heroChar, cxCells, fy, 4.9f);
+            drawHeroPlaceholder(cv, heroChar, cxCells, fy, hCells);
         }
         else {
+            // v1.5: lean + landing squash are ONE canvas transform around
+            // the feet anchor, wrapped around the existing outline + sprite
+            // draws (their own flip transforms nest inside it untouched).
+            boolean xf = tiltDeg != 0f || squashK > 0f;
+            float cxPx0 = cxCells * C, feetPx0 = feetCells * C;
+            if (xf) {
+                cv.save();
+                cv.translate(cxPx0, feetPx0);
+                cv.rotate(tiltDeg);
+                if (squashK > 0f) cv.scale(1f + 0.06f * squashK, 1f - 0.12f * squashK);   // WIRING §5.1: Y x0.88, X x1.06 at full strength
+                cv.translate(-cxPx0, -feetPx0);
+            }
             // dark outline: silhouette stamped at 4 offsets
             outlinePaint.setFilterBitmap(true);
             outlinePaint.setAntiAlias(false);
             outlinePaint.setColorFilter(outlineFilter);   // v0.99 audit: hoisted (was a new PorterDuffColorFilter every frame)
             outlinePaint.setAlpha(alpha);
             float o = C * 0.11f;
-            float hPx = 4.9f * C, wPx = hPx * b.getWidth() / (float) b.getHeight();
+            float hPx = hCells * C, wPx = hPx * b.getWidth() / (float) b.getHeight();
             float cxPx = cxCells * C, feetPx = fy * C;
             bmpSrc.set(0, 0, b.getWidth(), b.getHeight());
             for (int k = 0; k < 4; k++) {
@@ -9725,8 +9840,9 @@ public class GameView extends View {
                 }
             }
             bmpPaint.setAlpha(alpha);
-            drawBmp(cv, b, cxCells, fy, 4.9f, !faceRight);
+            drawBmp(cv, b, cxCells, fy, hCells, !faceRight);
             bmpPaint.setAlpha(255);
+            if (xf) cv.restore();
         }
         // spawn / respawn flash ring so the eye finds him
         if (screen == S_LEVEL && spawnFxT > 0) {
@@ -9742,7 +9858,9 @@ public class GameView extends View {
         // climb spark.
         if (screen == S_LEVEL) {
             if (heroChar == CH_BOLT && !hOnGround && jumpHeld && hoverT > 0 && hvy > 0) {
-                for (int i = 0; i < 2; i++) {
+                // v1.5: while the hover SPRITE is up its flames are baked in —
+                // the code jet rects stand down (the meter below stays).
+                if (!jetsInSprite) for (int i = 0; i < 2; i++) {
                     float fx = cxCells + (i == 0 ? -0.9f : 0.9f);
                     rect(cv, fx - 0.16f, feetCells + 0.1f, 0.32f, 0.8f + (float) Math.random() * 0.5f, 0xFFFF9F1C);
                 }
@@ -10221,6 +10339,25 @@ public class GameView extends View {
      *  HERO LAST — always on top of platforms, props and enemies (v0.3). */
     void drawPlayHero(Canvas cv) {
         int frame = !hOnGround ? 2 : (Math.abs(hvx) > 0.6f ? ((int) hLegPh % 2 == 0 ? 1 : 3) : 0);
+        // v1.5 POSE SELECTION (rendered-anim/WIRING.md §3): ability poses
+        // outrank fall, fall outranks the jump frame, skid outranks the run
+        // cycle. A null pose (anim set missing / pose not applicable) falls
+        // back to the shipped-frame path below, unchanged.
+        Bitmap[] an = (heroChar >= 0 && heroChar < 5) ? animBmp[heroChar] : null;
+        Bitmap pose = null; float poseH = 4.9f, poseDrop = 0f, tilt = 0f;
+        boolean jetsInSprite = false;
+        if (an != null) {
+            if (heroChar == CH_GEAR && guardOn() && an[A_AB1] != null) { pose = an[A_AB1]; poseH = 3.4f; }   // the tuck is ~0.69x standing height (WIRING §4)
+            else if (heroChar == CH_GEAR && pounding && !hOnGround && an.length > A_AB2 && an[A_AB2] != null) pose = an[A_AB2];
+            else if (heroChar == CH_VEX && (dashT > 0 || dashHoldT > 0) && an[A_AB1] != null) pose = an[A_AB1];
+            else if (heroChar == CH_NOVA && climbing && an[A_AB1] != null) pose = an[A_AB1];
+            else if (heroChar == CH_BOLT && hoverActive && an[A_AB1] != null) { pose = an[A_AB1]; poseDrop = 0.85f; jetsInSprite = true; }   // flames baked in; canvas bottom sits 0.85 BELOW the feet so Leo doesn't pop up (WIRING §4)
+            else if (heroChar == CH_PAX && flipT > 0 && !hOnGround && an[A_AB1] != null) pose = an[A_AB1];
+            else if (!hOnGround && fallT >= 0.06f && an[A_FALL] != null) { pose = an[A_FALL]; tilt = clampTilt(hvx * 0.4f, 5f); }   // WIRING §5.6 air tilt
+            else if (!hOnGround && heroBmp[heroChar][3] != null) { pose = heroBmp[heroChar][3]; tilt = clampTilt(hvx * 0.4f, 5f); }   // rising: the shipped jump frame, tilted
+            else if (skidding && an[A_SKID] != null) pose = an[A_SKID];
+            else if (hOnGround && Math.abs(hvx) > 0.6f && an[A_RUN + ((int) runPhase) % 6] != null) { pose = an[A_RUN + ((int) runPhase) % 6]; tilt = clampTilt(hvx * 0.55f, 7f); }   // WIRING §5.3 run lean
+        }
         cv.save();
         cv.translate(-camX * C, 0);
         if (bigT > 0) {   // v0.5 Power Berry: Pax drawn ~30% bigger, feet planted
@@ -10236,7 +10373,8 @@ public class GameView extends View {
             circlePx(cv, hx * C, (hy - 2.2f) * C, C * 3.4f, 0x2BFFB03A);
             circlePx(cv, hx * C, (hy - 2.2f) * C, C * 2.2f, 0x3DFFC46B);
         }
-        drawHero(cv, hx, hy, hFace, frame);   // v0.96: ALL heroes render through drawHero (rendered cast)
+        if (pose != null) drawHeroPose(cv, hx, hy, hFace, pose, poseH, poseDrop, tilt, squashK(), jetsInSprite);   // v1.5
+        else drawHero(cv, hx, hy, hFace, frame);   // v0.96 fallback: ALL heroes render through drawHero (rendered cast)
         // v0.5: a carried shell rides overhead, above the cap
         if (carrying != null) drawTurtle(cv, hx - 2.2f, hy - 4.55f, 1, 1, 0f);
         // v0.9: dash streaks trail Vex mid-dash

@@ -1657,3 +1657,77 @@ parent publishes).
   Voltclaw's toss uses its own 0.3s release.
 - Jeff's local-git tab grows by the 14 sub-boss PNGs
   (`bramble_*` ×7, `volt_*` ×7 in `app/res/drawable-nodpi/`).
+
+## v1.5 — ANIMATION PASS + BIG CENTRE WHEEL + the P2 toss fix (2026-12-07)
+
+Jeff's direction (2026-12-07 14:39 / 14:43 EST): the heroes' walk/run
+animation needed more frames and more movement, all movement polished —
+and the map's long-press app wheel was too small around the level node:
+it should open big, in the centre of the screen, and close on an
+outside tap. Both land here, plus one drive-by fix.
+
+### Animation (assets-src/rendered-anim/WIRING.md, followed faithfully)
+- **46 new frames wired** (`animBmp[char][slot]`: run1..run6, fall,
+  skid, ability A, Gearbeard's pound as ability B). The old walk1/walk2
+  shuffle is gone from play: grounded movement above creep speed is the
+  6-frame cycle for every hero, on every surface that plays a hero
+  (levels, builder TEST/WATCH, teasers/AI — the AI animates identically).
+- **Distance-tied timing**: one full cycle per 3.6 cells travelled,
+  frame duration clamped to [1/24s, 1/6s], so feet match the ground at
+  every speed. Frames are drawn by CANVAS height, bottom-anchored —
+  the per-sheet shared scale means the baked-in bob (Leo's 0→66px lift,
+  Gearbeard's bound) plays with zero per-frame offsets. Per-frame
+  renormalising would have deleted the bob and shrunk Gearbeard ~15%.
+- **Poses by state**: fall (vy > 2 sustained 60ms — short hops keep the
+  jump frame), skid (grounded reversal against |vx| > 4, with heel dust
+  every 60ms), Nando's flip (double-jump kick → apex or 0.28s), Leo's
+  hover (flames are in the sprite now; the canvas bottom sits 0.85
+  cells BELOW the feet point so he doesn't pop up, the code jet rects
+  stand down, the meter stays), Nova's climb, Gearbeard's guard drawn
+  at **3.4 cells** (the tuck is ~0.69× standing — at 4.9 the shell
+  rendered enormous) and his pound, Vex's dash (+80ms pose hold).
+- **Polish**: landing squash (Y ×0.88 / X ×1.06, 90ms, eased by the
+  clock, around the feet anchor), run lean (vx × 0.55°, capped ±7°,
+  run frames only), air tilt (vx × 0.4°, capped ±5°, jump/fall only —
+  never flip/hover/climb/guard/pound/dash), footstep dust exactly on
+  the contact frames run1/run5 (Gearbeard gets a second, heavier puff;
+  Leo gets a spark — metal feet). No step *sound*: Snd has no fitting
+  tick (TAP is a UI blip), so footsteps are visual only.
+- **Presentation only**: hitboxes and every physics constant are
+  untouched (grep-verified: accel 115, MAXV 16/18.5, jump −27/−28.6,
+  double −23 ×0.55, gravity 54/74, fall cap 48/30, dash 30). Frame
+  selection is index math; squash/lean are canvas transforms on the
+  existing draw path — no new per-frame allocations. Static surfaces
+  (start figure, editor start marker, portraits) keep the shipped
+  frames; a missing anim bitmap falls back to the shipped-frame path,
+  and a missing shipped frame still falls back to the colour block.
+
+### Big centre wheel
+- Long-press a level node and the app wheel now opens **centred on the
+  screen**: ring radius = 34% of the smaller screen dimension, icons at
+  1.9 cells (only a ring of 11+ apps shrinks them), the kit's double
+  theme ring scaled up around a bigger disc. Centre shows the level
+  number, name, and the app count ("10 APPS"), plus LEVEL LOCKED where
+  it applies — locked levels still get their wheel, same as before.
+- Tap an icon to launch (unchanged). **Tap anywhere outside the ring
+  closes it, launching nothing** (unchanged rule, now the obvious one).
+  The opening finger's release is still swallowed, and a long-press
+  still never fires the level card underneath.
+
+### Drive-by fix: King Gear's P2 Gear Toss now fires
+- v1.4's README flagged it as observed-not-changed: the P2 wind-up is
+  0.5s but the single-gear release threshold was 0.55s, keyed on
+  `tossN == 2` — a P2 toss (tossN 1) could never release. Fixed per
+  BOSS_DESIGN §3.6: the first gear leaves at **0.3s in both phases**;
+  only P3's second gear waits for 0.55s (0.3 + 0.25 apart). Voltclaw's
+  own 0.3s Shard Toss release is untouched. `verify_ai.py` now asserts
+  both releases land inside their phase's wind-up.
+
+### Verification
+- All five harnesses pass (verify_ai extended with the toss assertion;
+  its jump/trajectory math is unaffected — animation is draw-only, and
+  no harness reads hero draw code).
+- Jeff's local-git tab grows by the 46 animation PNGs
+  (`pax_run1..6/fall/skid/flip`, `bolt_run1..6/fall/skid/hover`,
+  `nova_run1..6/fall/skid/climb`, `gearbeard_run1..6/fall/skid/guard/pound`,
+  `vex_run1..6/fall/skid/dash` in `app/res/drawable-nodpi/`).
