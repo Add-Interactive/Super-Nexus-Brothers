@@ -1,5 +1,8 @@
 package com.addinteractive.supernexus;
 
+import android.app.AppOpsManager;
+import android.app.usage.UsageStats;
+import android.app.usage.UsageStatsManager;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
@@ -494,6 +497,12 @@ public class GameView extends View {
     final android.graphics.Path starPath = new android.graphics.Path();
     final float[] nodeX = new float[20], nodeY = new float[20];
     final Set<Integer> customSet = new HashSet<>();   // levels with a saved custom layout
+    // ---------- v0.98 RADIAL APP WHEEL (long-press a map node) ----------
+    boolean wheelOpen = false; int wheelLevel = -1;
+    List<AppEntry> wheelApps = new ArrayList<>();
+    final List<RectF> wheelRects = new ArrayList<>();   // rebuilt by drawWheel, consumed by touchWheel
+    boolean wheelGuard = false;   // the still-held opening finger's release must not count as a tap
+    int mapLpNode = -1; long mapLpDownMs = 0; boolean mapLpDown = false, mapLpFired = false;
 
     // ---------- v0.95 DAILY DRIVER ----------
     // APP SEARCH: query lives here; the EditText itself is hosted by
@@ -540,6 +549,7 @@ public class GameView extends View {
     // extra settings rows (v0.95)
     final RectF btnTogRinger = new RectF(), btnSetWeather = new RectF(), btnSetHidden = new RectF(),
             btnSetReplay = new RectF();
+    final RectF btnSetAppOrder = new RectF();   // v0.98: APP ORDER row
     long lastAppsRefreshMs = 0;
 
     // ---------- level runtime ----------
@@ -577,7 +587,49 @@ public class GameView extends View {
     static class Spring { float x, y; float anim = 0f; }   // y = surface it sits on; top = y-1
     static class Haz { int kind; float x, y; int w; float phase = 0f; } // kind 0 spikes 1 vent 2 saw 3 lava; saw x = track left
     static class CoinP { float x, y; boolean got = false; }
-    static class IconSpot { AppEntry app; float x, y; float cloudY = 6f; }   // v0.9: y = course anchor (legacy); cloudY = sky-band centre the cloud renders at
+    static class IconSpot {
+        AppEntry app; float x, y; float cloudY = 6f;   // v0.9: y = course anchor (legacy); cloudY = sky-band centre the cloud renders at
+        // v0.98: parallax home — layer 0 FAR / 1 MID / 2 NEAR; anchorX is the
+        // cloud's x in that layer's own space (see layerAnchorFor). Draw and
+        // tap both go through cloudScreenX/Y so they can never disagree.
+        int layer = 1; float anchorX = 0f;
+    }
+    // v0.98: the three depth layers of a level scene. FAR = zone art,
+    // MID = silhouettes, NEAR = bottom-edge framing silhouettes. Icon
+    // clouds and decorative clouds live in the same layers at the same
+    // factors, so the whole sky scrolls with real depth.
+    static final float[] LAYER_F = {0.22f, 0.5f, 0.85f};
+    static final float[] LAYER_SCALE = {0.68f, 0.85f, 1.0f};   // icon cloud size per layer
+    static final int[] LAYER_ALPHA = {165, 210, 255};          // far = slightly faded
+    static final float[] LAYER_YF = {0.60f, 1.0f, 1.22f};      // cloudY multiplier per layer (far rides higher)
+    /** Total travel of a parallax layer across the whole level, in cells. */
+    float layerSpan(float f) { return (worldW - COLS) * f + COLS; }
+    /** Map a nominal world x onto a layer's own space, evenly: a cloud at
+     *  the level's start is at the layer's start, one at the flag is at the
+     *  layer's end, and the camera uncovers them in order. */
+    float layerAnchorFor(float wx, float f) {
+        float t = worldW > 1f ? Math.max(0f, Math.min(1f, wx / worldW)) : 0f;
+        return t * layerSpan(f);
+    }
+    /** A cloud's live SCREEN-space centre x (cells): drift applied to the
+     *  anchor first, then the layer transform — the one formula both the
+     *  draw pass and the tap test use. */
+    float cloudScreenX(IconSpot s, float cam) {
+        float drift = (float) Math.sin(time * 0.3f + s.x * 0.7f) * 1f;
+        return s.anchorX + drift - cam * LAYER_F[s.layer];
+    }
+    float cloudScreenY(IconSpot s) {
+        float cy = s.cloudY * LAYER_YF[s.layer] + cloudBob(s);
+        return Math.max(3.4f, Math.min(rows * 0.40f, cy));
+    }
+    /** Assign the next parallax layer (FAR/MID/NEAR cycling in placement
+     *  order) and bake the layer-space anchor. Called once per spot, in
+     *  buildRuntime's object order — seeded levels get their distribution
+     *  order, customs their placed order. */
+    void assignSpotLayer(IconSpot s) {
+        s.layer = spots.size() % 3;
+        s.anchorX = layerAnchorFor(s.x, LAYER_F[s.layer]);
+    }
     /** Enemy runtime. kind = EK_*. state: 0 active, 1 still shell, 2 shell-slide,
      *  3 bot-pause(spikes out), 4 downed (bot timer), 5 gone, 6 charger dash,
      *  7 carried by the hero, 8 defeated (flipping off screen). subT: charger timer. */
@@ -615,6 +667,9 @@ public class GameView extends View {
     final List<Particle> parts = new ArrayList<>();
     final List<Particle> amb = new ArrayList<>();
     final List<float[]> clouds = new ArrayList<>();
+    // v0.98: decorative (non-tappable) clouds per parallax layer.
+    // Entry: [anchorX (layer space), y (rows), w (cells), driftSpeed, layer].
+    final List<float[]> deco = new ArrayList<>();
     final List<float[]> stars = new ArrayList<>();
     float ambClock = 0f;
 
@@ -907,6 +962,7 @@ public class GameView extends View {
 
     void onHostResume() {
         battClock = 9f;
+        refreshUsageStats();         // v0.98: the usage grant may have changed in Settings
         refreshApps(false);          // v0.95: pick up installs/uninstalls (throttled)
         ringerCheckMs = 0;           // v0.95: re-read the ringer the moment we return
         ringerTick();
@@ -1468,6 +1524,7 @@ public class GameView extends View {
         buildAppSections();
         appsLoaded = true;
         lastAppsRefreshMs = System.currentTimeMillis();
+        refreshUsageStats();   // v0.98: usage order for the level distribution
     }
 
     /** v0.95: the installed-apps query, separated from the cache so a live
@@ -1531,6 +1588,7 @@ public class GameView extends View {
         }
         if (dockChanged) { resolveDefaultDock(true); saveDock(); }
         buildAppSections();
+        refreshUsageStats();   // v0.98: the distribution recomputes with the cache
     }
     Set<String> pkgSet() {
         Set<String> s = new HashSet<>();
@@ -1558,6 +1616,85 @@ public class GameView extends View {
     List<AppEntry> cloudApps() {
         List<AppEntry> out = new ArrayList<>();
         for (AppEntry a : apps) if (!isHidden(a.pkg)) out.add(a);
+        return out;
+    }
+
+    // ---------- v0.98 USAGE ORDER + LEVEL DISTRIBUTION ----------
+    // pkg -> [totalForegroundMs, lastTimeUsedMs] over the last ~30 days.
+    // Empty when the usage-access grant is missing or stats come back
+    // blank — in both cases ordering honestly falls back to A-Z.
+    final java.util.Map<String, long[]> usageMap = new java.util.HashMap<>();
+    boolean usageChecked = false;
+
+    /** Has the user granted usage access? (AppOps check — the standard,
+     *  no-throw probe for OPSTR_GET_USAGE_STATS.) */
+    boolean usageAccessGranted() {
+        try {
+            AppOpsManager ao = (AppOpsManager) host.getSystemService(Context.APP_OPS_SERVICE);
+            if (ao == null) return false;
+            int mode = ao.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS,
+                    android.os.Process.myUid(), host.getPackageName());
+            return mode == AppOpsManager.MODE_ALLOWED;
+        } catch (Exception ignored) { return false; }
+    }
+
+    /** Pull the last ~30 days of usage aggregates into usageMap. Cheap
+     *  enough on resume; any failure leaves the previous map (or empty). */
+    void refreshUsageStats() {
+        usageChecked = true;
+        if (!usageAccessGranted()) { usageMap.clear(); return; }
+        try {
+            UsageStatsManager usm = (UsageStatsManager) host.getSystemService(Context.USAGE_STATS_SERVICE);
+            if (usm == null) return;
+            long end = System.currentTimeMillis();
+            long begin = end - 30L * 24 * 60 * 60 * 1000;
+            java.util.Map<String, UsageStats> agg = usm.queryAndAggregateUsageStats(begin, end);
+            if (agg == null || agg.isEmpty()) return;
+            usageMap.clear();
+            for (java.util.Map.Entry<String, UsageStats> e : agg.entrySet()) {
+                UsageStats u = e.getValue();
+                if (u == null) continue;
+                usageMap.put(e.getKey(), new long[]{ u.getTotalTimeInForeground(), u.getLastTimeUsed() });
+            }
+        } catch (Exception ignored) { /* stats are a nicety — A-Z still works */ }
+    }
+
+    /** The cloud pool in play order: by real usage when we have it
+     *  (most-foreground first; ties by most-recent, then label), else the
+     *  A-Z order queryApps already returns. Hidden apps never appear. */
+    List<AppEntry> orderedCloudApps() {
+        List<AppEntry> out = cloudApps();
+        if (usageMap.isEmpty()) return out;
+        Collections.sort(out, new Comparator<AppEntry>() {
+            public int compare(AppEntry a, AppEntry b) {
+                long[] ua = usageMap.get(a.pkg), ub = usageMap.get(b.pkg);
+                long ta = ua == null ? 0 : ua[0], tb = ub == null ? 0 : ub[0];
+                if (ta != tb) return ta > tb ? -1 : 1;
+                long la = ua == null ? 0 : ua[1], lb = ub == null ? 0 : ub[1];
+                if (la != lb) return la > lb ? -1 : 1;
+                return String.valueOf(a.label).compareToIgnoreCase(String.valueOf(b.label));
+            }
+        });
+        return out;
+    }
+
+    /** v0.98 DISTRIBUTION: Level 1 carries the 10 most-used apps; every
+     *  other app spreads as evenly as possible over Levels 2-20 (the
+     *  earliest of those levels absorb the remainder, one extra each).
+     *  With 10 or fewer apps total, everything lives in Level 1. This is
+     *  the single source the seeded generator AND the map's radial wheel
+     *  both read, so the wheel always shows what the level holds. */
+    List<AppEntry> appsForLevel(int idx) {
+        List<AppEntry> pool = orderedCloudApps();
+        List<AppEntry> out = new ArrayList<>();
+        int n = pool.size();
+        if (n == 0) return out;
+        if (n <= 10) { if (idx == 0) out.addAll(pool); return out; }
+        if (idx == 0) { out.addAll(pool.subList(0, 10)); return out; }
+        int m = n - 10, base = m / 19, rem = m % 19;
+        int cnt = base + (idx <= rem ? 1 : 0);
+        int start = 10 + (idx - 1) * base + Math.min(idx - 1, rem);
+        for (int i = 0; i < cnt && start + i < n; i++) out.add(pool.get(start + i));
         return out;
     }
 
@@ -2386,15 +2523,17 @@ public class GameView extends View {
                 pr.variant = dR.nextInt(4); pr.w = 2; dAdd(pr);
             }
         }
-        // ---- app icons: THE SKY. O_APP objects keep an even x spread; the
-        // runtime renders them as clouds in the sky band (see buildRuntime).
-        List<AppEntry> poolA = cloudApps();   // v0.95: hidden apps never become clouds
-        if (!poolA.isEmpty()) {
-            int start = (idx * 7) % poolA.size();
-            int count = Math.min(poolA.size(), 26);
+        // ---- app icons: THE SKY. v0.98: this level's slice of the usage
+        // distribution (appsForLevel — Level 1 = top 10, the rest spread
+        // evenly over Levels 2-20), kept in usage order left-to-right and
+        // spread along the length; the runtime renders them as layered
+        // parallax clouds (see buildRuntime / drawIconLayer).
+        List<AppEntry> mine = appsForLevel(idx);
+        if (!mine.isEmpty()) {
+            int count = mine.size();
             for (int i = 0; i < count; i++) {
-                AppEntry a = poolA.get((start + i) % poolA.size());
-                LObj s = new LObj(O_APP, 16 + (WW - 32) * (count == 1 ? 0 : i / (float) (count - 1)), groundY);
+                AppEntry a = mine.get(i);
+                LObj s = new LObj(O_APP, 16 + (WW - 32) * (count == 1 ? 0.5f : i / (float) (count - 1)), groundY);
                 s.pkg = a.pkg; s.cls = a.cls;
                 dAdd(s);
             }
@@ -2767,7 +2906,7 @@ public class GameView extends View {
         Random r = new Random(d.seed);
         plats.clear(); blocks.clear(); solids.clear(); springs.clear(); hazards.clear();
         coinPs.clear(); spots.clear(); enemies.clear(); props.clear(); structs.clear();
-        parts.clear(); clouds.clear(); stars.clear(); amb.clear(); powers.clear();
+        parts.clear(); clouds.clear(); deco.clear(); stars.clear(); amb.clear(); powers.clear();
         climbRects.clear(); gates.clear();
         // v0.9: gates + the boss arrive via genWide's pending state, consumed
         // exactly once — a custom build that follows never inherits them.
@@ -2856,6 +2995,7 @@ public class GameView extends View {
                     if (a != null) {
                         IconSpot s = new IconSpot(); s.app = a; s.x = o.x; s.y = o.y;
                         s.cloudY = cloudYFor(o.x);   // v0.9: icons live in the sky now
+                        assignSpotLayer(s);          // v0.98: FAR/MID/NEAR in placement order
                         spots.add(s);
                     }
                     break;
@@ -2866,6 +3006,22 @@ public class GameView extends View {
             }
         }
         for (int i = 0; i < 14; i++) clouds.add(new float[]{ r.nextFloat() * worldW, 6 + r.nextFloat() * 8, 6 + r.nextFloat() * 6, 0.25f + r.nextFloat() * 0.4f });
+        // v0.98: decorative clouds seeded per level + layer, spread over
+        // each layer's whole travel so every stretch of sky has all three
+        // depths in it. Stable across rebuilds (own Random, fixed order).
+        for (int li = 0; li < 3; li++) {
+            Random dr = new Random(d.seed * 131L + li * 17L + 5);
+            int n = li == 0 ? 16 : li == 1 ? 12 : 7;
+            float span = layerSpan(LAYER_F[li]);
+            for (int i = 0; i < n; i++) {
+                float ax = (i + 0.15f + dr.nextFloat() * 0.7f) / n * (span + 12f) - 6f;
+                float yy = li == 0 ? 2.5f + dr.nextFloat() * rows * 0.16f
+                        : li == 1 ? 3.5f + dr.nextFloat() * rows * 0.20f
+                        : 5f + dr.nextFloat() * rows * 0.22f;
+                float ww2 = (li == 0 ? 5f : li == 1 ? 7f : 10f) + dr.nextFloat() * 5f;
+                deco.add(new float[]{ ax, yy, ww2, 0.20f + dr.nextFloat() * 0.35f, li });
+            }
+        }
         for (int i = 0; i < 140; i++) stars.add(new float[]{ r.nextFloat() * worldW, r.nextFloat() * rows * 0.6f, r.nextFloat() });
         hx = startX; hy = startY; prevHy = hy; hvy = 0; hvx = 0; hTargetClear();
         lastSafeX = startX; lastSafeY = startY; safeClock = 0f;
@@ -3070,6 +3226,13 @@ public class GameView extends View {
             lpFired = true;
             openAppSheet(lpApp, lpFrom, -1);
         }
+        // v0.98: a finger HELD on a map node for ~450ms opens its radial
+        // app wheel (same frame-loop pattern as the app long-press above).
+        if (mapLpDown && !mapLpFired && !dragged && screen == S_MAP && !wheelOpen
+                && System.currentTimeMillis() - mapLpDownMs >= 450) {
+            mapLpFired = true;
+            openWheel(mapLpNode);
+        }
 
         if (screen == S_LOAD) {
             updateStart(dt);
@@ -3078,7 +3241,7 @@ public class GameView extends View {
             drawMap(cv);
             // v0.5 ATTRACT: ~25s idle on the map and the game starts playing
             // itself — the home-screen-background behaviour. Any touch ends it.
-            if (aiMode == 0 && !appsOpen && !settingsOpen && !notifOpen && !togglesOpen && setAttract && System.currentTimeMillis() - lastTouchMs > 25000) {
+            if (aiMode == 0 && !appsOpen && !settingsOpen && !notifOpen && !togglesOpen && !wheelOpen && setAttract && System.currentTimeMillis() - lastTouchMs > 25000) {
                 startDemo(teaserBegin(), 3);   // v0.6.1: attract joins the teaser rotation (finale first)
             }
         } else if (screen == S_LEVEL) {
@@ -3150,6 +3313,12 @@ public class GameView extends View {
      *  springs, enemy animation. (refHx, refHy) is what chargers react to. */
     void updateAmbient(float dt, float refHx, float refHy) {
         for (float[] cl : clouds) { cl[0] += cl[3] * dt; if (cl[0] > worldW + 8) cl[0] = -10; }
+        // v0.98: decorative layer clouds drift slowly in their own space
+        for (float[] dc : deco) {
+            dc[0] += dc[3] * dt;
+            float span = layerSpan(LAYER_F[(int) dc[4]]) + 16f;
+            if (dc[0] > span - 4f) dc[0] -= span;
+        }
         ambClock -= dt;
         if (ambClock <= 0 && amb.size() < 42) {
             ambClock = 0.22f;
@@ -4535,6 +4704,7 @@ public class GameView extends View {
         if (togglesOpen) { touchToggles(e, act); return true; }   // v0.8 quick toggles own the stream
         if (sheetApp != null) { touchAppSheet(e, act); return true; }   // v0.95: app-actions sheet owns the stream
         if (hiddenOpen) { touchHidden(e, act); return true; }       // v0.95: hidden-apps panel owns the stream
+        if (wheelOpen) { touchWheel(e, act); return true; }        // v0.98: radial app wheel owns the stream
         if (castOpen) { if (act == MotionEvent.ACTION_UP) tapMap(e.getX(), e.getY()); return true; }   // v0.9 cast panel owns the stream
         if (notifOpen) { touchNotif(e, act); return true; }       // v0.8 notifications panel owns the stream
         if (settingsOpen) { touchSettings(e, act); return true; }   // v0.7: sliders/toggles own the stream
@@ -4558,6 +4728,11 @@ public class GameView extends View {
                     int dk = dockAt(x, y);
                     if (dk >= 0) { dockDownIdx = dk; dockPtr = 0; dockDownT = System.currentTimeMillis(); dockMoved = false; }
                 }
+                if (!appsOpen && screen == S_MAP && dockDownIdx < 0) {   // v0.98: arm the node long-press (wheel)
+                    int nd = mapNodeAt(x, y);
+                    mapLpDown = nd >= 0; mapLpNode = nd; mapLpFired = false;
+                    mapLpDownMs = System.currentTimeMillis();
+                }
                 return true;
             case MotionEvent.ACTION_MOVE:
                 if (Math.abs(x - downX) > C * 0.8f || Math.abs(y - downY) > C * 0.8f) dragged = true;
@@ -4579,6 +4754,8 @@ public class GameView extends View {
                 return true;
             case MotionEvent.ACTION_UP:
                 lpPointerDown = false; if (!lpFired) lpApp = null;   // v0.95: disarm long-press
+                if (mapLpFired) { mapLpFired = false; mapLpDown = false; return true; }   // v0.98: the wheel's long-press eats this release — no level card
+                mapLpDown = false;
                 if (dockDownIdx >= 0) {   // v0.8: the UP belongs to the dock
                     int dk = dockDownIdx; dockDownIdx = -1; dockPtr = -1;
                     if (!dockMoved) {
@@ -4598,6 +4775,7 @@ public class GameView extends View {
                 return true;
             case MotionEvent.ACTION_CANCEL:
                 lpPointerDown = false; lpApp = null; dockDownIdx = -1; dockPtr = -1;
+                mapLpDown = false; mapLpFired = false;   // v0.98
                 return true;
         }
         return true;
@@ -4646,7 +4824,8 @@ public class GameView extends View {
                     ptrB = id; return true;
                 }
                 // v0.95: arm the long-press tracker if this press lands on an icon cloud
-                IconSpot hs = spotAt(x / C + camX, y / C);
+                // v0.98: spotAt takes SCREEN cells now (per-layer transforms inside)
+                IconSpot hs = spotAt(x / C, y / C);
                 if (hs != null) {
                     lpApp = hs.app; lpFrom = 1; lpPointerDown = true; lpFired = false; lpPtr = id;
                     lpDownMs = System.currentTimeMillis();
@@ -4750,22 +4929,26 @@ public class GameView extends View {
         for (Block b : blocks) {
             if (cx >= b.x - 0.5f && cx <= b.x + 3.5f && cy >= b.y - 0.5f && cy <= b.y + 3.5f) { bumpBlock(b); return; }
         }
-        IconSpot hs = spotAt(cx, cy);   // v0.9: taps hit the CLOUD (generous target in the sky)
+        IconSpot hs = spotAt(px / C, py / C);   // v0.98: screen-space, per-layer (was world-space pre-parallax)
         if (hs != null) {
-            float ccx = cloudX(hs), ccy = hs.cloudY + cloudBob(hs);
+            float ccx = cloudScreenX(hs, camX), ccy = cloudScreenY(hs);
             addCoins(1);
-            spawnSpark(ccx, ccy - 1, 0xFF7CFC98);
+            spawnSpark(ccx + camX, ccy - 1, 0xFF7CFC98);   // spark lives in world space: un-project
             host.launchApp(hs.app.pkg, hs.app.cls);
             return;
         }
     }
 
-    /** v0.95: the icon cloud (if any) under a world-space point — one hit
-     *  test shared by taps and the long-press tracker. */
-    IconSpot spotAt(float cx, float cy) {
+    /** v0.98: the icon cloud (if any) under a SCREEN-space point (cells) —
+     *  one hit test shared by taps and the long-press tracker. Each cloud
+     *  is tested at its own layer transform via cloudScreenX/Y, i.e. the
+     *  exact centre drawIconLayer painted, with the hitbox scaled by the
+     *  layer like the art is. A cloud can only be tapped where it is drawn. */
+    IconSpot spotAt(float sx, float sy) {
         for (IconSpot s : spots) {
-            float ccx = cloudX(s), ccy = s.cloudY + cloudBob(s);
-            if (Math.abs(cx - ccx) <= 3.4f && cy >= ccy - 3.6f && cy <= ccy + 2.6f) return s;
+            float ccx = cloudScreenX(s, camX), ccy = cloudScreenY(s);
+            float sc = LAYER_SCALE[s.layer];
+            if (Math.abs(sx - ccx) <= 3.4f * sc + 0.5f && sy >= ccy - 3.6f * sc && sy <= ccy + 2.6f * sc + 0.8f) return s;
         }
         return null;
     }
@@ -4922,7 +5105,7 @@ public class GameView extends View {
     /** Settings panel: music/SFX sliders + haptics/attract/intro toggles.
      *  Reachable from the pause menu, the map and the start screen. */
     void drawSettings(Canvas cv) {
-        float pw = W * 0.88f, px = (W - pw) / 2f, ph = C * 73.8f, py = (H - ph) / 2f;   // v0.97: panel shrank with the PAX STYLE row
+        float pw = W * 0.88f, px = (W - pw) / 2f, ph = C * 79.5f, py = (H - ph) / 2f;   // v0.98: panel grew for the APP ORDER row + CLOSE clearance (v0.97: 73.8)
         setPanel.set(px, py, px + pw, py + ph);
         rectPx(cv, 0, 0, W, H, 0xB8000000);
         roundRectPx(cv, px - 6, py - 6, pw + 12, ph + 12, C * 1.2f, th().edge2);
@@ -4947,6 +5130,7 @@ public class GameView extends View {
         drawActionRow(cv, px, pw, py + C * 58.4f, "MAP WIDGET", host.widgetId() >= 0 ? "REMOVE" : "PICK", btnSetWidget);
         drawActionRow(cv, px, pw, py + C * 62.6f, "QUICK TOGGLES", "OPEN", btnSetToggles);
         drawActionRow(cv, px, pw, py + C * 66.8f, "REPLAY INTRO", "SHOW", btnSetReplay);   // v0.95
+        drawAppOrderRow(cv, px, pw, py + C * 71.0f);   // v0.98
         pixelButton(cv, btnSettingsClose, W / 2f - W * 0.28f, py + ph - C * 5.4f, W * 0.56f, C * 4.1f, "CLOSE", th().btnOk, 0xFFFFFFFF);
     }
 
@@ -4966,6 +5150,21 @@ public class GameView extends View {
         textPx(cv, label, px + C * 1.6f, ry + C * 0.9f, C * 1.45f, th().panelDim, Paint.Align.LEFT);
         pixelButton(cv, btn, px + pw * 0.66f, ry - C * 0.9f, pw * 0.28f, C * 3.2f, on ? "ON" : "OFF",
                 on ? th().btnOk : (setTheme == 2 ? 0xFFB08A5F : 0xFF5A6272), 0xFFFFFFFF);
+    }
+
+    /** v0.98: APP ORDER row — the value text is long ("A-Z (GRANT USAGE
+     *  ACCESS)"), so it gets a wider button and a smaller font than the
+     *  standard action rows. Granted state is probed live every draw. */
+    void drawAppOrderRow(Canvas cv, float px, float pw, float ry) {
+        textPx(cv, "APP ORDER", px + C * 1.6f, ry + C * 0.9f, C * 1.45f, th().panelDim, Paint.Align.LEFT);
+        boolean granted = usageAccessGranted();
+        String value = granted ? "BY USAGE" : "A-Z (GRANT USAGE ACCESS)";
+        float bx = px + pw * 0.34f, bw = pw * 0.62f, by = ry - C * 0.9f, bh = C * 3.2f;
+        btnSetAppOrder.set(bx, by, bx + bw, by + bh);
+        rectPx(cv, bx + 3, by + 3, bw, bh, 0xFF101018);
+        rectPx(cv, bx, by, bw, bh, th().accent);
+        rectPx(cv, bx, by, bw, 4, 0x55FFFFFF);
+        textPx(cv, value, bx + bw / 2f, by + bh / 2f + bh * 0.16f, C * 1.02f, th().inkOnAccent, Paint.Align.CENTER);
     }
 
     /** v0.8: label + wide value button (theme name, ON/OFF, PICK/REMOVE...). */
@@ -5013,6 +5212,12 @@ public class GameView extends View {
                 return true;
             }
             if (btnSetToggles.contains(x, y)) { settingsOpen = false; togglesOpen = true; sfx(Snd.TAP); buzzMenu(); return true; }
+            if (btnSetAppOrder.contains(x, y)) {   // v0.98
+                sfx(Snd.TAP); buzzMenu();
+                if (usageAccessGranted()) { refreshUsageStats(); showToast("APPS ORDERED BY USAGE - LEVELS REBUILT"); }
+                else host.launchIntent(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS));
+                return true;
+            }
             if (inSliderBand(setSliderMusic, x, y)) { dragSlider = 0; setSliderVal(0, x); return true; }
             if (inSliderBand(setSliderSfx, x, y)) { dragSlider = 1; setSliderVal(1, x); return true; }
             return true;
@@ -5526,6 +5731,91 @@ public class GameView extends View {
         }
     }
 
+    /** The map node under a point (same radius tapMap uses), or -1. */
+    int mapNodeAt(float x, float y) {
+        for (int i = 0; i < 20; i++) {
+            float ddx = x - nodeX[i], ddy = y - nodeY[i];
+            if (ddx * ddx + ddy * ddy <= (C * 2.6f) * (C * 2.6f)) return i;
+        }
+        return -1;
+    }
+
+    /** v0.98: open the radial app wheel for a level — its apps per the
+     *  usage distribution (appsForLevel, the generator's own source). */
+    void openWheel(int idx) {
+        if (idx < 0 || idx >= 20) return;
+        List<AppEntry> mine = appsForLevel(idx);
+        if (mine.isEmpty()) { showToast("NO APPS ON THIS LEVEL"); return; }
+        wheelLevel = idx; wheelApps = mine; wheelOpen = true; wheelGuard = true;
+        sfx(Snd.TAP); buzzMenu();
+    }
+    void closeWheel() { wheelOpen = false; wheelLevel = -1; wheelApps = new ArrayList<>(); }
+
+    /** v0.98: the wheel — the level's apps in a circle around its node,
+     *  level number/name at the centre. Geometry is rebuilt here every
+     *  draw (hit rects are deliberately larger than the drawn icons) and
+     *  consumed by touchWheel, the same draw/tap pairing as every panel. */
+    void drawWheel(Canvas cv) {
+        if (!wheelOpen || wheelLevel < 0) return;
+        float cx = nodeX[wheelLevel], cy = nodeY[wheelLevel];
+        int n = wheelApps.size();
+        float rad = C * 3.4f;
+        float iconC = n > 8 ? 0.95f : 1.15f;   // Level 1's 10 shrink a touch to fit the ring
+        // backing disc so the ring reads over the busy map
+        p.setColor(0xD90B1020); p.setStyle(Paint.Style.FILL);
+        cv.drawCircle(cx, cy, rad + C * 1.9f, p);
+        p.setColor(0xFFFFD23F); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(Math.max(2f, C * 0.14f));
+        cv.drawCircle(cx, cy, rad + C * 1.9f, p);
+        p.setStyle(Paint.Style.FILL);
+        wheelRects.clear();
+        for (int i = 0; i < n; i++) {
+            double a = -Math.PI / 2 + i * (Math.PI * 2 / n);
+            float ix = cx + (float) Math.cos(a) * rad, iy = cy + (float) Math.sin(a) * rad;
+            float isz = C * iconC;
+            wheelRects.add(new RectF(ix - C * 1.3f, iy - C * 1.3f, ix + C * 1.3f, iy + C * 1.3f));   // generous hitbox
+            AppEntry ap = wheelApps.get(i);
+            roundRectPx(cv, ix - isz * 0.62f, iy - isz * 0.62f, isz * 1.24f, isz * 1.24f, C * 0.35f, 0xFF1B2436);
+            if (ap.icon != null) cv.drawBitmap(ap.icon, null, new RectF(ix - isz / 2f, iy - isz / 2f, ix + isz / 2f, iy + isz / 2f), null);
+            else roundRectPx(cv, ix - isz / 2f, iy - isz / 2f, isz, isz, C * 0.3f, th().accent);
+            int nb = notifCountFor(ap.pkg);
+            if (nb > 0) drawBadge(cv, ix + isz * 0.45f, iy - isz * 0.62f, nb);
+            String lbl = ap.label == null ? "" : ap.label;
+            if (lbl.length() > 8) lbl = lbl.substring(0, 8);
+            textPx(cv, lbl, ix, iy + isz * 0.62f + C * 0.78f, C * 0.62f, 0xFFFFFFFF, Paint.Align.CENTER);
+        }
+        // centre: which level this is
+        textPx(cv, "LEVEL " + (wheelLevel + 1), cx, cy - C * 0.15f, C * 1.25f, 0xFFFFD23F, Paint.Align.CENTER);
+        String nm = LEVELS[wheelLevel].name.toUpperCase(Locale.US);
+        if (nm.length() > 16) nm = nm.substring(0, 16);
+        textPx(cv, nm, cx, cy + C * 1.05f, C * 0.72f, 0xFFFFFFFF, Paint.Align.CENTER);
+        if (wheelLevel >= unlocked)
+            textPx(cv, "LEVEL LOCKED", cx, cy + C * 1.95f, C * 0.66f, 0xFFFF9F9F, Paint.Align.CENTER);
+    }
+
+    /** v0.98 wheel touches: the release of the finger that OPENED the
+     *  wheel is swallowed (wheelGuard); after that, a tap on an icon
+     *  launches it, a tap anywhere else just closes. */
+    boolean touchWheel(MotionEvent e, int act) {
+        float x = e.getX(), y = e.getY();
+        if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+            if (wheelGuard) { wheelGuard = false; return true; }   // the opener's own release
+            if (act == MotionEvent.ACTION_UP) {
+                for (int i = 0; i < wheelRects.size(); i++) {
+                    if (wheelRects.get(i).contains(x, y)) {
+                        AppEntry a = wheelApps.get(i);
+                        closeWheel();
+                        sfx(Snd.TAP); buzzMenu();
+                        host.launchApp(a.pkg, a.cls);
+                        return true;
+                    }
+                }
+            }
+            closeWheel();
+            return true;
+        }
+        return true;   // DOWN/MOVE are the wheel's too — the map never sees them
+    }
+
     void tapMap(float x, float y) {
         if (castOpen) {   // v0.9: the cast panel owns map taps while open
             if (btnCastClose.contains(x, y)) { castOpen = false; sfx(Snd.TAP); buzzMenu(); return; }
@@ -5654,6 +5944,7 @@ public class GameView extends View {
         if (sheetApp != null) { closeAppSheet(); return true; }   // v0.95
         if (hiddenOpen) { closeHiddenPanel(); return true; }      // v0.95
         if (togglesOpen) { togglesOpen = false; return true; }   // v0.8
+        if (wheelOpen) { closeWheel(); return true; }            // v0.98
         if (castOpen) { castOpen = false; return true; }         // v0.9
         if (notifOpen) { notifOpen = false; return true; }       // v0.8
         if (settingsOpen) { settingsOpen = false; dragSlider = -1; saveSettings(); return true; }   // v0.7
@@ -6553,6 +6844,7 @@ public class GameView extends View {
         pixelButton(cv, btnSettings, W * 0.795f, C * 0.7f, W * 0.185f, C * 3.0f, "SETTINGS", th().deckInk, 0xFFFFFFFF);   // v0.7 gear
         pixelButton(cv, btnCast, W * 0.575f, C * 0.7f, W * 0.20f, C * 3.0f, "CAST", 0xFF7A5AE0, 0xFFFFFFFF);   // v0.9
         if (castOpen) drawCastPanel(cv);
+        if (wheelOpen) drawWheel(cv);   // v0.98: topmost on the map
     }
 
     /** v0.9: the map's character-select panel — same info as the start
@@ -6829,7 +7121,7 @@ public class GameView extends View {
         if (bg != null) {
             float m = W * 0.035f;
             float bw = W + 2 * m;
-            float shift = (cam * 0.35f * C) % bw;
+            float shift = (cam * LAYER_F[0] * C) % bw;   // v0.98: the zone art IS the FAR layer (0.22x)
             if (shift < 0) shift += bw;
             // v0.97 SEAM FIX (Jeff, World 3-2): the two tiles used to be
             // placed at fractional x, so the rasteriser could leave a 1px
@@ -6845,7 +7137,19 @@ public class GameView extends View {
             bmpDst.set(tx + bw - 1, 0, tx + 2 * bw - 1, viewH + 1);
             cv.drawBitmap(bg, bmpSrc, bmpDst, bmpPaint);
             rect(cv, 0, 0, COLS, rows, 0x14000000);
-            drawMidSilhouettes(cv, d, zone, cam);   // v0.6 polish: mid-ground layer at 0.55x
+            // v0.98 THREE-LAYER WORLD: FAR deco + icon clouds ride with the
+            // zone art, MID silhouettes at 0.5x carry their own clouds, and
+            // the NEAR framing silhouettes at 0.85x close the depth stack.
+            // In the editor the icon clouds stay in the world pass below
+            // (nominal positions, WYSIWYG) — deco layers still draw.
+            drawDecoLayer(cv, 0, cam);
+            if (!edit) drawIconLayer(cv, 0, cam);
+            drawMidSilhouettes(cv, d, zone, cam);   // v0.6 polish, v0.98: MID layer at 0.5x
+            drawDecoLayer(cv, 1, cam);
+            if (!edit) drawIconLayer(cv, 1, cam);
+            drawNearSilhouettes(cv, d, zone, cam);  // v0.98: NEAR layer at 0.85x
+            drawDecoLayer(cv, 2, cam);
+            if (!edit) drawIconLayer(cv, 2, cam);
         } else {
             int bands = 14;
             for (int i = 0; i < bands; i++) {
@@ -6872,6 +7176,14 @@ public class GameView extends View {
                 }
             }
             cv.restore();
+            // v0.98: no zone art (decode fallback) — the layered clouds
+            // still apply over the gradient sky.
+            drawDecoLayer(cv, 0, cam);
+            if (!edit) drawIconLayer(cv, 0, cam);
+            drawDecoLayer(cv, 1, cam);
+            if (!edit) drawIconLayer(cv, 1, cam);
+            drawDecoLayer(cv, 2, cam);
+            if (!edit) drawIconLayer(cv, 2, cam);
         }
         if (!edit) drawTodSky(cv, d);   // v0.8: time-of-day blend + sun/moon (editor excluded)
         // ---- world layer (1.0x) ----
@@ -6882,20 +7194,10 @@ public class GameView extends View {
             float tw = 0.3f + 0.28f * (float) Math.sin(time * 2 + s[2] * 9);
             rect(cv, s[0], s[1], tw, tw, 0xFFDCE9FF);
         }
-        if (zone == 0 || zone == 2) for (float[] cl : clouds) {
-            if (!onCam(cam, cl[0], cl[2])) continue;
-            rect(cv, cl[0], cl[1], cl[2], 1.5f, 0x59FFFFFF);
-            rect(cv, cl[0] + cl[2] * 0.25f, cl[1] - 0.9f, cl[2] * 0.5f, 0.9f, 0x59FFFFFF);
-            // v0.6 polish: PIXEL PLAINS sky sparkle — a glint rides some clouds
-            if (zone == 0) {
-                float tw = (time * 1.1f + cl[0] * 0.53f) % 3.1f;
-                if (tw < 0.5f) {
-                    float gx = cl[0] + cl[2] * 0.7f, gy = cl[1] - 1.6f;
-                    rect(cv, gx, gy, 0.2f, 0.8f, 0xFFFFFFFF);
-                    rect(cv, gx - 0.3f, gy + 0.3f, 0.8f, 0.2f, 0xFFFFFFFF);
-                }
-            }
-        }
+        // v0.98: the old 1.0x ambient puffs are GONE from the world pass —
+        // decorative clouds now live in the three parallax layers (drawn
+        // above, behind the course). The `clouds` list itself survives
+        // only as build state; nothing draws it at course depth anymore.
         // stairs / slopes (behind platforms)
         for (LObj s : structs) {
             if (!onCam(cam, s.x, s.w)) continue;
@@ -6967,7 +7269,9 @@ public class GameView extends View {
         for (Block b : blocks) { if (onCam(cam, b.x, 3)) drawBlock(cv, b); }
         for (CoinP cp : coinPs) if (!cp.got && onCam(cam, cp.x, 1)) drawCoinAt(cv, cp.x, cp.y);
         for (Power pw : powers) if (!pw.got && onCam(cam, pw.x, 3)) drawPower(cv, pw);
-        for (IconSpot s : spots) { if (onCam(cam, s.x - 4, 9)) drawIconSpot(cv, s); }
+        // v0.98: in play, icon clouds draw in their parallax layers (above).
+        // The editor keeps them here at nominal world positions (WYSIWYG).
+        if (edit) for (IconSpot s : spots) { if (onCam(cam, s.x - 4, 9)) drawIconSpot(cv, s); }
         if (onCam(cam, flagX, 5)) drawFlagAt(cv, flagX, flagY);
         if (edit) drawStartMarker(cv, startX, startY);
         for (Enemy e : enemies) {
@@ -7004,12 +7308,12 @@ public class GameView extends View {
     void drawMidSilhouettes(Canvas cv, LevelDef d, int zone, float cam) {
         int sil = Color.rgb(Color.red(d.hill) / 3, Color.green(d.hill) / 3, Color.blue(d.hill) / 3 + 10);
         cv.save();
-        cv.translate(-cam * 0.55f * C, 0);
+        cv.translate(-cam * LAYER_F[1] * C, 0);   // v0.98: MID factor is 0.5x (was 0.55)
         Random sr = new Random(d.seed * 7 + 77);
         for (int i = 0; i < 22; i++) {
             float sx = sr.nextFloat() * (worldW + 30) - 15;
             float sw = 7 + sr.nextFloat() * 9, sh = 4 + sr.nextFloat() * 6;
-            if (!onCam(cam * 0.55f, sx, sw)) continue;
+            if (!onCam(cam * LAYER_F[1], sx, sw)) continue;
             float base = groundY;
             switch (zone) {
                 case 1:   // CIRCUIT CAVERNS: crystal spikes
@@ -7039,6 +7343,51 @@ public class GameView extends View {
                     rect(cv, sx, base - sh * 0.4f, sw, sh * 0.4f, sil);
                     rect(cv, sx + sw * 0.16f, base - sh * 0.66f, sw * 0.68f, sh * 0.28f, sil);
                     rect(cv, sx + sw * 0.34f, base - sh * 0.86f, sw * 0.32f, sh * 0.22f, sil);
+                    break;
+            }
+        }
+        cv.restore();
+    }
+
+    /** v0.98: NEAR silhouette layer at 0.85x — low zone-themed shapes along
+     *  the bottom edge, in FRONT of the mid layer but BEHIND the course.
+     *  Tops stay at or just above the ground line (never more than ~12% of
+     *  the viewport tall) so pits and platforms always read clean over it. */
+    void drawNearSilhouettes(Canvas cv, LevelDef d, int zone, float cam) {
+        int sil = Color.rgb(Color.red(d.hill) / 5, Color.green(d.hill) / 5, Color.blue(d.hill) / 5 + 6);
+        float base = rows + 1.5f;   // sunk below the viewport bottom
+        cv.save();
+        cv.translate(-cam * LAYER_F[2] * C, 0);
+        Random sr = new Random(d.seed * 7 + 99);
+        for (int i = 0; i < 26; i++) {
+            float sx = sr.nextFloat() * (worldW + 30) - 15;
+            float sw = 8 + sr.nextFloat() * 10, sh = 2.5f + sr.nextFloat() * 4.5f;
+            if (!onCam(cam * LAYER_F[2], sx, sw)) continue;
+            float top = groundY + 1.2f - sh;   // crest pokes just above the course's ground line
+            switch (zone) {
+                case 1:   // CIRCUIT CAVERNS: crystal bases
+                    rect(cv, sx, top + sh * 0.4f, sw, base - top - sh * 0.4f, sil);
+                    rect(cv, sx + sw * 0.22f, top, sw * 0.56f, sh * 0.45f, sil);
+                    break;
+                case 2:   // SKY CIRCUIT: cloud banks hugging the bottom
+                    rect(cv, sx, top + sh * 0.35f, sw, base - top - sh * 0.35f, sil);
+                    rect(cv, sx + sw * 0.15f, top, sw * 0.4f, sh * 0.4f, sil);
+                    rect(cv, sx + sw * 0.55f, top + sh * 0.12f, sw * 0.3f, sh * 0.3f, sil);
+                    break;
+                case 3:   // GEARWORKS DEPTHS: half-sunk gears
+                    rect(cv, sx, top + sh * 0.55f, sw, base - top - sh * 0.55f, sil);
+                    p.setColor(sil); p.setStyle(Paint.Style.FILL);
+                    cv.drawCircle((sx + sw * 0.5f) * C, (top + sh * 0.75f) * C, C * sh * 0.42f, p);
+                    break;
+                case 4:   // STAR NEXUS CASTLE: a low outer wall
+                    rect(cv, sx, top + sh * 0.25f, sw, base - top - sh * 0.25f, sil);
+                    for (float bx = sx + 0.3f; bx < sx + sw - 0.5f; bx += 1.8f)
+                        rect(cv, bx, top, 0.95f, sh * 0.28f, sil);
+                    break;
+                default:  // PIXEL PLAINS: rolling crest line
+                    rect(cv, sx, top + sh * 0.45f, sw, base - top - sh * 0.45f, sil);
+                    rect(cv, sx + sw * 0.18f, top + sh * 0.18f, sw * 0.64f, sh * 0.3f, sil);
+                    rect(cv, sx + sw * 0.36f, top, sw * 0.28f, sh * 0.2f, sil);
                     break;
             }
         }
@@ -7583,34 +7932,90 @@ public class GameView extends View {
      *  the cloud. (In the editor the same draw shows where the cloud will
      *  float, so placement is WYSIWYG in x.) */
     void drawIconSpot(Canvas cv, IconSpot s) {
-        float cx = cloudX(s), cy = s.cloudY + cloudBob(s);
-        float size = 4.3f;
-        // soft shadow under the puff
-        rect(cv, cx - 3.6f, cy + 1.7f, 7.2f, 0.8f, 0x22000000);
-        // the puff: two-tone pixel cloud
-        rect(cv, cx - 3.9f, cy - 0.6f, 7.8f, 2.2f, 0xFFF4F9FF);
-        rect(cv, cx - 2.6f, cy - 1.5f, 5.2f, 1.1f, 0xFFFFFFFF);
-        rect(cv, cx - 3.9f, cy + 1.15f, 7.8f, 0.5f, 0xFFC9D9EE);
-        rect(cv, cx - 1.2f, cy - 2.15f, 2.6f, 0.75f, 0xFFFFFFFF);
-        // the app icon, centred on the puff
-        float ix = cx - size / 2f, iy = cy - size / 2f - 0.25f;
+        // World-space path (the editor's WYSIWYG view): nominal position,
+        // full size, full opacity — the layer passes below are play-only.
+        drawCloudAt(cv, s, cloudX(s), s.cloudY + cloudBob(s), 1f, 255);
+    }
+
+    /** v0.98: one icon cloud, drawn at an explicit centre (in whatever
+     *  space the canvas is currently in), scaled and faded by its parallax
+     *  layer. The puff is a designed cluster now — 4 overlapping lobes, a
+     *  bright white top, a shaded blue-grey base band and a soft shadow —
+     *  not the old two-tone blob. */
+    void drawCloudAt(Canvas cv, IconSpot s, float cx, float cy, float sc, int alpha) {
+        float size = 4.3f * sc;
+        int top = withAlpha(0xFFFFFFFF, alpha), mid = withAlpha(0xFFF4F9FF, alpha);
+        int base = withAlpha(0xFFB9CDE6, alpha), shade = withAlpha(0xFF93A9C9, alpha);
+        // soft shadow beneath the cluster
+        rect(cv, cx - 3.6f * sc, cy + 1.85f * sc, 7.2f * sc, 0.8f * sc, withAlpha(0x2A000000, alpha));
+        // shaded base band (the cloud's belly) + main body
+        rect(cv, cx - 3.9f * sc, cy + 0.55f * sc, 7.8f * sc, 1.15f * sc, base);
+        rect(cv, cx - 3.9f * sc, cy + 1.35f * sc, 7.8f * sc, 0.45f * sc, shade);
+        rect(cv, cx - 3.9f * sc, cy - 0.55f * sc, 7.8f * sc, 1.35f * sc, mid);
+        // overlapping lobes along the top — the cluster silhouette
+        rect(cv, cx - 3.1f * sc, cy - 1.35f * sc, 2.6f * sc, 0.95f * sc, top);
+        rect(cv, cx - 0.9f * sc, cy - 2.05f * sc, 3.0f * sc, 1.6f * sc, top);
+        rect(cv, cx + 1.7f * sc, cy - 1.5f * sc, 2.5f * sc, 1.1f * sc, top);
+        rect(cv, cx - 2.2f * sc, cy - 1.75f * sc, 1.7f * sc, 0.7f * sc, top);
+        // the app icon, centred on the cluster
+        float ix = cx - size / 2f, iy = cy - size / 2f - 0.25f * sc;
         if (s.app.icon != null) {
-            cv.drawBitmap(s.app.icon, null, new RectF(ix * C, iy * C, (ix + size) * C, (iy + size) * C), null);
+            bmpPaint.setAlpha(alpha);
+            cv.drawBitmap(s.app.icon, null, bmpDstSet(ix, iy, size), bmpPaint);
+            bmpPaint.setAlpha(255);
         } else {
-            rect(cv, ix, iy, size, size, th().accent);
+            rect(cv, ix, iy, size, size, withAlpha(th().accent, alpha));
         }
         int nb = notifCountFor(s.app.pkg);   // v0.8 badge, now riding the cloud
-        if (nb > 0) drawBadge(cv, (ix + size) * C - C * 0.25f, iy * C + C * 0.35f, nb);
+        if (nb > 0) drawBadge(cv, (ix + size) * C - C * 0.25f * sc, iy * C + C * 0.35f * sc, nb);
         float tw = (time * 1.4f + s.x) % 1.4f;
         if (tw < 0.7f) {
-            float sxp = ix - 0.7f, syp = iy + tw * 2f;
-            rect(cv, sxp, syp, 0.28f, 1f, 0xFFFFFFFF); rect(cv, sxp - 0.36f, syp + 0.36f, 1f, 0.28f, 0xFFFFFFFF);
+            float sxp = ix - 0.7f * sc, syp = iy + tw * 2f * sc;
+            rect(cv, sxp, syp, 0.28f * sc, 1f * sc, withAlpha(0xFFFFFFFF, alpha));
+            rect(cv, sxp - 0.36f * sc, syp + 0.36f * sc, 1f * sc, 0.28f * sc, withAlpha(0xFFFFFFFF, alpha));
         }
         String lbl = s.app.label.length() > 11 ? s.app.label.substring(0, 11) : s.app.label;
-        tp.setTextSize(C * 0.92f);
+        tp.setTextSize(C * 0.92f * sc);
         float lw = tp.measureText(lbl);
-        rectPx(cv, (cx * C) - lw / 2 - 4, (cy + 2.05f) * C, lw + 8, C * 1.15f, 0x99000000);
-        text(cv, lbl, cx, cy + 3.05f, 0.92f, 0xFFFFFFFF, Paint.Align.CENTER);
+        rectPx(cv, (cx * C) - lw / 2 - 4, (cy + 2.15f * sc) * C, lw + 8, C * 1.15f * sc, withAlpha(0x99000000, alpha));
+        text(cv, lbl, cx, cy + (2.15f + 0.95f) * sc, 0.92f * sc, withAlpha(0xFFFFFFFF, alpha), Paint.Align.CENTER);
+    }
+    final RectF cloudDst = new RectF();
+    RectF bmpDstSet(float x, float y, float sz) { cloudDst.set(x * C, y * C, (x + sz) * C, (y + sz) * C); return cloudDst; }
+    static int withAlpha(int col, int a) {
+        if (a >= 255) return col;
+        return Color.argb((Color.alpha(col) * a) / 255, Color.red(col), Color.green(col), Color.blue(col));
+    }
+
+    /** v0.98: the icon clouds of ONE parallax layer, drawn in screen space
+     *  (no canvas transform — positions come from cloudScreenX/Y, the same
+     *  functions the tap test uses, so art and hitbox are one thing). */
+    void drawIconLayer(Canvas cv, int layer, float cam) {
+        float f = LAYER_F[layer];
+        for (IconSpot s : spots) {
+            if (s.layer != layer) continue;
+            float sx = cloudScreenX(s, cam);
+            if (sx < -7f || sx > COLS + 7f) continue;   // viewport + margin cull
+            drawCloudAt(cv, s, sx, cloudScreenY(s), LAYER_SCALE[layer], LAYER_ALPHA[layer]);
+        }
+    }
+
+    /** v0.98: decorative clouds of one layer (never tappable): soft puffs,
+     *  blue-tinted and faded with distance. */
+    void drawDecoLayer(Canvas cv, int layer, float cam) {
+        float f = LAYER_F[layer];
+        int col = layer == 0 ? 0x8FBFD4F2 : layer == 1 ? 0xC9E4EEFB : 0xF2FFFFFF;
+        int colTop = layer == 0 ? 0xA8D6E6FA : layer == 1 ? 0xDDF2F8FF : 0xFFFFFFFF;
+        for (float[] dc : deco) {
+            if ((int) dc[4] != layer) continue;
+            float sx = dc[0] - cam * f;
+            if (sx < -14f || sx > COLS + 14f) continue;
+            float w = dc[2], y = dc[1];
+            rect(cv, sx, y, w, 1.5f, col);
+            rect(cv, sx + w * 0.18f, y - 0.95f, w * 0.55f, 0.95f, colTop);
+            rect(cv, sx + w * 0.55f, y - 0.6f, w * 0.3f, 0.6f, colTop);
+            rect(cv, sx, y + 1.5f, w, 0.45f, col);
+        }
     }
 
     /** Small rotating brass gear (decorative), centre/radius in cells. */

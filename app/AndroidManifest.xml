@@ -1,7 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.addinteractive.supernexus">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools" package="com.addinteractive.supernexus">
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="36"/>
     <uses-permission android:name="android.permission.VIBRATE"/>
+    <!-- v0.98: usage ordering for the level app distribution. Granted by
+         the user in system Settings (APP ORDER row); without it the game
+         orders apps A-Z and says so. Stats never leave the device. -->
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions"/>
     <!-- v0.95: weather signpost only (Open-Meteo, typed city — no location) -->
     <uses-permission android:name="android.permission.INTERNET"/>
     <!-- v0.8: calendar signpost (runtime-granted; the game runs fine without it) -->

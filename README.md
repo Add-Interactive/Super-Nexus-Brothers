@@ -902,6 +902,73 @@ boss levels for x-4 stages.
 
 ## Build
 
+## v0.98 — DEPTH & DISTRIBUTION: three-layer parallax, detailed layered clouds, apps by real usage, radial app wheel (2026-12-07)
+
+Four changes from Jeff's v0.97 review, all about depth and finding apps fast.
+
+- **1. THREE-LAYER PARALLAX WORLD** — every level scene (seeded and
+  custom; map/start unchanged) is now a depth stack of three
+  camera-driven layers:
+  - **FAR (0.22x)** — the zone background art (the v0.97 seamless set;
+    it scrolled at 0.35x before) + small blue-tinted decorative clouds
+    at ~55% opacity.
+  - **MID (0.5x)** — the zone silhouette scenery (the v0.6 mid-ground,
+    retuned from 0.55x to sit clearly behind the course) + medium
+    decorative clouds at ~80%.
+  - **NEAR (0.85x)** — a NEW framing layer: low zone-themed silhouettes
+    along the bottom edge (Plains hill crests, Caverns crystal bases,
+    Sky cloud banks, Depths half-sunk gears, Castle battlements), drawn
+    behind the course geometry, crests no higher than ~12% of the
+    viewport so pits and platforms always read clean over them + the
+    largest decorative clouds at full opacity.
+  Decorative clouds are procedural, seeded per level and layer (16/12/7
+  per layer), drift slowly in their own layer space, are never tappable,
+  and are culled to the viewport plus a margin. No per-frame allocations
+  in the layer passes.
+- **2. DETAILED ICON CLOUDS, LIVING IN THE LAYERS** — the app clouds
+  were restyled from a two-tone blob into a designed cluster: four
+  overlapping lobes, a bright white top, a blue-grey shaded base band
+  and a soft shadow underneath; icon centred, label beneath, unread
+  badge top-right, as before. Clouds are distributed across the three
+  depth layers (cycling FAR → MID → NEAR in placement order): far
+  clouds are smaller (0.68x) and faded (alpha 165), mid 0.85x/210, near
+  full size and crisp. Each cloud's anchor is baked into its layer's
+  own space, and **drawing and tap detection share one formula**
+  (`cloudScreenX/cloudScreenY`) — a cloud is tappable exactly where it
+  is drawn, at every layer. Bob and drift are unchanged, applied to the
+  anchor before the layer transform. The editor still shows clouds at
+  their nominal course positions (WYSIWYG).
+- **3. APPS DISTRIBUTED BY REAL USAGE** — seeded levels no longer get a
+  rotating slice of the alphabet. Apps are ordered by **real usage**
+  (UsageStatsManager aggregate foreground time over the last ~30 days;
+  ties by last-used, then label) and dealt out: **Level 1 gets the 10
+  most-used apps**; all remaining apps spread as evenly as possible
+  across Levels 2–20 (count per level = M/19, the first M mod 19 of
+  those levels get one extra; with 10 or fewer apps installed,
+  everything sits in Level 1). Within a level, apps keep usage order
+  left-to-right. The distribution recomputes whenever the app cache
+  refreshes (installs/uninstalls) and on resume (grant changes). Hidden
+  apps are excluded before dealing. Custom/builder levels keep their
+  manually placed apps (rendered with the new style and layers, layer
+  from placed order). The All Apps menu keeps its type sections.
+  - **The grant, honestly:** usage ordering needs the system's
+    usage-access permission. Settings → **APP ORDER** shows **BY USAGE**
+    when granted and **A-Z (GRANT USAGE ACCESS)** when not; tapping it
+    ungranted opens the system's usage-access screen. Without the grant
+    — or if stats come back empty — the order is plain A–Z and the game
+    says so. Usage data never leaves the device.
+- **4. LONG-PRESS A LEVEL = RADIAL APP WHEEL** — on the world map,
+  holding a level node for ~450ms opens its apps in a circle around the
+  node (radius ~3.4 cells, icons ~1.15 cells — ~0.95 when a level holds
+  more than 8 — with tiny labels, notification badges, and hit targets
+  larger than the art). The centre names the level; locked levels still
+  open their wheel (the apps are the point) with a small LEVEL LOCKED
+  note. Tap an icon to launch it; tap anywhere else or Back to close.
+  The finger that opened the wheel can't accidentally fire it, and the
+  release after a long-press never falls through to the level card. A
+  level with no apps answers with a "NO APPS ON THIS LEVEL" toast, and
+  the map attract timer pauses while the wheel is up.
+
 ```bash
 source ~/android-dev/env.sh
 ./build.sh   # produces build/supernexus.apk (debug-signed)
