@@ -814,6 +814,85 @@ front-facing Pax portrait, all transparent, zero magenta.
   push for this build carries text only (GameView.java, README.md,
   build.sh), same as every prior build.
 
+## v0.97 — CLEAR VIEW + FULL CAST AUDIT + CLEANUP + SEAMLESS SKIES + NEW ICON (2026-12-07)
+
+Five fixes from Jeff's v0.96 phone review, in one build.
+
+- **1. START SCREEN: THE MOVIE PLAYS UNOBSTRUCTED** — START, APPS,
+  INTRO and SETTINGS, the dock bar, the tip line and even the LOADING
+  shimmer moved DOWN into the **deck band** — the same controller space
+  the SNES deck occupies in levels, drawn as a themed controller body
+  (`drawStartDeckBand`). The old translucent mid-stage panel is deleted.
+  Above the deck seam the stage now carries only the title and the cast
+  selector; the cast row moved UP to the stage's bottom edge (feet at
+  `viewH − 6.2 cells`, ground strip ends at the seam) so the portraits,
+  names, ability line and hint all stay out of the controller space.
+  The one deliberate overlay left is the teaser caption (top-left, over
+  the sky) — it's the hint that names the world + hero on show.
+  Onboarding cards still overlay centre (modal + temporary, by design).
+- **2. CHARACTER AUDIT — RENDERED ART ON EVERY SURFACE** — every place
+  any hero is drawn was re-checked against the rendered set:
+  start-screen cast row (portraits ✓), load shimmer (no character art),
+  level intro card cast row (rendered idle via `drawCharFigure`),
+  onboarding "meet the crew" (same), map marker (same), map CAST panel
+  (same), gate face cues (same, bob kept), progress-bar head (current
+  hero's portrait), in-level hero in **play / TEST / WATCH / DEMO /
+  start-screen intro / map attract / boss arena** — all funnel through
+  `drawPlayHero → drawHero → heroBmp`, verified path by path — the
+  editor's HERO START marker (`drawStartMarker → drawHero`), and the
+  start screen's no-portraits fallback (`drawHero`). Pause menu and the
+  level-clear panel draw no hero art (hearts/stars only) — nothing to
+  fix there. After this build the ONLY non-rendered hero pixels in the
+  app are the decode-failure placeholder (next item).
+- **3. CLEANUP — THE OLD WORLD IS GONE** — deleted from the app:
+  the legacy `hero_idle / hero_walk1 / hero_walk2 / hero_jump` drawable
+  PNGs (unreferenced since v0.96); the old flat vector icon
+  `drawable/ic_launcher.xml` (replaced, item 5); the v0.9 code-drawn
+  hero string maps (`HERO_TOP`, `BOLT_TOP`, `NOVA_TOP`, `GEAR_TOP`,
+  `VEX_TOP` + all leg frames + the `CHAR_*` tables); `charPal`,
+  `heroPal`, `drawCharSprite`, `drawHeroCode`, and the dead
+  `drawCharHero` shim (zero callers). The decode-failure fallback is now
+  `drawHeroPlaceholder`: a solid rounded block in the hero's colour —
+  deliberately not a character likeness, so missing art can never
+  masquerade as the old sprites. **PAX STYLE is removed** (Settings row,
+  `set_pax` pref handling, `PAX_CAPS/PAX_NAMES/paxCapColor`): since
+  v0.96 it changed nothing on any normal screen, and a setting that
+  does nothing is worse than no setting. The settings panel closed up
+  one row (height 78 → 73.8 cells). Turtle/enemy code sprites are
+  untouched — they're still the live enemy art. GameView.java:
+  8,303 → 8,253 lines net (about 110 lines of sprite code deleted,
+  offset by the new deck-band + placeholder code).
+- **4. SEAMLESS SKIES (World 3-2 background seam)** — two causes, both
+  fixed. (a) RENDER: the parallax background's two tiles were placed at
+  fractional x, letting the rasteriser leave a 1px gap/step at the
+  join; the first tile is now snapped to a whole pixel, the second
+  overlaps it by 1px, and the bottom edge tucks 1px under the deck.
+  (b) IMAGE: every zone background failed the wrap test — the left and
+  right edge columns didn't match (mean per-row edge step vs average
+  interior column step: zone1 54.4 vs 7.0, zone2 23.2 vs 7.5, **zone3
+  (Sky Circuit) 49.4 vs 5.3 — the confirmed offender**, zone4 19.8 vs
+  8.1, zone5 32.7 vs 4.7). All five were wrap-blended over 96px at both
+  edges (each edge cross-fades toward the opposite edge's continuation,
+  so the wrap step becomes an ordinary interior step). After (measured
+  on the shipped files, post JPEG re-encode): zone1 10.1, zone2 9.4,
+  zone3 **6.9**, zone4 8.4, zone5 5.2 — every seam now within
+  1.05–1.50× of normal interior variation (was 2.8–14.3×). Originals kept in
+  `assets-src/bg-originals/`. `bg_map` is drawn stretched once, never
+  tiled, so it can't seam and was left alone. The processed JPGs are
+  binary changes — they ride Jeff's local-git push like the PNGs.
+- **5. NEW APP ICON** — before: a flat vector (teal block sky, orange
+  sun square, white cloud bars) — simple shapes, no character. After: a
+  detailed icon composited from the game's own rendered art — the Zone
+  1 (Pixel Plains) background as the scene (sky, mountains, hills, the
+  brick platform band) with **Pax's new portrait front-and-centre** at
+  66% of frame height and a small pixel coin accent. Delivered as a
+  modern adaptive icon (`mipmap-anydpi-v26` XML: background + foreground
+  layers) plus legacy square/round mipmaps at mdpi→xxxhdpi, all exported
+  from a 1024px master kept in `assets-src/icon/` (with 48px/round-mask
+  previews — Pax stays legible at 48px and his head stays inside the
+  round mask). Manifest now points `android:icon` at
+  `@mipmap/ic_launcher` and adds `android:roundIcon`.
+
 ## v0.1 scope vs roadmap
 
 In v0.1: load screen, world map + progression, full level engine, reactive

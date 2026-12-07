@@ -456,11 +456,9 @@ public class GameView extends View {
     }
     int setTheme = 0;              // index into THEMES (persisted set_theme)
     Theme th() { return THEMES[Math.max(0, Math.min(2, setTheme))]; }
-    // PAX cap styles (code-drawn Pax only — the bitmap hero stays classic)
-    static final int[] PAX_CAPS = {0xFF2EC4B6, 0xFFE63946, 0xFF7A5AE0};
-    static final String[] PAX_NAMES = {"TEAL", "RED", "VIOLET"};
-    int setPax = 0;                // persisted set_pax
-    int paxCapColor() { return PAX_CAPS[Math.max(0, Math.min(2, setPax))]; }
+    // v0.97: PAX STYLE removed — it only ever tinted the retired code-drawn
+    // Pax figure, so on the rendered cast the setting changed nothing. A
+    // setting that does nothing is worse than no setting (see README).
     boolean setTimeWorld = true;   // persisted set_timeworld (TIME WORLD toggle)
     // DOCK: 4 favorite apps (pkg/cls per slot; null = "+" placeholder)
     final String[] dockPkg = new String[4], dockCls = new String[4];
@@ -490,7 +488,7 @@ public class GameView extends View {
     // WIDGET billboard (hosted by MainActivity; GameView only frames it)
     boolean widgetActive = false; boolean widgetShownSent = false;
     // extra settings rows (v0.8)
-    final RectF btnTogTimeWorld = new RectF(), btnSetTheme = new RectF(), btnSetPax = new RectF(),
+    final RectF btnTogTimeWorld = new RectF(), btnSetTheme = new RectF(),
             btnSetNotif = new RectF(), btnSetCal = new RectF(), btnSetWidget = new RectF(),
             btnSetToggles = new RectF();
     final android.graphics.Path starPath = new android.graphics.Path();
@@ -800,7 +798,6 @@ public class GameView extends View {
         setIntro = prefs.getBoolean("set_intro", true);
         // v0.8 settings
         setTheme = prefs.getInt("set_theme", 0);
-        setPax = prefs.getInt("set_pax", 0);
         setTimeWorld = prefs.getBoolean("set_timeworld", true);
         taught1 = prefs.getBoolean("taught1", false);
         selChar = Math.max(0, Math.min(4, prefs.getInt("char", 0)));   // v0.9 selected cast member
@@ -972,7 +969,7 @@ public class GameView extends View {
         prefs.edit().putInt("set_music", setMusic).putInt("set_sfx", setSfx)
                 .putBoolean("set_haptics", setHaptics).putBoolean("set_attract", setAttract)
                 .putBoolean("set_intro", setIntro)
-                .putInt("set_theme", setTheme).putInt("set_pax", setPax)
+                .putInt("set_theme", setTheme)
                 .putBoolean("set_timeworld", setTimeWorld)
                 .putBoolean("set_ringer", setRinger).apply();
         if (snd != null) snd.setSfxVol(setSfx / 100f);
@@ -4925,7 +4922,7 @@ public class GameView extends View {
     /** Settings panel: music/SFX sliders + haptics/attract/intro toggles.
      *  Reachable from the pause menu, the map and the start screen. */
     void drawSettings(Canvas cv) {
-        float pw = W * 0.88f, px = (W - pw) / 2f, ph = C * 78f, py = (H - ph) / 2f;
+        float pw = W * 0.88f, px = (W - pw) / 2f, ph = C * 73.8f, py = (H - ph) / 2f;   // v0.97: panel shrank with the PAX STYLE row
         setPanel.set(px, py, px + pw, py + ph);
         rectPx(cv, 0, 0, W, H, 0xB8000000);
         roundRectPx(cv, px - 6, py - 6, pw + 12, ph + 12, C * 1.2f, th().edge2);
@@ -4940,16 +4937,16 @@ public class GameView extends View {
         drawToggleRow(cv, px, pw, py + C * 29.0f, "RINGER RESPECT", setRinger, btnTogRinger);   // v0.95
         drawToggleRow(cv, px, pw, py + C * 33.2f, "TIME WORLD", setTimeWorld, btnTogTimeWorld);
         drawActionRow(cv, px, pw, py + C * 37.4f, "THEME", THEME_NAMES[setTheme], btnSetTheme);
-        drawActionRow(cv, px, pw, py + C * 41.6f, "PAX STYLE", PAX_NAMES[setPax], btnSetPax);
-        drawActionRow(cv, px, pw, py + C * 45.8f, "NOTIFICATIONS", notifEnabled() ? "ON" : "OFF", btnSetNotif);
-        drawActionRow(cv, px, pw, py + C * 50.0f, "CALENDAR", calGranted() ? "ON" : "OFF", btnSetCal);
+        // v0.97: PAX STYLE row removed (see field note) — rows below closed up one slot.
+        drawActionRow(cv, px, pw, py + C * 41.6f, "NOTIFICATIONS", notifEnabled() ? "ON" : "OFF", btnSetNotif);
+        drawActionRow(cv, px, pw, py + C * 45.8f, "CALENDAR", calGranted() ? "ON" : "OFF", btnSetCal);
         String wxVal = wxCity == null || wxCity.isEmpty() ? "SET" : wxCity.toUpperCase(Locale.US);
         if (wxVal.length() > 10) wxVal = wxVal.substring(0, 10);
-        drawActionRow(cv, px, pw, py + C * 54.2f, "WEATHER CITY", wxVal, btnSetWeather);   // v0.95
-        drawActionRow(cv, px, pw, py + C * 58.4f, "HIDDEN APPS", hiddenPkgs.isEmpty() ? "NONE" : hiddenPkgs.size() + " HIDDEN", btnSetHidden);   // v0.95
-        drawActionRow(cv, px, pw, py + C * 62.6f, "MAP WIDGET", host.widgetId() >= 0 ? "REMOVE" : "PICK", btnSetWidget);
-        drawActionRow(cv, px, pw, py + C * 66.8f, "QUICK TOGGLES", "OPEN", btnSetToggles);
-        drawActionRow(cv, px, pw, py + C * 71.0f, "REPLAY INTRO", "SHOW", btnSetReplay);   // v0.95
+        drawActionRow(cv, px, pw, py + C * 50.0f, "WEATHER CITY", wxVal, btnSetWeather);   // v0.95
+        drawActionRow(cv, px, pw, py + C * 54.2f, "HIDDEN APPS", hiddenPkgs.isEmpty() ? "NONE" : hiddenPkgs.size() + " HIDDEN", btnSetHidden);   // v0.95
+        drawActionRow(cv, px, pw, py + C * 58.4f, "MAP WIDGET", host.widgetId() >= 0 ? "REMOVE" : "PICK", btnSetWidget);
+        drawActionRow(cv, px, pw, py + C * 62.6f, "QUICK TOGGLES", "OPEN", btnSetToggles);
+        drawActionRow(cv, px, pw, py + C * 66.8f, "REPLAY INTRO", "SHOW", btnSetReplay);   // v0.95
         pixelButton(cv, btnSettingsClose, W / 2f - W * 0.28f, py + ph - C * 5.4f, W * 0.56f, C * 4.1f, "CLOSE", th().btnOk, 0xFFFFFFFF);
     }
 
@@ -5007,7 +5004,6 @@ public class GameView extends View {
             }
             if (btnTogTimeWorld.contains(x, y)) { setTimeWorld = !setTimeWorld; todCheckMs = 0; saveSettings(); sfx(Snd.TAP); buzzMenu(); return true; }
             if (btnSetTheme.contains(x, y)) { setTheme = (setTheme + 1) % THEMES.length; saveSettings(); sfx(Snd.TAP); buzzMenu(); showToast("THEME: " + THEME_NAMES[setTheme]); return true; }
-            if (btnSetPax.contains(x, y)) { setPax = (setPax + 1) % PAX_CAPS.length; saveSettings(); sfx(Snd.TAP); buzzMenu(); showToast("PAX STYLE: " + PAX_NAMES[setPax]); return true; }
             if (btnSetNotif.contains(x, y)) { sfx(Snd.TAP); buzzMenu(); host.openNotifSettings(); return true; }
             if (btnSetCal.contains(x, y)) { sfx(Snd.TAP); buzzMenu(); if (!calGranted()) host.requestCalendar(); else showToast("CALENDAR IS ON"); return true; }
             if (btnSetWidget.contains(x, y)) {
@@ -6305,18 +6301,40 @@ public class GameView extends View {
         if (btnIntro.contains(x, y)) { if (!introActive) startIntro(); }
     }
 
+    /** v0.97: the start screen's deck band — the same controller space the
+     *  SNES deck occupies in levels (themed backdrop + controller body).
+     *  Every start-screen control now lives in this band so the stage above
+     *  viewH carries only the title and the cast selector (Jeff's rule:
+     *  the demo plays unobstructed). */
+    void drawStartDeckBand(Canvas cv) {
+        rectPx(cv, 0, viewH, W, H - viewH, th().deckBg);
+        rectPx(cv, 0, viewH, W, 4, th().accent2);
+        float bx = W * 0.025f, by = viewH + deckH * 0.05f, bw = W * 0.95f, bh = deckH * 0.90f;
+        roundRectPx(cv, bx + 4, by + 6, bw, bh, C * 1.6f, 0xFF0A0A0E);
+        roundRectPx(cv, bx, by, bw, bh, C * 1.6f, th().deckBody);
+        roundRectPx(cv, bx, by, bw, bh * 0.16f, C * 1.6f, th().deckHi);
+        if (setTheme == 1) {   // NEXUS GLOW: neon edge, same as the play deck
+            p.setColor(th().accent); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(2.5f);
+            cv.drawRoundRect(new RectF(bx, by, bx + bw, by + bh), C * 1.6f, C * 1.6f, p);
+            p.setStyle(Paint.Style.FILL);
+        }
+    }
+
     void drawStart(Canvas cv) {
         int rows = rowsFull;   // start screen stays full-screen (v0.4)
+        // v0.97: the cast row stands at the stage's bottom edge, just above
+        // the deck band — portraits, names, ability line and hint all stay
+        // above viewH, out of the controller space.
+        float castGy = viewH / C - 6.2f;
         if (introActive) {
             // ---- the intro cinematic, rendered by the normal level renderer
-            // into the game viewport; a dark stage strip fills the deck area.
+            // into the game viewport; the deck band fills the space below.
             cv.save();
             cv.clipRect(0, 0, W, viewH);
             drawScene(cv, false);
             drawPlayHero(cv);
             cv.restore();
-            rectPx(cv, 0, viewH, W, H - viewH, 0xFF14141A);
-            rectPx(cv, 0, viewH, W, 4, 0xFFFFD23F);
+            drawStartDeckBand(cv);
             // veil: heavy at first frame, thinning as the fade completes, so
             // the movie "comes up" behind the start UI instead of popping in.
             int veil = (int) (0x9E - 0x62 * introFade);
@@ -6341,8 +6359,11 @@ public class GameView extends View {
                 rect(cv, cxp, cyp, 8, 1.5f, 0x1FFFFFFF);
                 rect(cv, cxp + 2f, cyp - 0.9f, 4.5f, 0.9f, 0x1FFFFFFF);
             }
-            rect(cv, 0, rows - 6, COLS, 6, 0xFF7E4F30);
-            rect(cv, 0, rows - 6, COLS, 1, 0xFF46C93C);
+            // v0.97: the ground strip the cast stands on now ends at the
+            // deck seam (was the screen's bottom 6 rows, inside the band).
+            rect(cv, 0, castGy, COLS, viewH / C - castGy, 0xFF7E4F30);
+            rect(cv, 0, castGy, COLS, 1, 0xFF46C93C);
+            drawStartDeckBand(cv);
         }
         if (!introActive) drawHudStrip(cv);   // v0.95: tappable clock + battery on the flat screens too
         // ---- title: gentle bob + a shine sweep across the lettering ----
@@ -6365,15 +6386,15 @@ public class GameView extends View {
         // the cinematic owns the stage otherwise) ----
         if (!introActive) {
             if (castPortrait[0] != null && castPortrait[1] != null && castPortrait[2] != null && castPortrait[3] != null && castPortrait[4] != null) {
-                float gy = rows - 6;
+                float gy = castGy;   // v0.97: feet at the stage's bottom edge, above the deck band
                 float[] castX = {COLS * 0.13f, COLS * 0.315f, COLS * 0.50f, COLS * 0.685f, COLS * 0.87f};
                 // v0.96 RENDERED CAST: all five are front-facing PORTRAITS at
                 // ONE uniform height (10.0 cells) — every portrait is a
                 // height-256 render from the same production standard, Pax
                 // included (cast_pax is his new portrait). This closes the
                 // named defect: no code figure, no mismatched sizes on the
-                // load screen. The PAX STYLE cap tint does not apply here —
-                // it only ever tinted the retired code figure (see README).
+                // load screen. (v0.97: the row moved up to the stage's
+                // bottom edge so the deck band below stays pure controls.)
                 final float castH = 10.0f;
                 for (int i = 0; i < 5; i++) {
                     float bob = (float) Math.sin(time * 2 + i * 1.3f) * 0.15f;
@@ -6389,45 +6410,53 @@ public class GameView extends View {
                 text(cv, CAST_NAMES[selChar] + " — " + CAST_ABIL[selChar], COLS / 2f, gy + 4.2f, 1.2f, 0xFFFFD23F, Paint.Align.CENTER);
                 text(cv, "TAP A HERO TO CHOOSE YOUR PLAYER", COLS / 2f, gy + 5.7f, 0.95f, 0xFF9FD8FF, Paint.Align.CENTER);
             } else {
-                drawHero(cv, COLS * 0.30f, rows - 6, true, 0);
-                drawTurtle(cv, COLS * 0.62f, rows - 6, -1, 0, time);
+                drawHero(cv, COLS * 0.30f, castGy, true, 0);
+                drawTurtle(cv, COLS * 0.62f, castGy, -1, 0, time);
             }
         }
-        // ---- button stack: translucent panel (thinner over the cinematic) ----
-        float stackY = H * 0.575f, stackH = C * 11.6f;
-        int panelCol = introActive ? Color.argb((int) (0xD8 - 0x54 * introFade), 10, 12, 22)
-                : Color.argb(0xC2, Color.red(th().panel), Color.green(th().panel), Color.blue(th().panel));
-        roundRectPx(cv, W * 0.10f, stackY - C * 0.9f, W * 0.80f, stackH, C * 1.1f, panelCol);
+        // ---- v0.97: ALL start-screen controls live in the DECK BAND ----
+        // START / APPS / INTRO / SETTINGS, the dock bar, the tip line and
+        // the LOADING shimmer moved down into the controller space; the old
+        // mid-stage translucent panel is gone, so the teaser cinematic and
+        // the static stage are never covered by chrome.
         if (!startReady) {
             // brief LOADING shimmer (assets/apps load synchronously at boot;
-            // this is a ~0.9s beat so the screen lands like a game boot)
-            float bw = COLS * 0.62f, bx = (COLS - bw) / 2f, by = (stackY + C * 1.2f) / C;
-            rect(cv, bx - 0.5f, by - 0.5f, bw + 1, 3.2f, 0xFFFFFFFF);
-            rect(cv, bx, by, bw, 2.2f, 0xFF101018);
-            rect(cv, bx, by, bw * Math.min(1f, loadT / 0.9f), 2.2f, 0xFF46C93C);
+            // this is a ~0.9s beat so the screen lands like a game boot) —
+            // drawn in the band, where the buttons are about to appear.
+            float bw = W * 0.62f, bx = (W - bw) / 2f, by = viewH + deckH * 0.32f;
+            rectPx(cv, bx - 3, by - 3, bw + 6, C * 2.2f + 6, 0xFFFFFFFF);
+            rectPx(cv, bx, by, bw, C * 2.2f, 0xFF101018);
+            rectPx(cv, bx, by, bw * Math.min(1f, loadT / 0.9f), C * 2.2f, 0xFF46C93C);
             int shimmer = 200 + (int) (55 * Math.sin(time * 7f));
-            textPx(cv, "LOADING...", W / 2f, stackY + C * 6.4f, C * 1.5f,
+            textPx(cv, "LOADING...", W / 2f, by + C * 4.8f, C * 1.5f,
                     Color.argb(255, shimmer, shimmer, shimmer), Paint.Align.CENTER);
-            btnStart.set(0, 0, 0, 0); btnStartApps.set(0, 0, 0, 0); btnIntro.set(0, 0, 0, 0);
+            btnStart.set(0, 0, 0, 0); btnStartApps.set(0, 0, 0, 0); btnIntro.set(0, 0, 0, 0); btnSettings.set(0, 0, 0, 0);
         } else {
             float pulse = 1f + 0.018f * (float) Math.sin(time * 3.2f);
-            float sw = W * 0.56f * pulse, sh = C * 4.4f;
-            pixelButton(cv, btnStart, (W - sw) / 2f, stackY, sw, sh, "START", th().accent2, th().inkOnAccent);
-            float row2Y = stackY + C * 5.7f;
-            pixelButton(cv, btnStartApps, W * 0.21f, row2Y, W * 0.27f, C * 3.7f, "APPS", th().accent, th().inkOnAccent);
-            pixelButton(cv, btnIntro, W * 0.52f, row2Y, W * 0.27f, C * 3.7f, introActive ? "INTRO ON" : "INTRO", 0xFF7A5AE0, 0xFFFFFFFF);
-            pixelButton(cv, btnSettings, W * 0.795f, C * 0.7f, W * 0.185f, C * 3.0f, "SETTINGS", th().deckInk, 0xFFFFFFFF);   // v0.7 gear
-        }
-        String tip = TIPS[(int) (loadT / 2.2f) % TIPS.length];
-        textPx(cv, tip, W / 2f, stackY + stackH + C * 1.3f, C * 1.02f, 0xFFFFD23F, Paint.Align.CENTER);
-        if (startReady) {   // v0.8: the DOCK bar lives at the start screen's foot too
-            layoutDockRow(dockBarRects, W / 2f, H - C * 4.9f, C * 3.3f);
+            float sw = W * 0.56f * pulse, sh = C * 4.2f;
+            float startY = viewH + deckH * 0.11f;
+            pixelButton(cv, btnStart, (W - sw) / 2f, startY, sw, sh, "START", th().accent2, th().inkOnAccent);
+            float row2Y = startY + sh + deckH * 0.045f, row2H = C * 3.3f;
+            pixelButton(cv, btnStartApps, W * 0.06f, row2Y, W * 0.27f, row2H, "APPS", th().accent, th().inkOnAccent);
+            pixelButton(cv, btnIntro, W * 0.365f, row2Y, W * 0.27f, row2H, introActive ? "INTRO ON" : "INTRO", 0xFF7A5AE0, 0xFFFFFFFF);
+            pixelButton(cv, btnSettings, W * 0.69f, row2Y, W * 0.25f, row2H, "SETTINGS", th().deckInk, 0xFFFFFFFF);   // v0.97: gear moved into the band too
+            // v0.8 dock bar, now under the buttons inside the band
+            float dockS = Math.min(C * 3.0f, deckH * 0.20f);
+            float dockY = row2Y + row2H + deckH * 0.04f;
+            layoutDockRow(dockBarRects, W / 2f, dockY, dockS);
             drawDockRow(cv, dockBarRects, 1);
+            float lineY = dockY + dockS + C * 1.55f;
+            if (introActive) {
+                textPx(cv, "INTRO PLAYING - TAP START TO PLAY", W / 2f, lineY, C * 1.0f, 0xFF9FD8FF, Paint.Align.CENTER);
+            } else {
+                String tip = TIPS[(int) (loadT / 2.2f) % TIPS.length];
+                textPx(cv, tip, W / 2f, lineY, C * 1.02f, 0xFFFFD23F, Paint.Align.CENTER);
+            }
         }
         if (introActive) {
-            textPx(cv, "INTRO PLAYING - TAP START TO PLAY", W / 2f, H - C * 6.1f, C * 1.0f, 0xFF9FD8FF, Paint.Align.CENTER);
             // v0.6.1 TEASER caption: name the world on show (top-left corner,
-            // clear of the title and the START stack) — locked worlds included.
+            // over the sky — the one deliberate overlay, it's the hint) —
+            // locked worlds included.
             String tcap = "TEASER - WORLD " + (curLevel / 4 + 1) + "-" + (curLevel % 4 + 1)
                     + " - " + LEVELS[curLevel].name.toUpperCase(Locale.US)
                     + " - " + CAST_NAMES[designChar(curLevel)];   // v0.9: the teaser names its hero — that's the hint
@@ -6600,109 +6629,33 @@ public class GameView extends View {
     }
 
     // ================= SPRITES =================
-    // v0.96: the CHAR_* string maps + drawCharSprite below are now ONLY the
-    // decode-failure fallback for the rendered cast (heroBmp). No normal
-    // path draws a hero from them any more. (Turtle/enemy maps further down
-    // are unrelated and still live.)
-    static final String[] HERO_TOP = {
-        ".TTTTTTT..", "TTTTTTTTTT", ".HHHHHHHH.", ".SSSSSSSS.", ".SESSSSES.",
-        ".SSSSSSSS.", "..SSSSSS..", "KOOOOOOOO.", "KOOOOOOOO.", ".OJJJJJJO.", "..JJJJJJ..",
-    };
-    static final String[] HERO_LEGS_IDLE = {"..JJ..JJ..", "..JJ..JJ..", "..BB..BB.."};
-    static final String[] HERO_LEGS_A    = {".JJ....JJ.", ".JJ....JJ.", "BBB....BBB"};
-    static final String[] HERO_LEGS_B    = {"...JJJJ...", "....JJ....", "...BB.BB.."};
-    // ================= v0.9 CAST SPRITES (code-drawn, HERO_TOP format) =================
-    // Bolt: grey robot, cyan visor, antenna, gold chest gear.
-    static final String[] BOLT_TOP = {
-        "....A.....", "....A.....", ".MMMMMMM..", "MMMMMMMMMM", ".MVMMMMVM.",
-        ".MMMMMMMM.", "..MMMMMM..", "KTTTTTTTT.", "KTGGGTTTT.", ".TTTTTTTT.", "..TTTTTT..",
-    };
-    static final String[] BOLT_LEGS_IDLE = {"..DD..DD..", "..DD..DD..", "..MM..MM.."};
-    static final String[] BOLT_LEGS_A    = {".DD....DD.", ".DD....DD.", "MMM....MMM"};
-    static final String[] BOLT_LEGS_B    = {"...DDDD...", "....DD....", "...MM.MM.."};
-    // Captain Nova: orange cat, captain cap + navy jacket, tail curl.
-    static final String[] NOVA_TOP = {
-        "EE......EE", "EEE....EEE", ".CCCCCCCC.", "CCCCCCCCCC", ".FFFFFFFF.",
-        ".FEFFFFEF.", ".FFWWWWFF.", "..FFFFFF..", "KJJJJJJJJ.", "KJJJJJJJT.", ".JJJJJJJT.",
-    };
-    static final String[] NOVA_LEGS_IDLE = {"..JJ..JJ..", "..JJ..JJ..", "..FF..FF.."};
-    static final String[] NOVA_LEGS_A    = {".JJ....JJ.", ".JJ....JJ.", "FFF....FFF"};
-    static final String[] NOVA_LEGS_B    = {"...JJJJ...", "....JJ....", "...FF.FF.."};
-    // Gearbeard: big old turtle — shell back, white beard, wise eyes.
-    static final String[] GEAR_TOP = {
-        "....HHHH..", "...HHHHHH.", ".SSSSSSHH.", "SSSSSSSSH.", "SSSESSSSH.",
-        "SSSSSSSS..", ".BBBBBB...", ".BBBBBB.G.", "KBBBBBB.G.", "KSSSSSS.G.", ".SSSSSS.G.",
-    };
-    static final String[] GEAR_LEGS_IDLE = {"..SS..SS..", "..SS..SS..", "..GG..GG.."};
-    static final String[] GEAR_LEGS_A    = {".SS....SS.", ".SS....SS.", "GGG....GGG"};
-    static final String[] GEAR_LEGS_B    = {"...SSSS...", "....SS....", "...GG.GG.."};
-    // Vex: dark hood, pale face, red scarf, always mid-dash.
-    static final String[] VEX_TOP = {
-        ".HHHHHHH..", "HHHHHHHHHH", "HHHHHHHHHH", ".HFFFFFH..", ".HFHFFHFH.",
-        ".HFFFFFH..", "..FFFFF...", "KSSSSSSSS.", "KDDDDDDDD.", ".DDDDDDDD.", "..DDDDDD..",
-    };
-    static final String[] VEX_LEGS_IDLE = {"..DD..DD..", "..DD..DD..", "..HH..HH.."};
-    static final String[] VEX_LEGS_A    = {".DD....DD.", ".DD....DD.", "HHH....HHH"};
-    static final String[] VEX_LEGS_B    = {"...DDDD...", "....DD....", "...HH.HH.."};
-    static final String[][] CHAR_TOPS = {HERO_TOP, BOLT_TOP, NOVA_TOP, GEAR_TOP, VEX_TOP};
-    static final String[][] CHAR_LEGS_IDLE = {HERO_LEGS_IDLE, BOLT_LEGS_IDLE, NOVA_LEGS_IDLE, GEAR_LEGS_IDLE, VEX_LEGS_IDLE};
-    static final String[][] CHAR_LEGS_A = {HERO_LEGS_A, BOLT_LEGS_A, NOVA_LEGS_A, GEAR_LEGS_A, VEX_LEGS_A};
-    static final String[][] CHAR_LEGS_B = {HERO_LEGS_B, BOLT_LEGS_B, NOVA_LEGS_B, GEAR_LEGS_B, VEX_LEGS_B};
-    java.util.Map<Character, Integer> charPal(int ch) {
-        if (ch == CH_PAX) return heroPal();
-        java.util.Map<Character, Integer> m = new java.util.HashMap<>();
-        switch (ch) {
-            case CH_BOLT:
-                m.put('M', 0xFF9AA7B8); m.put('V', 0xFF37E0C8); m.put('T', 0xFF2B6E6A);
-                m.put('G', 0xFFFFD23F); m.put('A', 0xFFE63946); m.put('K', 0xFF39424C); m.put('D', 0xFF5A6272);
-                break;
-            case CH_NOVA:
-                m.put('F', 0xFFFF9F43); m.put('E', 0xFF20242E); m.put('C', 0xFF2B3A8F);
-                m.put('W', 0xFFFFE3C2); m.put('J', 0xFF232C5E); m.put('K', 0xFF8A4B00); m.put('T', 0xFFFF9F43);
-                break;
-            case CH_GEAR:
-                m.put('S', 0xFF1FA08C); m.put('H', 0xFF7ED491); m.put('E', 0xFF20242E);
-                m.put('B', 0xFFE8EEF5); m.put('G', 0xFF14705F); m.put('K', 0xFFB8860B);
-                break;
-            default:   // VEX
-                m.put('H', 0xFF3A2B52); m.put('F', 0xFFF2E3C9); m.put('S', 0xFFE63946);
-                m.put('D', 0xFF23233A); m.put('K', 0xFF17171F);
-                break;
-        }
-        return m;
-    }
-    /** v0.9: any cast member drawn in code (top + frame legs), same box and
-     *  flip convention as drawHeroCode. frame: 0 idle, 1 walk A, 2 walk B. */
-    void drawCharSprite(Canvas cv, int ch, float cxCells, float feetCells, float hCells, boolean faceRight, int frame) {
-        float u = (hCells * C) / 14f;
-        float xPx = cxCells * C - 10 * u / 2f, yPx = feetCells * C - 14 * u;
-        java.util.Map<Character, Integer> pal = charPal(ch);
-        drawMapSprite(cv, CHAR_TOPS[ch], xPx, yPx, u, !faceRight, pal);
-        String[] legs = frame == 1 ? CHAR_LEGS_A[ch] : frame == 2 ? CHAR_LEGS_B[ch] : CHAR_LEGS_IDLE[ch];
-        drawMapSprite(cv, legs, xPx, yPx + 11 * u, u, !faceRight, pal);
-    }
-    /** v0.96: legacy shim — in-level heroes ALL render through drawHero
-     *  (rendered bitmaps) now; kept so older call sites keep working. At
-     *  every live call site ch == heroChar. */
-    void drawCharHero(Canvas cv, int ch, float cxCells, float feetCells, boolean faceRight, int frame) {
-        drawHero(cv, cxCells, feetCells, faceRight, frame);
+    // v0.97 CLEANUP: the v0.9 code-drawn hero string maps (HERO_TOP /
+    // BOLT_TOP / NOVA_TOP / GEAR_TOP / VEX_TOP + legs), charPal, heroPal,
+    // drawCharSprite, drawCharHero and drawHeroCode are ALL DELETED — the
+    // rendered cast (heroBmp / castPortrait) is the only hero art now, and
+    // the decode-failure fallback is a plain placeholder block in the
+    // hero's colour (drawHeroPlaceholder). Turtle/enemy maps further down
+    // are unrelated and still live.
+    /** Per-hero placeholder colours (decode-failure fallback only). */
+    static final int[] CHAR_PLACE = {0xFF2EC4B6, 0xFF9AA7B8, 0xFFFF9F43, 0xFF1FA08C, 0xFF3A2B52};
+    /** Decode-failure fallback: a solid rounded block in the hero's colour
+     *  with a darker base band — deliberately NOT a character likeness, so
+     *  a missing bitmap can never masquerade as the old code-drawn art. */
+    void drawHeroPlaceholder(Canvas cv, int ch, float cxCells, float feetCells, float hCells) {
+        int col = (ch >= 0 && ch < 5) ? CHAR_PLACE[ch] : 0xFF888888;
+        float wCells = hCells * 0.72f;
+        roundRectPx(cv, (cxCells - wCells / 2f) * C, (feetCells - hCells) * C, wCells * C, hCells * C, C * 0.45f, col);
+        roundRectPx(cv, (cxCells - wCells / 2f) * C, (feetCells - hCells * 0.20f) * C, wCells * C, hCells * 0.20f * C, C * 0.3f, 0x59000000);
     }
     /** Small standing figure of any cast member (map marker, cards, gate
-     *  cues, onboarding). v0.96: draws the character's RENDERED idle frame at
-     *  the caller's height — Pax goes through the exact same path as the
-     *  other four (index 0), which is the structural fix for "Pax looks
-     *  different". The code sprite remains only as a decode-failure fallback. */
+     *  cues, onboarding). Draws the character's RENDERED idle frame at the
+     *  caller's height — Pax goes through the exact same path as the other
+     *  four (index 0), which is the structural fix for "Pax looks
+     *  different". Decode failure falls back to the placeholder block. */
     void drawCharFigure(Canvas cv, int ch, float cxCells, float feetCells, float hCells, boolean faceRight) {
         Bitmap b = (ch >= 0 && ch < 5) ? heroBmp[ch][0] : null;
         if (b != null) { drawBmp(cv, b, cxCells, feetCells, hCells, !faceRight); return; }
-        drawCharSprite(cv, ch, cxCells, feetCells, hCells, faceRight, 0);
-    }
-    java.util.Map<Character, Integer> heroPal() {
-        java.util.Map<Character, Integer> m = new java.util.HashMap<>();
-        m.put('T', paxCapColor()); m.put('H', 0xFF5A3A22); m.put('S', 0xFFFFC79A);
-        m.put('E', 0xFF20242E); m.put('O', 0xFFFF7A1C); m.put('J', 0xFF0E7C72);
-        m.put('B', 0xFF6B4226); m.put('K', 0xFFFFD23F);
-        return m;
+        drawHeroPlaceholder(cv, ch, cxCells, feetCells, hCells);
     }
     final Paint outlinePaint = new Paint();
     /** Hero (v0.3 visibility hardening): soft glow + drop shadow + a crisp dark
@@ -6726,9 +6679,8 @@ public class GameView extends View {
         // hurt blink: full alpha <-> ~43% alpha, never invisible
         int alpha = 255;
         if (screen == S_LEVEL && invT > 0) alpha = ((int) (time * 12) % 2 == 0) ? 255 : 110;
-        if (b == null) {   // decode-failure fallback ONLY (never the normal path)
-            if (heroChar == CH_PAX) drawHeroCode(cv, cxCells, fy, faceRight, frame == 3 ? 2 : frame);
-            else drawCharSprite(cv, heroChar, cxCells, fy, 4.9f, faceRight, frame == 3 ? 2 : frame);
+        if (b == null) {   // decode-failure fallback ONLY (never the normal path): plain colour block, no character art
+            drawHeroPlaceholder(cv, heroChar, cxCells, fy, 4.9f);
         }
         else {
             // dark outline: silhouette stamped at 4 offsets
@@ -6790,16 +6742,6 @@ public class GameView extends View {
             }
         }
     }
-    void drawHeroCode(Canvas cv, float cxCells, float feetCells, boolean faceRight, int frame) {
-        float u = C * 0.34f;
-        float wCells = 10 * u / C, hCells = 14 * u / C;
-        float xPx = (cxCells - wCells / 2f) * C, yPx = (feetCells - hCells) * C;
-        java.util.Map<Character, Integer> pal = heroPal();
-        drawMapSprite(cv, HERO_TOP, xPx, yPx, u, !faceRight, pal);
-        String[] legs = frame == 1 ? HERO_LEGS_A : frame == 2 ? HERO_LEGS_B : HERO_LEGS_IDLE;
-        drawMapSprite(cv, legs, xPx, yPx + 11 * u, u, !faceRight, pal);
-    }
-
     static final String[] TURTLE_WALK = {
         "....CCCC....", "..CCCCCCCC..", ".CCCCCCCCCC.", "CCCCYYCCCCHH", "CCCCCCCCCCEH", ".CCCCCCCCCC.", "..CCCCCCCC..",
     };
@@ -6889,10 +6831,18 @@ public class GameView extends View {
             float bw = W + 2 * m;
             float shift = (cam * 0.35f * C) % bw;
             if (shift < 0) shift += bw;
+            // v0.97 SEAM FIX (Jeff, World 3-2): the two tiles used to be
+            // placed at fractional x, so the rasteriser could leave a 1px
+            // gap / half-pixel step where they meet. Snap the first tile to
+            // a whole pixel and overlap the second tile by 1px; the bottom
+            // edge tucks 1px under the deck for the same reason. (The zone
+            // images themselves are now wrap-blended at the edges — see
+            // README v0.97 — so the content also lines up across the join.)
+            float tx = Math.round(-m - shift);
             bmpSrc.set(0, 0, bg.getWidth(), bg.getHeight());
-            bmpDst.set(-m - shift, 0, -m - shift + bw, viewH);
+            bmpDst.set(tx, 0, tx + bw, viewH + 1);
             cv.drawBitmap(bg, bmpSrc, bmpDst, bmpPaint);
-            bmpDst.set(-m - shift + bw, 0, -m - shift + 2 * bw, viewH);
+            bmpDst.set(tx + bw - 1, 0, tx + 2 * bw - 1, viewH + 1);
             cv.drawBitmap(bg, bmpSrc, bmpDst, bmpPaint);
             rect(cv, 0, 0, COLS, rows, 0x14000000);
             drawMidSilhouettes(cv, d, zone, cam);   // v0.6 polish: mid-ground layer at 0.55x
@@ -7906,7 +7856,7 @@ public class GameView extends View {
             p.setStyle(Paint.Style.FILL);
         } else {   // decode-failure fallback: the old tinted rect head
             int headCol = heroChar == CH_BOLT ? 0xFF37E0C8 : heroChar == CH_NOVA ? 0xFFF59E42
-                    : heroChar == CH_GEAR ? 0xFF3E9B4F : heroChar == CH_VEX ? 0xFF5A2E8C : paxCapColor();
+                    : heroChar == CH_GEAR ? 0xFF3E9B4F : heroChar == CH_VEX ? 0xFF5A2E8C : 0xFF2EC4B6;
             rectPx(cv, dotX - C * 0.34f, pbY + pbH * 0.18f, C * 0.68f, C * 0.52f, heroChar == CH_BOLT ? 0xFFB9C4CC : 0xFFF2C49B);
             rectPx(cv, dotX - C * 0.42f, pbY - C * 0.30f, C * 0.84f, C * 0.34f, headCol);
             rectPx(cv, dotX - C * 0.52f, pbY + C * 0.02f, C * 1.04f, C * 0.16f, headCol);
