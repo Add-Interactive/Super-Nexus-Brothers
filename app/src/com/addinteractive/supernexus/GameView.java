@@ -288,6 +288,40 @@ public class GameView extends View {
     int teaserLast = -1;           // level index most recently handed out
     float teaserT = 0f;            // seconds spent in the current teaser level
     float teaserVeil = 0f;         // 0..1 dip-to-dark cross-fade at a switch
+
+    // ---------- v0.7 RELEASE POLISH (sound / cards / pause+settings / battery / hints / stars / haptics) ----------
+    Snd snd;                       // synthesized music + SFX engine (no audio files)
+    android.os.Vibrator vib;       // haptics (guarded; null-safe)
+    // settings (persisted; defaults per spec)
+    int setMusic = 70, setSfx = 80;
+    boolean setHaptics = true, setAttract = true, setIntro = true;
+    // pause + settings UI state
+    boolean paused = false, settingsOpen = false;
+    int settingsFrom = 0;          // 0 = level pause, 1 = map, 2 = start screen
+    int dragSlider = -1;           // 0 music, 1 sfx while dragging a settings slider
+    final RectF btnSettings = new RectF(), btnSettingsClose = new RectF();
+    final RectF btnPauseResume = new RectF(), btnPauseRestart = new RectF(),
+            btnPauseSettings = new RectF(), btnPauseQuit = new RectF();
+    final RectF setSliderMusic = new RectF(), setSliderSfx = new RectF();
+    final RectF btnTogHaptics = new RectF(), btnTogAttract = new RectF(), btnTogIntro = new RectF();
+    final RectF btnClearOk = new RectF();
+    // per-run stats (player entries only)
+    float levelTime = 0f; int levelCoins0 = 0, heartsLost = 0;
+    boolean lastBuildCustom = false, levelIsCustom = false;
+    boolean pendingCard = false;   // set by the map tap so resize rebuilds don't re-arm the card
+    boolean cardActive = false; float cardT = 0f;
+    boolean clearArmed = false, clearPanel = false, clearBest = false; float clearT = 0f;
+    int clearStars = 0;
+    // battery manners for self-play (intro / attract / demo)
+    float selfPlayT = 0f; long lastTickMs = 0, lastFrameMs = 0; boolean lowFx = false;
+    // Level 1 teaching hints
+    boolean taught1 = false;
+    boolean hintRunDone = false, hintJumpDone = false, hintStompDone = false,
+            hintShellDone = false, hintPowerDone = false;
+    float hintRunT = 0f, hintPitX = -1f, hintTurtleX = -1f, hintTurtleY = 0f,
+            hintPowerX = -1f, hintPowerY = 0f;
+    int shellCombo = 0;            // sliding-shell kill chain (rising SFX pitch)
+    final android.graphics.Path starPath = new android.graphics.Path();
     final float[] nodeX = new float[20], nodeY = new float[20];
     final Set<Integer> customSet = new HashSet<>();   // levels with a saved custom layout
 
@@ -490,6 +524,16 @@ public class GameView extends View {
         prefs = c.getSharedPreferences("supernexus", Context.MODE_PRIVATE);
         coins = prefs.getInt("coins", 0);
         unlocked = prefs.getInt("unlocked", 1);
+        // v0.7 settings + audio/haptics engines
+        setMusic = prefs.getInt("set_music", 70);
+        setSfx = prefs.getInt("set_sfx", 80);
+        setHaptics = prefs.getBoolean("set_haptics", true);
+        setAttract = prefs.getBoolean("set_attract", true);
+        setIntro = prefs.getBoolean("set_intro", true);
+        taught1 = prefs.getBoolean("taught1", false);
+        snd = new Snd();
+        try { vib = (android.os.Vibrator) c.getSystemService(Context.VIBRATOR_SERVICE); }
+        catch (Exception ignored) { vib = null; }
         tp.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
         tp.setAntiAlias(false);
         p.setAntiAlias(false);
@@ -555,7 +599,94 @@ public class GameView extends View {
         }
     }
 
-    void onHostResume() { battClock = 9f; }
+    void onHostResume() {
+        battClock = 9f;
+        if (snd != null) {
+            snd.setMusicVol(setMusic / 100f);
+            snd.setSfxVol(setSfx / 100f);
+            snd.start();
+        }
+    }
+
+    /** v0.7: host pause — the audio engine must not leak threads/tracks. */
+    void onHostPause() { if (snd != null) snd.stop(); }
+
+    // ================= v0.7 HELPERS =================
+    /** Pick the music for the current screen and keep its gain current.
+     *  Levels/editor play their zone theme at full setting gain; map and
+     *  start screen play the calm Zone 1 theme at 55% gain. */
+    void musicTick() {
+        if (snd == null || !snd.running()) return;
+        int zone; float g;
+        if (screen == S_LEVEL) { zone = curLevel / 4; g = 1f; }
+        else if (screen == S_EDIT) { zone = editLevel / 4; g = 1f; }
+        else { zone = 0; g = 0.55f; }
+        snd.setMusicVol(setMusic / 100f * g);
+        snd.playMusic(zone);
+    }
+
+    void sfx(int id) { if (snd != null) snd.play(id); }
+
+    /** Gameplay haptics — NEVER in self-play modes (aiMode != 0): the phone
+     *  sits idle as a home-screen background and must not buzz on a table. */
+    void buzz(long ms) {
+        if (!setHaptics || aiMode != 0 || vib == null) return;
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 26)
+                vib.vibrate(android.os.VibrationEffect.createOneShot(ms, android.os.VibrationEffect.DEFAULT_AMPLITUDE));
+            else vib.vibrate(ms);
+        } catch (Exception ignored) {}
+    }
+    void buzzWave(long[] pat, int[] amp) {
+        if (!setHaptics || aiMode != 0 || vib == null) return;
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 26)
+                vib.vibrate(android.os.VibrationEffect.createWaveform(pat, amp, -1));
+            else vib.vibrate(pat, -1);
+        } catch (Exception ignored) {}
+    }
+    /** Menu-confirm tick (10ms) — user-initiated only, so aiMode doesn't gate it. */
+    void buzzMenu() {
+        if (!setHaptics || vib == null) return;
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 26)
+                vib.vibrate(android.os.VibrationEffect.createOneShot(10, android.os.VibrationEffect.DEFAULT_AMPLITUDE));
+            else vib.vibrate(10);
+        } catch (Exception ignored) {}
+    }
+
+    void saveSettings() {
+        prefs.edit().putInt("set_music", setMusic).putInt("set_sfx", setSfx)
+                .putBoolean("set_haptics", setHaptics).putBoolean("set_attract", setAttract)
+                .putBoolean("set_intro", setIntro).apply();
+        if (snd != null) snd.setSfxVol(setSfx / 100f);
+    }
+
+    /** Par time for star awards: a length-derived cruise — the whole world
+     *  width at ~10.5 cells/sec (top run speed is 16, so par asks for a
+     *  brisk, mostly-flowing run, not a perfect one). */
+    static float parTime(float worldW) { return worldW / 10.5f; }
+
+    int totalStars() {
+        int t = 0;
+        for (int i = 0; i < 20; i++) t += prefs.getInt("stars_" + i, 0);
+        return t;
+    }
+    int bestStars(int idx) { return prefs.getInt("stars_" + idx, 0); }
+
+    /** A 5-point star polygon centred at (cx, cy) px, radius r px. */
+    void drawStarShape(Canvas cv, float cx, float cy, float r, int color) {
+        starPath.reset();
+        for (int i = 0; i < 10; i++) {
+            double a = -Math.PI / 2 + i * Math.PI / 5;
+            float rr = (i % 2 == 0) ? r : r * 0.45f;
+            float px = cx + (float) Math.cos(a) * rr, py = cy + (float) Math.sin(a) * rr;
+            if (i == 0) starPath.moveTo(px, py); else starPath.lineTo(px, py);
+        }
+        starPath.close();
+        p.setColor(color); p.setStyle(Paint.Style.FILL);
+        cv.drawPath(starPath, p);
+    }
 
     // ================= APPS =================
     void loadApps() {
@@ -1350,9 +1481,81 @@ public class GameView extends View {
         testMode = false;
         hearts = 3;
         buildForPlay(idx);
+        // v0.7: per-run stats + the intro card arm ONLY on a genuine map-tap
+        // entry (pendingCard). The onSizeChanged rebuild also calls
+        // buildLevel and must not re-arm the card or wipe a run in progress.
+        levelIsCustom = lastBuildCustom;
+        if (pendingCard) {
+            pendingCard = false;
+            levelTime = 0f; levelCoins0 = coins; heartsLost = 0;
+            clearPanel = false; clearArmed = false; clearStars = 0; clearBest = false;
+            setupHints(idx);
+            cardActive = true; cardT = 1.6f;
+        }
+    }
+
+    // ================= v0.7 LEVEL 1 TEACHING HINTS =================
+    /** Anchors are read off the built level: the first pit, the first
+     *  turtle-family enemy, the first power-up. Only Level 1, only until
+     *  the player clears it once (persisted "taught1"). */
+    void setupHints(int idx) {
+        hintRunDone = hintJumpDone = hintStompDone = hintShellDone = hintPowerDone = false;
+        hintRunT = 0f; hintPitX = -1f; hintTurtleX = -1f; hintPowerX = -1f;
+        if (idx != 0 || taught1) return;
+        java.util.List<float[]> segs = new java.util.ArrayList<>(groundSegs);
+        java.util.Collections.sort(segs, (a, b) -> Float.compare(a[0], b[0]));
+        for (int i = 0; i + 1 < segs.size(); i++) {
+            if (segs.get(i + 1)[0] > segs.get(i)[1] + 0.5f) { hintPitX = segs.get(i)[1]; break; }
+        }
+        for (Enemy e : enemies) {
+            if (e.turtleFamily()) { hintTurtleX = e.x + 2.2f; hintTurtleY = e.feetY(time); break; }
+        }
+        if (!powers.isEmpty()) { hintPowerX = powers.get(0).x; hintPowerY = powers.get(0).y; }
+    }
+
+    void updateHints(float dt) {
+        if (curLevel != 0 || taught1) return;
+        if (!hintRunDone && hOnGround && Math.abs(hvx) > 8f) {
+            hintRunT += dt;
+            if (hintRunT >= 1f) hintRunDone = true;
+        }
+    }
+
+    /** A floating hint plaque centred at cell (cx, topY): gold rim, dark plate, white text. */
+    void plaque(Canvas cv, float cx, float topY, String txt) {
+        tp.setTextSize(C * 1.05f);
+        float tw = tp.measureText(txt);
+        float wPx = tw + C * 1.6f, hPx = C * 2.3f;
+        float xPx = cx * C - wPx / 2f, yPx = topY * C;
+        roundRectPx(cv, xPx - 3, yPx - 3, wPx + 6, hPx + 6, C * 0.5f, 0xFFFFD23F);
+        roundRectPx(cv, xPx, yPx, wPx, hPx, C * 0.5f, 0xD9101420);
+        textPx(cv, txt, cx * C, yPx + C * 1.62f, C * 1.05f, 0xFFFFFFFF, Paint.Align.CENTER);
+    }
+
+    void drawHints(Canvas cv) {
+        if (aiMode != 0 || testMode || curLevel != 0 || taught1) return;
+        float bob = (float) Math.sin(time * 3f) * 0.3f;
+        cv.save();
+        cv.translate(-camX * C, 0);
+        if (!hintRunDone) plaque(cv, 9f, groundY - 9.5f + bob, "HOLD > TO RUN");
+        if (!hintJumpDone && hintPitX > 0) plaque(cv, hintPitX - 3f, groundY - 10f + bob, "A = JUMP THE GAP");
+        if (!hintStompDone && hintTurtleX > 0) {
+            plaque(cv, hintTurtleX, hintTurtleY - 9.5f + bob, "STOMP!");
+            float ax = hintTurtleX, ay = hintTurtleY - 7.4f + bob;
+            rect(cv, ax - 0.22f, ay, 0.44f, 1.1f, 0xFFFFD23F);
+            rect(cv, ax - 0.62f, ay + 1.1f, 1.24f, 0.62f, 0xFFFFD23F);
+        }
+        if (hintStompDone && !hintShellDone) {
+            for (Enemy e : enemies) {
+                if (e.state == 1) { plaque(cv, e.x + 2.2f, e.surfY - 8.5f + bob, "WALK IN = KICK - B = CARRY"); break; }
+            }
+        }
+        if (!hintPowerDone && hintPowerX > 0) plaque(cv, hintPowerX, hintPowerY - 7f + bob, "TRY IT!");
+        cv.restore();
     }
     void buildForPlay(int idx) {
         List<LObj> custom = loadCustomOrSeeded(idx);
+        lastBuildCustom = custom != null;   // v0.7: customs earn no stars
         if (custom != null) { buildCustomRuntime(custom, idx, customWorldW(idx)); return; }
         List<LObj> wide = genWide(idx);
         verifyRoute(wideSegs, wide);
@@ -1361,6 +1564,26 @@ public class GameView extends View {
 
     // ================= UPDATE =================
     @Override protected void onDraw(Canvas cv) {
+        // v0.7 BATTERY MANNERS: self-play modes (start-screen intro, map
+        // attract, demo) render at ~30fps, and after ~10 minutes of
+        // CONTINUOUS self-play ease to ~15fps with halved particles (lowFx).
+        // Any touch / player mode resets the clock (selfPlayT zeroes below
+        // whenever we are not self-playing). Skipped frames still invalidate,
+        // so the loop never stalls — they just don't update or draw.
+        {
+            long nowMs = System.currentTimeMillis();
+            boolean selfPlay = (screen == S_LOAD && introActive) || (screen == S_LEVEL && aiMode != 0);
+            if (selfPlay) selfPlayT += Math.min(0.1f, Math.max(0f, (nowMs - lastTickMs) / 1000f));
+            else selfPlayT = 0f;
+            lastTickMs = nowMs;
+            lowFx = selfPlay && selfPlayT > 600f;
+            if (selfPlay) {
+                long capMs = lowFx ? 66 : 33;
+                if (nowMs - lastFrameMs < capMs) { invalidate(); return; }
+            }
+            lastFrameMs = nowMs;
+        }
+        musicTick();
         long now = System.nanoTime();
         float dt = lastNs == 0 ? 0.016f : Math.min(0.05f, (now - lastNs) / 1e9f);
         lastNs = now;
@@ -1376,13 +1599,19 @@ public class GameView extends View {
             drawMap(cv);
             // v0.5 ATTRACT: ~25s idle on the map and the game starts playing
             // itself — the home-screen-background behaviour. Any touch ends it.
-            if (aiMode == 0 && !appsOpen && System.currentTimeMillis() - lastTouchMs > 25000) {
+            if (aiMode == 0 && !appsOpen && !settingsOpen && setAttract && System.currentTimeMillis() - lastTouchMs > 25000) {
                 startDemo(teaserBegin(), 3);   // v0.6.1: attract joins the teaser rotation (finale first)
             }
         } else if (screen == S_LEVEL) {
             // v0.6: opening All Apps from a level PAUSES the level behind the
             // menu (it still renders, dimmed under the SELECT panel).
-            if (!appsOpen) updateLevel(dt);
+            // v0.7: the intro card, pause menu, settings and the clear panel
+            // freeze play the same way (the level timer lives in updateLevel,
+            // so it pauses in menus too, as specced).
+            boolean frozen = appsOpen || paused || settingsOpen || cardActive || clearPanel;
+            if (!frozen) updateLevel(dt);
+            if (cardActive) { cardT -= dt; if (cardT <= 0) cardActive = false; }
+            if (clearPanel) clearT += dt;
             // v0.6.1: attract switches teaser levels every ~60s too (a clear or
             // 3 fails inside updateLevel may already have advanced it).
             if (aiMode == 3 && !appsOpen) {
@@ -1403,6 +1632,7 @@ public class GameView extends View {
             if (appScroll < 0) appScroll = 0;
             drawApps(cv);
         }
+        if (settingsOpen) drawSettings(cv);
         if (toast != null && toastT > 0 && screen != S_LOAD) drawToast(cv);   // v0.6: no toasts over the start screen / intro
         invalidate();
     }
@@ -1699,6 +1929,16 @@ public class GameView extends View {
 
     void updateLevel(float dt) {
         if (aiMode != 0) aiThink(dt);          // v0.5: the AI drives the same pad inputs
+        // v0.7: the run timer + Level 1 hint progress (player runs only;
+        // updateLevel is skipped while menus/card/panel are up, so the
+        // timer pauses in menus exactly as specced)
+        if (aiMode == 0 && !testMode && !levelDone) { levelTime += dt; updateHints(dt); }
+        // shell kill-chain pitch resets once no shell is sliding
+        if (shellCombo != 0) {
+            boolean sliding = false;
+            for (Enemy e : enemies) if (e.state == 2) { sliding = true; break; }
+            if (!sliding) shellCombo = 0;
+        }
         updateAmbient(dt, hx, hy);
         if (invT > 0) invT -= dt;
         if (spawnFxT > 0) spawnFxT -= dt;
@@ -1742,6 +1982,7 @@ public class GameView extends View {
         if (jumpBufT > 0 && (hOnGround || coyoteT > 0)) {
             jumpBufT = 0; coyoteT = 0;
             hvy = -27f; hOnGround = false; jumpCutDone = false; jumpAge = 0f;
+            sfx(Snd.JUMP); hintJumpDone = true;   // v0.7
             for (int i = 0; i < 4; i++) spawnDust(hx + (i - 1.5f) * 0.5f, hy);
         }
         // Variable height — BUT v0.4.1: never cut in the first 0.09s of the
@@ -1774,6 +2015,7 @@ public class GameView extends View {
             if (floorSpring != null && hvy > 4) {
                 // SPRING: bounce high, no landing
                 hvy = -42f; hy = floor; hOnGround = false; floorSpring.anim = 1f;
+                sfx(Snd.SPRING);   // v0.7 boing
                 for (int i = 0; i < 6; i++) spawnSpark(hx + (i - 2.5f) * 0.6f, floor - 1, 0xFF7CFC98);
             } else {
                 if (!hOnGround && hvy > 18) for (int i = 0; i < 5; i++) spawnDust(hx + (i - 2) * 0.5f, floor);
@@ -1814,23 +2056,27 @@ public class GameView extends View {
         // ----- blocks anim, coins, hazards, enemies -----
         for (CoinP cp : coinPs) {
             if (!cp.got && Math.abs(hx - cp.x) < 1.7f && hy > cp.y - 3.4f && hy < cp.y + 1.6f) {
-                cp.got = true; addCoins(1); spawnCoinPop(cp.x, cp.y - 1.4f);
+                cp.got = true; addCoins(1); spawnCoinPop(cp.x, cp.y - 1.4f); sfx(Snd.COIN);
             }
         }
         // ----- v0.5 power-up pickups -----
         for (Power pw : powers) {
             if (pw.got || Math.abs(hx - pw.x) > 1.9f || hy < pw.y - 4.6f || hy > pw.y + 1.6f) continue;
             pw.got = true;
+            hintPowerDone = true;   // v0.7: any pickup retires the TRY IT hint
             if (pw.kind == PW_STAR) {
                 starT = 8f;
+                sfx(Snd.POWER); buzz(60);
                 showToast("STAR SPARK! INVINCIBLE!");
                 for (int i = 0; i < 10; i++) spawnSpark(pw.x, pw.y - 1.6f, 0xFFFFD23F);
             } else if (pw.kind == PW_HEART) {
+                sfx(Snd.HEART); buzz(60);   // v0.7: 1-up style jingle + pulse
                 if (hearts < 5) { hearts++; showToast("+1 HEART!"); }
                 else { addCoins(5); showToast("HEART FULL - +5 COINS"); }
                 for (int i = 0; i < 8; i++) spawnSpark(pw.x, pw.y - 1.6f, 0xFFE63946);
             } else {
                 bigT = 20f;
+                sfx(Snd.POWER); buzz(60);
                 showToast("POWER BERRY! BIG PAX!");
                 for (int i = 0; i < 10; i++) spawnSpark(pw.x, pw.y - 1.6f, 0xFFFF7A1C);
             }
@@ -1841,6 +2087,25 @@ public class GameView extends View {
         if (!levelDone && Math.abs(hx - (flagX + 1f)) < 1.9f && Math.abs(hy - flagY) < 1.4f) {
             levelDone = true; doneT = 0f;
             addCoins(10);
+            sfx(Snd.FANFARE);   // v0.7
+            buzzWave(new long[]{0, 50, 80, 50, 80, 90}, new int[]{0, 180, 0, 180, 0, 220});   // 3-pulse celebration
+            if (aiMode == 0 && !testMode) {
+                // v0.7 STAR RATING: 1 for the clear, +1 for a near-clean run
+                // (<= 1 heart lost, pit falls included), +1 for beating par.
+                clearStars = 1 + (heartsLost <= 1 ? 1 : 0) + (levelTime <= parTime(worldW) ? 1 : 0);
+                clearBest = false;
+                if (!levelIsCustom) {
+                    if (clearStars > bestStars(curLevel)) {
+                        prefs.edit().putInt("stars_" + curLevel, clearStars).apply();
+                        clearBest = true;
+                    }
+                }
+                if (curLevel == 0 && !taught1) {
+                    taught1 = true;
+                    prefs.edit().putBoolean("taught1", true).apply();
+                }
+                clearArmed = true;   // panel follows the sparkle beat (see below)
+            }
             if (!testMode) {
                 int nl = curLevel + 2;
                 if (nl > unlocked && nl <= 20) { unlocked = nl; prefs.edit().putInt("unlocked", unlocked).apply(); }
@@ -1850,7 +2115,8 @@ public class GameView extends View {
         }
         if (levelDone) {
             doneT += dt;
-            if (doneT > 1.8f) {
+            if (clearArmed && doneT >= 1.0f) { clearPanel = true; clearArmed = false; clearT = 0f; }
+            else if (!clearPanel && doneT > 1.8f) {
                 levelDone = false;
                 if (aiMode == AI_INTRO) advanceIntro();                  // v0.6.1 teaser: clear advances the rotation
                 else if (aiMode == 2 || aiMode == 3) advanceDemo();      // demo/attract: rotate on
@@ -1882,6 +2148,9 @@ public class GameView extends View {
      *  brief invincibility and a camera snap. 0 hearts = full level restart. */
     void pitFall() {
         hearts--;
+        heartsLost++;   // v0.7: pit falls count against the clean-run star
+        sfx(Snd.PIT);
+        buzz(150);      // v0.7: long falling pulse (suppressed in self-play by buzz())
         dropCarriedShell(lastSafeX, lastSafeY);
         if (aiMode != 0) {   // v0.5 AI learning: remember this pit, count the fail
             aiFails++;
@@ -1912,6 +2181,7 @@ public class GameView extends View {
         dropCarriedShell(hx, hy);                    // damage drops a carried shell
         if (bigT > 0) {                              // Power Berry: shrink, no heart lost
             bigT = 0f;
+            sfx(Snd.HURT); buzz(80);                 // v0.7 (a shrink is not a lost heart: no heartsLost++)
             invT = 1.2f;
             hvx = hx < fromX ? -8f : 8f;
             hvy = -11f; hOnGround = false;
@@ -1920,6 +2190,9 @@ public class GameView extends View {
             return;
         }
         hearts--;
+        heartsLost++;   // v0.7 star bookkeeping
+        sfx(Snd.HURT);
+        buzzWave(new long[]{0, 60, 50, 60}, new int[]{0, 220, 0, 220});   // v0.7: double-pulse hurt
         if (aiMode != 0) aiHurtSpots.add(hx);        // v0.5 AI learning: remember the spot
         invT = 1.2f;
         hvx = hx < fromX ? -11f : 11f;
@@ -2206,7 +2479,7 @@ public class GameView extends View {
             // ----- Star Spark: touch defeats (still shells get kicked instead) -----
             if (starT > 0) {
                 if (e.state == 1) kickShell(e, hx < e.x + 2.2f ? 1 : -1);
-                else defeatEnemy(e);
+                else { defeatEnemy(e); sfx(Snd.KILL0); buzz(30); }
                 continue;
             }
             if (e.state == 1) {                                        // still shell: stomp or walk-in KICKS it
@@ -2217,23 +2490,25 @@ public class GameView extends View {
             if (e.state == 2) {                                        // sliding shell
                 if (stomp) {           // stomp STOPS it dead — never hurts from the top
                     e.state = 1; e.stateT = 12f; hvy = -12f;
+                    sfx(Snd.STOMP); buzz(30); hintStompDone = true;   // v0.7
                     e.bubble = "STOP!"; e.bubbleT = 0.7f;
                     spawnDust(e.x + 2, e.surfY);
                 } else { heroHurt(e.x + 2.2f); return; }               // side contact hurts (classic)
                 continue;
             }
             if (e.kind == EK_SPIKY) {
-                if (stomp) { hvy = -13f; hvx = hx < e.x + 2.2f ? -8f : 8f; e.bubble = "CLANG!"; e.bubbleT = 0.8f; spawnSpark(hx, eTop, 0xFFFFD23F); }
+                if (stomp) { hvy = -13f; hvx = hx < e.x + 2.2f ? -8f : 8f; e.bubble = "CLANG!"; e.bubbleT = 0.8f; spawnSpark(hx, eTop, 0xFFFFD23F); sfx(Snd.BUMP); }
                 else { heroHurt(e.x + 2.2f); return; }
                 continue;
             }
             if (e.kind == EK_BOT) {
                 if (e.state == 3) {                                    // paused, spikes out
-                    if (stomp && bigT > 0) { defeatEnemy(e); hvy = -13f; }        // BIG stomp crushes it anyway
-                    else if (stomp) { hvy = -13f; e.bubble = "CLANG!"; e.bubbleT = 0.8f; }
+                    if (stomp && bigT > 0) { defeatEnemy(e); hvy = -13f; sfx(Snd.STOMP); buzz(30); hintStompDone = true; }        // BIG stomp crushes it anyway
+                    else if (stomp) { hvy = -13f; e.bubble = "CLANG!"; e.bubbleT = 0.8f; sfx(Snd.BUMP); }
                     else { heroHurt(e.x + 2.2f); return; }
                 } else if (stomp) {                                    // moving bot: stomp powers it down
                     e.state = 4; e.stateT = 3f; e.bubble = "ZZT..."; e.bubbleT = 1f; hvy = -13f; addCoins(1);
+                    sfx(Snd.STOMP); buzz(30); hintStompDone = true;   // v0.7
                     for (int i = 0; i < 6; i++) spawnSpark(e.x + 2.2f, eTop, 0xFF7CFC98);
                 } else { heroHurt(e.x + 2.2f); return; }
                 continue;
@@ -2243,6 +2518,7 @@ public class GameView extends View {
             if (stomp) {
                 if (e.kind == EK_WINGED) e.surfY = eFeet;              // shelled where it flew
                 e.state = 1; e.stateT = 12f; e.bubble = "!"; e.bubbleT = 0.9f; hvy = -13f;
+                sfx(Snd.STOMP); buzz(30); hintStompDone = true;       // v0.7
                 for (int i = 0; i < 4; i++) spawnDust(e.x + 2 + (i - 1.5f), e.surfY);
             } else { heroHurt(e.x + 2.2f); return; }
         }
@@ -2251,6 +2527,7 @@ public class GameView extends View {
     /** Send a still shell sliding (kick speed 26). */
     void kickShell(Enemy e, float dir) {
         e.state = 2; e.slideV = 26f; e.dir = dir;
+        sfx(Snd.KICK); buzz(40);   // v0.7
         spawnDust(e.x + 2, e.surfY);
     }
 
@@ -2265,6 +2542,7 @@ public class GameView extends View {
             e.x = hFace ? hx + 1.2f : hx - 5.6f;
             e.bubble = "THROW!"; e.bubbleT = 0.7f;
             spawnDust(e.x + 2, e.surfY);
+            sfx(Snd.KICK); buzz(40); hintShellDone = true;   // v0.7
             return true;
         }
         for (Enemy e : enemies) {
@@ -2272,6 +2550,7 @@ public class GameView extends View {
             if (Math.abs((e.x + 2.2f) - hx) < 4.4f && Math.abs(e.surfY - hy) < 3.4f) {
                 e.state = 7; carrying = e;
                 e.bubble = "GOT IT!"; e.bubbleT = 0.7f;
+                sfx(Snd.TAP); buzz(40); hintShellDone = true;   // v0.7
                 return true;
             }
         }
@@ -2302,6 +2581,9 @@ public class GameView extends View {
                     o.state = 2; o.slideV = 26f; o.dir = s.dir;
                     spawnDust(o.x + 2, o.surfY);
                 } else {
+                    shellCombo = Math.min(shellCombo + 1, 6);          // v0.7: pitch climbs per chain kill
+                    sfx(Snd.KILL0 + Math.min(shellCombo - 1, 5));
+                    buzz(30);
                     defeatEnemy(o);
                 }
             }
@@ -2320,24 +2602,27 @@ public class GameView extends View {
     void bumpBlock(Block b) {
         if (b.bump > 0) return;
         b.bump = 1f;
-        if (!b.used) { b.used = true; addCoins(1); spawnCoinPop(b.x + 1.5f, b.y - 1f); }
-        else spawnSpark(b.x + 1.5f, b.y - 0.5f, 0xFFFFD23F);
+        if (!b.used) { b.used = true; addCoins(1); spawnCoinPop(b.x + 1.5f, b.y - 1f); sfx(Snd.COIN); }
+        else { spawnSpark(b.x + 1.5f, b.y - 0.5f, 0xFFFFD23F); sfx(Snd.BUMP); }
     }
     void addCoins(int n) { coins += n; prefs.edit().putInt("coins", coins).apply(); }
     void showToast(String s) { toast = s; toastT = 2.4f; }
     void spawnDust(float x, float y) {
+        if (lowFx && Math.random() < 0.5) return;   // v0.7 battery tier 2: half the particles
         Particle pt = new Particle();
         pt.x = x; pt.y = y - 0.2f; pt.vx = (float) (Math.random() - 0.5) * 2f; pt.vy = -1.5f - (float) Math.random() * 2f;
         pt.life = pt.max = 0.45f; pt.size = 0.5f; pt.color = 0xCCFFFFFF;
         parts.add(pt);
     }
     void spawnSpark(float x, float y, int color) {
+        if (lowFx && Math.random() < 0.5) return;   // v0.7 battery tier 2: half the particles
         Particle pt = new Particle();
         pt.x = x; pt.y = y; pt.vx = (float) (Math.random() - 0.5) * 9f; pt.vy = -3f - (float) Math.random() * 7f;
         pt.life = pt.max = 0.8f; pt.size = 0.55f; pt.color = color;
         parts.add(pt);
     }
     void spawnCoinPop(float x, float y) {
+        if (lowFx && Math.random() < 0.5) return;   // v0.7 battery tier 2: half the particles
         Particle pt = new Particle();
         pt.x = x; pt.y = y; pt.vx = 0; pt.vy = -13f;
         pt.life = pt.max = 0.7f; pt.size = 1.15f; pt.color = 0xFFFFD23F;
@@ -2354,6 +2639,11 @@ public class GameView extends View {
         lastTouchMs = System.currentTimeMillis();          // attract idle timer
         if (aiMode != 0 && screen == S_LEVEL && act == MotionEvent.ACTION_DOWN) {
             exitAi();                                       // any touch ends auto-play
+            return true;
+        }
+        if (settingsOpen) { touchSettings(e, act); return true; }   // v0.7: sliders/toggles own the stream
+        if (screen == S_LEVEL && (paused || clearPanel || cardActive)) {
+            if (act == MotionEvent.ACTION_UP) tapOverlayLevel(e.getX(), e.getY());
             return true;
         }
         if (screen == S_LEVEL && !appsOpen) return touchPlay(e, act, idx);
@@ -2465,7 +2755,7 @@ public class GameView extends View {
     void tapPlayWorld(float cx, float cy, float px, float py) {
         if (btnMap.contains(px, py)) {
             if (testMode) { testMode = false; enterEditor(editLevel); }
-            else screen = S_MAP;
+            else if (aiMode == 0) openPause();   // v0.7: the START pill is PAUSE in player runs now
             return;
         }
         if (btnAppsLvl.contains(px, py)) { appsOpen = true; appScroll = 0; return; }
@@ -2507,7 +2797,187 @@ public class GameView extends View {
         else if (e.state == 4) { e.bubble = "ZZT..."; e.bubbleT = 0.8f; }
     }
 
+
+    // ================= v0.7 PAUSE / SETTINGS / CARD / CLEAR PANELS =================
+    // All panels follow the apps-menu pattern: one geometry source per panel,
+    // set during draw (pixelButton assigns its rect), consumed by taps.
+    final RectF setPanel = new RectF();
+
+    void openPause() {
+        paused = true;
+        clearPad();
+        sfx(Snd.PAUSE);
+        buzzMenu();
+    }
+
+    void restartLevel() {
+        paused = false;
+        hearts = 3;
+        buildForPlay(curLevel);
+        levelIsCustom = lastBuildCustom;
+        levelTime = 0f; levelCoins0 = coins; heartsLost = 0;
+        clearPanel = false; clearArmed = false;
+        setupHints(curLevel);
+    }
+
+    void drawPause(Canvas cv) {
+        rectPx(cv, 0, 0, W, H, 0xA6000000);
+        float bw = W * 0.56f, bh = C * 4.1f, bx = (W - bw) / 2f, by = viewH * 0.30f;
+        bigTitle(cv, "PAUSED", COLS / 2f, by / C - 2.8f, 2.6f, 0xFFFFD23F, 0xFF8A4B00);
+        pixelButton(cv, btnPauseResume, bx, by, bw, bh, "RESUME", 0xFF2FA84F, 0xFFFFFFFF);
+        pixelButton(cv, btnPauseRestart, bx, by + C * 5.3f, bw, bh, "RESTART LEVEL", 0xFFFF9F1C, 0xFF331D00);
+        pixelButton(cv, btnPauseSettings, bx, by + C * 10.6f, bw, bh, "SETTINGS", 0xFF2EC4B6, 0xFF062A28);
+        pixelButton(cv, btnPauseQuit, bx, by + C * 15.9f, bw, bh, "QUIT TO MAP", 0xFFE63946, 0xFFFFFFFF);
+    }
+
+    /** Level intro card: WORLD x-y, level + zone names, Pax and his hearts,
+     *  over the dimmed level. ~1.6s or a tap. */
+    void drawCard(Canvas cv) {
+        rectPx(cv, 0, 0, W, H, 0xB3000000);
+        float px = W * 0.07f, pw = W * 0.86f, py = viewH * 0.20f, ph = viewH * 0.47f;
+        roundRectPx(cv, px - 4, py - 4, pw + 8, ph + 8, C * 1.2f, 0xFFFFD23F);
+        roundRectPx(cv, px, py, pw, ph, C * 1.2f, 0xF0141C2A);
+        textPx(cv, "WORLD " + (curLevel / 4 + 1) + "-" + (curLevel % 4 + 1), W / 2f, py + C * 4.4f, C * 2.8f, 0xFFFFD23F, Paint.Align.CENTER);
+        textPx(cv, LEVELS[curLevel].name.toUpperCase(java.util.Locale.US), W / 2f, py + C * 7.0f, C * 1.65f, 0xFFFFFFFF, Paint.Align.CENTER);
+        textPx(cv, LEVELS[curLevel].zone, W / 2f, py + C * 9.2f, C * 1.25f, 0xFF2EC4B6, Paint.Align.CENTER);
+        float hu = C * 0.52f;
+        for (int i = 0; i < hearts; i++)
+            drawMapSprite(cv, HEART_MAP, W / 2f + (i - (hearts - 1) / 2f) * C * 5.4f - 9 * hu / 2f, py + C * 10.8f, hu, false, heartPal());
+        drawHero(cv, COLS / 2f, (py + ph) / C - 1.4f, true, 0);
+        if ((int) (time * 2) % 2 == 0)
+            textPx(cv, "TAP TO START", W / 2f, py + ph - C * 1.5f, C * 1.1f, 0xFF9FD8FF, Paint.Align.CENTER);
+    }
+
+    static String fmtTime(float t) {
+        int m = (int) (t / 60f);
+        float sec = t - m * 60f;
+        return m + ":" + (sec < 10 ? "0" : "") + String.format(java.util.Locale.US, "%.1f", sec);
+    }
+
+    /** LEVEL CLEAR panel: time, coins earned this level, hearts left, and
+     *  the star rating animating in (custom builds earn no stars). */
+    void drawClear(Canvas cv) {
+        rectPx(cv, 0, 0, W, H, 0xB3000000);
+        float px = W * 0.07f, pw = W * 0.86f, py = viewH * 0.15f, ph = viewH * 0.60f;
+        roundRectPx(cv, px - 4, py - 4, pw + 8, ph + 8, C * 1.2f, 0xFFFFD23F);
+        roundRectPx(cv, px, py, pw, ph, C * 1.2f, 0xF0141C2A);
+        bigTitle(cv, "LEVEL CLEAR!", COLS / 2f, (py + C * 4.6f) / C, 2.5f, 0xFFFFD23F, 0xFF8A4B00);
+        float lx = px + pw * 0.18f, rx = px + pw * 0.82f;
+        textPx(cv, "TIME", lx, py + C * 8.6f, C * 1.5f, 0xFF9FD8FF, Paint.Align.LEFT);
+        textPx(cv, fmtTime(levelTime), rx, py + C * 8.6f, C * 1.5f, 0xFFFFFFFF, Paint.Align.RIGHT);
+        textPx(cv, "COINS", lx, py + C * 11.2f, C * 1.5f, 0xFF9FD8FF, Paint.Align.LEFT);
+        textPx(cv, "+" + (coins - levelCoins0), rx, py + C * 11.2f, C * 1.5f, 0xFFFFD23F, Paint.Align.RIGHT);
+        textPx(cv, "HEARTS LEFT", lx, py + C * 13.8f, C * 1.5f, 0xFF9FD8FF, Paint.Align.LEFT);
+        textPx(cv, String.valueOf(hearts), rx, py + C * 13.8f, C * 1.5f, 0xFFE63946, Paint.Align.RIGHT);
+        if (levelIsCustom) {
+            textPx(cv, "CUSTOM BUILD - NO STARS", W / 2f, py + C * 17.6f, C * 1.3f, 0xFF9FD8FF, Paint.Align.CENTER);
+        } else {
+            for (int k = 0; k < 3; k++) {
+                float cx = W / 2f + (k - 1) * C * 4.8f, cy = py + C * 17.4f;
+                boolean earned = k < clearStars;
+                boolean shown = clearT > 0.25f + k * 0.35f;
+                float r = C * 1.55f;
+                if (earned && shown) {
+                    float pop = Math.max(0f, 1f - (clearT - 0.25f - k * 0.35f) * 3f);
+                    r *= 1f + 0.35f * pop;
+                }
+                drawStarShape(cv, cx, cy, r, (earned && shown) ? 0xFFFFD23F : 0xFF3A4152);
+            }
+            if (clearBest && clearT > 1.4f)
+                textPx(cv, "NEW BEST!", W / 2f, py + C * 20.6f, C * 1.35f, 0xFFFFD23F, Paint.Align.CENTER);
+        }
+        pixelButton(cv, btnClearOk, W / 2f - W * 0.28f, py + ph - C * 5.6f, W * 0.56f, C * 4.1f, "CONTINUE", 0xFF2FA84F, 0xFFFFFFFF);
+    }
+
+    /** Settings panel: music/SFX sliders + haptics/attract/intro toggles.
+     *  Reachable from the pause menu, the map and the start screen. */
+    void drawSettings(Canvas cv) {
+        float pw = W * 0.88f, px = (W - pw) / 2f, ph = C * 36f, py = (H - ph) / 2f;
+        setPanel.set(px, py, px + pw, py + ph);
+        rectPx(cv, 0, 0, W, H, 0xB8000000);
+        roundRectPx(cv, px - 4, py - 4, pw + 8, ph + 8, C * 1.2f, 0xFF2EC4B6);
+        roundRectPx(cv, px, py, pw, ph, C * 1.2f, 0xF5101420);
+        bigTitle(cv, "SETTINGS", COLS / 2f, (py + C * 4.2f) / C, 2.3f, 0xFFFFD23F, 0xFF8A4B00);
+        drawSliderRow(cv, px, pw, py + C * 7.2f, "MUSIC", setMusic, setSliderMusic);
+        drawSliderRow(cv, px, pw, py + C * 11.8f, "SFX", setSfx, setSliderSfx);
+        drawToggleRow(cv, px, pw, py + C * 16.4f, "HAPTICS", setHaptics, btnTogHaptics);
+        drawToggleRow(cv, px, pw, py + C * 20.6f, "ATTRACT MODE", setAttract, btnTogAttract);
+        drawToggleRow(cv, px, pw, py + C * 24.8f, "INTRO MOVIE", setIntro, btnTogIntro);
+        pixelButton(cv, btnSettingsClose, W / 2f - W * 0.28f, py + ph - C * 5.4f, W * 0.56f, C * 4.1f, "CLOSE", 0xFF2FA84F, 0xFFFFFFFF);
+    }
+
+    void drawSliderRow(Canvas cv, float px, float pw, float ry, String label, int val, RectF track) {
+        textPx(cv, label, px + C * 1.6f, ry + C * 0.5f, C * 1.45f, 0xFF9FD8FF, Paint.Align.LEFT);
+        textPx(cv, val + "%", px + pw - C * 1.6f, ry + C * 0.5f, C * 1.45f, 0xFFFFFFFF, Paint.Align.RIGHT);
+        float tx = px + pw * 0.30f, tw = pw * 0.52f, ty = ry - C * 0.55f, th = C * 1.1f;
+        track.set(tx, ty, tx + tw, ty + th);
+        roundRectPx(cv, tx, ty, tw, th, th / 2f, 0xFF2A3040);
+        float fw = tw * val / 100f;
+        if (fw > 2) roundRectPx(cv, tx, ty, fw, th, th / 2f, 0xFFFFD23F);
+        circlePx(cv, tx + fw, ty + th / 2f, C * 1.05f, 0xFFFFFFFF);
+        circlePx(cv, tx + fw, ty + th / 2f, C * 0.62f, 0xFFFF9F1C);
+    }
+
+    void drawToggleRow(Canvas cv, float px, float pw, float ry, String label, boolean on, RectF btn) {
+        textPx(cv, label, px + C * 1.6f, ry + C * 0.9f, C * 1.45f, 0xFF9FD8FF, Paint.Align.LEFT);
+        pixelButton(cv, btn, px + pw * 0.66f, ry - C * 0.9f, pw * 0.28f, C * 3.2f, on ? "ON" : "OFF",
+                on ? 0xFF2FA84F : 0xFF5A6272, 0xFFFFFFFF);
+    }
+
+    boolean inSliderBand(RectF r, float x, float y) {
+        return x >= r.left - C && x <= r.right + C && y >= r.top - C * 1.3f && y <= r.bottom + C * 1.3f;
+    }
+
+    void setSliderVal(int which, float x) {
+        RectF r = which == 0 ? setSliderMusic : setSliderSfx;
+        float f = (x - r.left) / Math.max(1f, r.width());
+        int v = Math.round(Math.max(0f, Math.min(1f, f)) * 100);
+        if (which == 0) { setMusic = v; if (snd != null) snd.setMusicVol(v / 100f); }
+        else { setSfx = v; if (snd != null) snd.setSfxVol(v / 100f); }
+    }
+
+    /** Settings owns the touch stream while open (sliders drag). */
+    boolean touchSettings(MotionEvent e, int act) {
+        float x = e.getX(), y = e.getY();
+        if (act == MotionEvent.ACTION_DOWN) {
+            if (btnSettingsClose.contains(x, y)) { settingsOpen = false; dragSlider = -1; saveSettings(); sfx(Snd.TAP); buzzMenu(); return true; }
+            if (btnTogHaptics.contains(x, y)) { setHaptics = !setHaptics; saveSettings(); sfx(Snd.TAP); buzzMenu(); return true; }
+            if (btnTogAttract.contains(x, y)) { setAttract = !setAttract; saveSettings(); sfx(Snd.TAP); buzzMenu(); return true; }
+            if (btnTogIntro.contains(x, y)) { setIntro = !setIntro; saveSettings(); sfx(Snd.TAP); buzzMenu(); return true; }
+            if (inSliderBand(setSliderMusic, x, y)) { dragSlider = 0; setSliderVal(0, x); return true; }
+            if (inSliderBand(setSliderSfx, x, y)) { dragSlider = 1; setSliderVal(1, x); return true; }
+            return true;
+        }
+        if (act == MotionEvent.ACTION_MOVE) {
+            if (dragSlider >= 0) setSliderVal(dragSlider, e.getX());
+            return true;
+        }
+        if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+            if (dragSlider >= 0) { dragSlider = -1; saveSettings(); }
+            return true;
+        }
+        return true;
+    }
+
+    /** Taps while a level overlay (card / clear panel / pause) owns the screen. */
+    void tapOverlayLevel(float x, float y) {
+        if (clearPanel) {
+            clearPanel = false; levelDone = false;
+            sfx(Snd.TAP); buzzMenu();
+            screen = S_MAP;
+            return;
+        }
+        if (cardActive) { cardActive = false; return; }
+        if (paused) {
+            if (btnPauseResume.contains(x, y)) { paused = false; sfx(Snd.PAUSE); buzzMenu(); }
+            else if (btnPauseRestart.contains(x, y)) { sfx(Snd.TAP); buzzMenu(); restartLevel(); }
+            else if (btnPauseSettings.contains(x, y)) { settingsOpen = true; settingsFrom = 0; sfx(Snd.TAP); buzzMenu(); }
+            else if (btnPauseQuit.contains(x, y)) { paused = false; sfx(Snd.TAP); buzzMenu(); screen = S_MAP; }
+        }
+    }
+
     void tapMap(float x, float y) {
+        if (btnSettings.contains(x, y)) { settingsOpen = true; settingsFrom = 1; sfx(Snd.TAP); buzzMenu(); return; }   // v0.7
         if (btnHome.contains(x, y)) { host.requestHomeRole(); showToast("PICK SUPER NEXUS AS HOME"); return; }
         if (btnAppsMap.contains(x, y)) { appsOpen = true; appScroll = 0; return; }
         if (btnBuild.contains(x, y)) { enterEditor(Math.min(Math.max(curLevel, 0), 19)); return; }
@@ -2515,7 +2985,7 @@ public class GameView extends View {
         for (int i = 0; i < 20; i++) {
             float ddx = x - nodeX[i], ddy = y - nodeY[i];
             if (ddx * ddx + ddy * ddy <= (C * 2.6f) * (C * 2.6f)) {
-                if (i < unlocked) { buildLevel(i); screen = S_LEVEL; }
+                if (i < unlocked) { pendingCard = true; buildLevel(i); screen = S_LEVEL; }   // v0.7: arm the intro card
                 else showToast("LEVEL LOCKED - CLEAR " + LEVELS[i - 1].name.toUpperCase(Locale.US) + " FIRST");
                 return;
             }
@@ -2567,12 +3037,16 @@ public class GameView extends View {
 
     /** Back: close overlay / dialog, level -> map (or editor in test), editor -> exit flow. */
     boolean onBack() {
+        if (settingsOpen) { settingsOpen = false; dragSlider = -1; saveSettings(); return true; }   // v0.7
         if (appsOpen) { appsOpen = false; return true; }
         if (aiMode != 0 && screen == S_LEVEL) { exitAi(); return true; }   // v0.5: Back ends auto-play too
         if (screen == S_LEVEL) {
+            if (clearPanel) { clearPanel = false; levelDone = false; screen = S_MAP; return true; }   // v0.7
+            if (paused) { paused = false; return true; }                                               // v0.7: Back resumes
+            if (cardActive) { cardActive = false; return true; }                                       // v0.7: Back skips the card
             clearPad();
             if (testMode) { testMode = false; enterEditor(editLevel); }
-            else screen = S_MAP;
+            else openPause();                                                                              // v0.7: Back pauses a player run
             return true;
         }
         if (screen == S_EDIT) {
@@ -3073,9 +3547,9 @@ public class GameView extends View {
     void updateStart(float dt) {
         loadT += dt;
         if (!startReady && loadT >= 0.9f) startReady = true;
-        if (!appsOpen) {
+        if (!appsOpen && !settingsOpen) {
             startIdleT += dt;
-            if (!introActive && startIdleT >= 10f) startIntro();
+            if (!introActive && startIdleT >= 10f && setIntro) startIntro();   // v0.7: INTRO setting gates the cinematic
         }
         if (introActive) {
             introFade = Math.min(1f, introFade + dt * 0.45f);   // ~2.2s fade-in behind the UI
@@ -3173,7 +3647,9 @@ public class GameView extends View {
 
     void tapStart(float x, float y) {
         if (!startReady) return;   // still in the brief LOADING shimmer
+        if (btnSettings.contains(x, y)) { settingsOpen = true; settingsFrom = 2; sfx(Snd.TAP); buzzMenu(); return; }   // v0.7
         if (btnStart.contains(x, y)) {
+            sfx(Snd.TAP); buzzMenu();
             if (introActive) stopIntro();
             lastTouchMs = System.currentTimeMillis();   // map attract timer starts fresh
             screen = S_MAP;
@@ -3275,6 +3751,7 @@ public class GameView extends View {
             float row2Y = stackY + C * 5.7f;
             pixelButton(cv, btnStartApps, W * 0.21f, row2Y, W * 0.27f, C * 3.7f, "APPS", 0xFFFF9F1C, 0xFF331D00);
             pixelButton(cv, btnIntro, W * 0.52f, row2Y, W * 0.27f, C * 3.7f, introActive ? "INTRO ON" : "INTRO", 0xFF7A5AE0, 0xFFFFFFFF);
+            pixelButton(cv, btnSettings, W * 0.795f, C * 0.7f, W * 0.185f, C * 3.0f, "SETTINGS", 0xFF37404F, 0xFFFFFFFF);   // v0.7 gear
         }
         String tip = TIPS[(int) (loadT / 2.2f) % TIPS.length];
         textPx(cv, tip, W / 2f, stackY + stackH + C * 1.3f, C * 1.02f, 0xFFFFD23F, Paint.Align.CENTER);
@@ -3311,7 +3788,7 @@ public class GameView extends View {
         }
         bigTitle(cv, "WORLD MAP", COLS / 2f, 4.6f, 3.4f, 0xFFFFD23F, 0xFF8A4B00);
         text(cv, "20 LEVELS - 5 ZONES - CLEAR ONE TO UNLOCK THE NEXT", COLS / 2f, 7.6f, 1.05f, 0xFFFFFFFF, Paint.Align.CENTER);
-        text(cv, "COINS: " + coins, COLS / 2f, 9.8f, 1.3f, 0xFFFFD23F, Paint.Align.CENTER);
+        text(cv, "COINS: " + coins + "    STARS: " + totalStars() + "/60", COLS / 2f, 9.8f, 1.3f, 0xFFFFD23F, Paint.Align.CENTER);   // v0.7
         String[] zoneNames = {"ZONE 1 - PIXEL PLAINS", "ZONE 2 - CIRCUIT CAVERNS", "ZONE 3 - SKY CIRCUIT", "ZONE 4 - GEARWORKS DEPTHS", "ZONE 5 - STAR NEXUS CASTLE"};
         for (int z = 0; z < 5; z++) {
             float zy = (nodeY[z * 4] - C * 2.6f) / C;
@@ -3351,6 +3828,10 @@ public class GameView extends View {
                 textPx(cv, "B", nodeX[i] + rad - bs * 0.4f + bs / 2f, nodeY[i] - rad - bs * 0.6f + bs * 0.78f, bs * 0.72f, 0xFF5A3400, Paint.Align.CENTER);
             }
             if (open) textPx(cv, LEVELS[i].name, nodeX[i], nodeY[i] + rad + C * 1.5f, C * 0.95f, 0xFFFFFFFF, Paint.Align.CENTER);
+            // v0.7: best star rating under the node
+            int bst = bestStars(i);
+            for (int k = 0; k < bst; k++)
+                drawStarShape(cv, nodeX[i] + (k - 1) * C * 1.15f, nodeY[i] + rad + C * 2.9f, C * 0.52f, 0xFFFFD23F);
         }
         int cur = Math.min(unlocked - 1, 19);
         drawHero(cv, nodeX[cur] / C - 3.6f, nodeY[cur] / C + 2.1f, true, 0);
@@ -3358,6 +3839,7 @@ public class GameView extends View {
         pixelButton(cv, btnBuild, W * 0.2625f, H - C * 5.2f, W * 0.225f, C * 3.6f, "BUILD", 0xFFE63946, 0xFFFFFFFF);
         pixelButton(cv, btnDemo, W * 0.505f, H - C * 5.2f, W * 0.225f, C * 3.6f, "DEMO", 0xFF7A5AE0, 0xFFFFFFFF);
         pixelButton(cv, btnAppsMap, W * 0.7475f, H - C * 5.2f, W * 0.225f, C * 3.6f, "ALL APPS", 0xFFFF9F1C, 0xFF331D00);
+        pixelButton(cv, btnSettings, W * 0.795f, C * 0.7f, W * 0.185f, C * 3.0f, "SETTINGS", 0xFF37404F, 0xFFFFFFFF);   // v0.7 gear
     }
 
     // ================= SPRITES =================
@@ -3780,6 +4262,7 @@ public class GameView extends View {
         cv.clipRect(0, 0, W, viewH);
         drawScene(cv, false);
         drawPlayHero(cv);
+        drawHints(cv);          // v0.7: Level 1 teaching plaques (world space, under the clip)
         drawEdgeArrow(cv);
         cv.restore();
         // ---- screen space: HUD + the dedicated controller deck below ----
@@ -3792,6 +4275,10 @@ public class GameView extends View {
         else if (testMode) text(cv, "TEST MODE", COLS / 2f, 6.6f, 1.2f, 0xFFFF9F1C, Paint.Align.CENTER);
         drawDeck(cv);
         if (levelDone) bigTitle(cv, "COURSE CLEAR!", COLS / 2f, rows * 0.36f, 3.2f, 0xFFFFD23F, 0xFF8A4B00);
+        // v0.7 overlays (drawn last, screen space)
+        if (cardActive) drawCard(cv);
+        if (clearPanel) drawClear(cv);
+        if (paused) drawPause(cv);
     }
 
     /** Belt-and-braces: if the hero is ever off the visible viewport, point at him.

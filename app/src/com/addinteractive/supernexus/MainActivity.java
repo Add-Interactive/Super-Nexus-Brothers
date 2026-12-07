@@ -56,4 +56,9 @@ public class MainActivity extends Activity {
         super.onResume();
         if (game != null) game.onHostResume();
     }
+
+    @Override protected void onPause() {
+        super.onPause();
+        if (game != null) game.onHostPause();   // v0.7: stop the audio engine with the host
+    }
 }

@@ -281,6 +281,57 @@ walking left, jump feeling broken.
   beyond the drawn art, and D-pad sliding now works between all arms —
   sliding onto the ▲ arm jumps.
 
+## v0.7 — the release polish build: sound, cards, pause + settings, battery manners, teaching hints, stars, haptics (2026-12-07)
+
+- **SOUND — the game is no longer silent, and there are still no audio
+  files.** A new `Snd` engine synthesizes everything as PCM in code (the
+  Nexus Gearworks pattern). **Music:** an original chiptune loop per zone
+  (square-wave lead + triangle bass + noise hats + soft kick, composed as
+  note tables; the caverns get an echo) — bright plains, minor caverns,
+  light sky, industrial depths, dramatic castle. Levels play their zone
+  theme; the map and start screen play the plains theme at reduced gain;
+  intro/demo/attract play music too. **SFX:** jump, coin, stomp, shell
+  kick, shell-kill chains that rise in pitch per combo, block bump, spring
+  boing, power-up arpeggio, a 1-up-style Heart Capsule jingle, hurt, pit
+  fall, a flag fanfare, and UI blips — all precomputed blips mixed live.
+  The engine starts/stops with the host activity; if audio is unavailable
+  the game simply stays silent.
+- **LEVEL INTRO CARDS + CLEAR SCREENS.** Starting a level from the map
+  shows a ~1.6s card — *WORLD 1-1*, the level name, its zone, Pax and his
+  hearts — over the dimmed level (tap to skip). Clearing a level in player
+  mode ends on a **LEVEL CLEAR panel**: your time, the coins earned *this
+  level*, hearts left, and your stars animating in. Demo/TEST/WATCH clears
+  behave exactly as before.
+- **PAUSE + SETTINGS.** The deck's START pill is now **PAUSE** in player
+  runs (Back pauses too): RESUME / RESTART LEVEL / SETTINGS / QUIT TO MAP,
+  the level frozen behind the panel. **Settings** is also on the map and
+  the start screen (SETTINGS button, top-right): MUSIC and SFX volume
+  sliders, HAPTICS on/off, ATTRACT on/off (the map's idle auto-demo), and
+  INTRO on/off (the start screen's 10-second cinematic). Everything
+  persists and applies live. Defaults: music 70, SFX 80, haptics on,
+  attract on, intro on.
+- **BATTERY MANNERS.** This is a home screen, so the self-playing modes
+  (intro, attract, demo) now render at ~30fps, and after ~10 minutes of
+  continuous self-play they ease to ~15fps with halved particle counts.
+  Any touch returns full rate instantly.
+- **LEVEL 1 TEACHING PROMPTS.** Until you clear Level 1 once, floating
+  plaques teach as you go: *HOLD > TO RUN* at the start (fades once you've
+  run for a second), *A = JUMP THE GAP* at the first pit, *STOMP!* over
+  the first turtle, *WALK IN = KICK - B = CARRY* at your first shell, and
+  *TRY IT!* at the first power-up — each retiring the moment you do the
+  thing. Never in TEST/WATCH/demo.
+- **STAR RATINGS.** Clearing a level earns 1–3 stars: one for the clear,
+  +1 for a near-clean run (at most 1 heart lost — pit falls count), and
+  +1 for beating **par** (par = the level's world width ÷ 10.5 cells/sec,
+  a brisk flowing run, not a perfect one). Best ratings persist per level,
+  show as gold stars under the map nodes, and the map header totals them
+  (*STARS: n/60*). Custom-built levels earn no stars.
+- **HAPTICS.** Short pulses for stomps, kicks and power-ups, a double
+  pulse for hurt, a long one down a pit, and a three-pulse celebration at
+  the flag — all through the VIBRATE permission, all silenced by the
+  HAPTICS setting, and **never during self-play** (a phone idling as a
+  home-screen background must not buzz on a table).
+
 ## v0.6.1 — intro teaser rotation (2026-12-07)
 
 - **The intro movie is now a TEASER ROTATION.** The start-screen cinematic
