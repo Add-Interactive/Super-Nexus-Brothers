@@ -53,6 +53,12 @@ import java.util.Set;
  * AUTO-PLAY: a heuristic AI driver plays through the same pad inputs — builder WATCH,
  * map DEMO rotation, and attract mode after ~25s idle on the map, so the home screen
  * plays itself. One-time v0.5 migration wipes level 1's old saved layout (Jeff's order).
+ * v0.5.1: ENEMY GRAVITY + EDGE AWARENESS — every ground enemy and shell falls to
+ * the first surface below it (air spawns drop in at level start; over a pit they
+ * fall in and are gone), patrol bounds derive live from the surface underfoot,
+ * walkers probe ahead and turn at edges instead of walking off, chargers brake
+ * their dash at edges, hoppers pick hop lengths that stay on their surface, and
+ * a surface that moves out from under an enemy drops it onto whatever is below.
  * v0.4: side-scroller engine (270-cell seeded levels, pits + crossing aids, follow
  * camera, SNES controller deck). All art is original.
  */
@@ -253,7 +259,14 @@ public class GameView extends View {
     static class Enemy {
         int kind; float x, surfY, dir = 1, speed, minX, maxX;
         int state = 0; float stateT = 0f, subT = 0f, legPh = 0f, phase = 0f;
-        float hopY, hopVy = 0f; boolean hopAir = false;
+        float hopY, hopVy = 0f, hopVx = 0f; boolean hopAir = false;
+        // v0.5.1 gravity + edge awareness: vy/airborne drive the fall; sL/sR is
+        // the span of the surface currently stood on (re-derived at every
+        // landing); ridePlat is that surface when it is a platform (movers
+        // carry the enemy). minX/maxX are now only a patrol PREFERENCE — the
+        // live bounds are their intersection with [sL, sR-4.4].
+        float vy = 0f; boolean airborne = false;
+        float sL = 0f, sR = 0f; Plat ridePlat = null;
         float slideV = 26f;                    // v0.5: shell slide speed (kick 26, throw 30)
         float deadDy = 0f, deadVy = 0f;        // v0.5: flip-off defeat animation
         String bubble = null; float bubbleT = 0f;
@@ -1209,6 +1222,14 @@ public class GameView extends View {
             if (e.maxX < e.minX) e.maxX = e.minX + 2;
         }
         e.x = Math.max(e.minX, Math.min(e.maxX, e.x));
+        // v0.5.1: everything except a flying Winged starts AIRBORNE and settles
+        // onto the first surface below it in the opening frames — an enemy the
+        // builder placed in mid-air drops in, one placed over a pit falls in
+        // and is removed. The patrol-preference bounds stay as set above; the
+        // live bounds come from the surface it lands on (enemyLand).
+        e.airborne = e.kind != EK_WINGED;
+        e.vy = 0f;
+        e.sL = e.minX; e.sR = e.maxX + 4.4f; e.ridePlat = null;
         return e;
     }
 
@@ -1329,14 +1350,18 @@ public class GameView extends View {
             if (e.deadDy > rows + 6) e.state = 5;
             return;
         }
-        if (e.state == 1) {           // still shell: wake timer (~12s), then pops out
+        if (e.state == 1) {           // still shell: obeys gravity (v0.5.1), wake timer (~12s), then pops out
+            if (!enemyGravity(e, dt)) return;
             e.stateT -= dt;
-            if (e.stateT <= 0) { e.state = 0; e.bubble = "!"; e.bubbleT = 0.7f; }
+            if (e.stateT <= 0) {
+                e.state = 0; e.bubble = "!"; e.bubbleT = 0.7f;
+                if (e.kind == EK_WINGED) { e.airborne = false; e.vy = 0f; }   // takes off again from where the shell landed
+            }
             return;
         }
-        if (e.state == 2) {           // v0.5 shell slide: rolls until stopped, not timed
-            e.x += e.dir * e.slideV * dt;
-            if ((int) (time * 10) % 2 == 0) spawnDust(e.x + 2, e.surfY);
+        if (e.state == 2) {           // shell slide: NO edge avoidance (v0.5.1) — it rolls
+            e.x += e.dir * e.slideV * dt;   // off edges, falls, and lands on a lower
+            if ((int) (time * 10) % 2 == 0) spawnDust(e.x + 2, e.surfY);   // surface if there is one
             // bounce off solid blocks
             for (Solid s : solids) {
                 if (e.surfY > s.y - 1.2f && e.surfY < s.y + 3.6f && e.x + 4.4f > s.x && e.x < s.x + 3f) {
@@ -1347,29 +1372,58 @@ public class GameView extends View {
             }
             // bounce off the level walls
             if (e.x < 1 || e.x > worldW - 5) { e.dir *= -1; e.x = Math.max(1, Math.min(worldW - 5, e.x)); }
-            // a shell that slides out over a pit falls in and is gone
-            if (e.surfY >= groundY - 0.1f && !overGround(e.x + 2.2f)) {
-                e.state = 5;
-                for (int i = 0; i < 5; i++) spawnSpark(e.x + 2.2f, e.surfY - 1, 0xFF6FF5E0);
+            // v0.5.1 vertical: grounded while a floor holds; airborne it keeps
+            // its slide speed and falls (lip 1.6 lets it catch the far lip of a
+            // narrow pit); gone only when it falls below the world (hero's rule)
+            float cx = e.x + 2.2f;
+            if (e.airborne) {
+                float prevFeet = e.surfY;
+                e.vy = Math.min(40f, e.vy + 62f * dt);
+                e.surfY += e.vy * dt;
+                float f = enemyFloorAt(cx, prevFeet, 1.6f);
+                if (f < 1e8f && e.surfY >= f) { e.surfY = f; enemyLand(e); }
+                else if (e.surfY > rows + 2) {
+                    e.state = 5;
+                    for (int i = 0; i < 5; i++) spawnSpark(cx, rows, 0xFF6FF5E0);
+                }
+            } else {
+                float f = enemyFloorAt(cx, e.surfY, 0.6f);
+                if (f > 1e8f || f > e.surfY + 1.2f) { e.airborne = true; e.vy = 0f; }
+                else if (f != e.surfY || efPlat != e.ridePlat) { e.surfY = f; enemyLand(e); }
             }
             return;
         }
-        if (e.state == 4) {           // downed (bot rebooting / winged beaten)
+        if (e.state == 4) {           // downed (bot rebooting / winged beaten): gravity still applies
+            if (!enemyGravity(e, dt)) return;
             e.stateT -= dt;
             if (e.stateT <= 0) e.state = 0;
             return;
         }
+        if (e.kind == EK_WINGED && e.state == 0) {
+            // Winged flies: no gravity, no edges — patrol preference bounds only.
+            e.x += e.dir * e.speed * dt;
+            e.legPh += dt * e.speed * 2.4f;
+            if (e.x <= e.minX) { e.x = e.minX; e.dir = 1; }
+            if (e.x >= e.maxX) { e.x = e.maxX; e.dir = -1; }
+            return;
+        }
+        if (e.kind == EK_BOT && e.state == 3) {       // paused, spikes out: stands, but gravity still applies
+            if (!enemyGravity(e, dt)) return;
+            e.stateT -= dt;
+            if (e.stateT <= 0) { e.state = 0; e.stateT = 2.2f; }
+            return;
+        }
+        if (e.kind == EK_HOPPER) { hopperUpdate(e, dt); return; }
+        // ----- v0.5.1: settle underfoot before any walking -----
+        if (!enemyGravity(e, dt)) return;
+        if (e.airborne) return;          // falling straight down this frame; patrol resumes on landing
         if (e.kind == EK_BOT) {
-            if (e.state == 3) {       // paused, spikes out
-                e.stateT -= dt;
-                if (e.stateT <= 0) { e.state = 0; e.stateT = 2.2f; }
-                return;
-            }
-            e.stateT -= dt;           // walking; timer runs down to the next pause
+            e.stateT -= dt;              // walking; timer runs down to the next pause
             if (e.stateT <= 0) { e.state = 3; e.stateT = 1.3f; return; }
         }
         // active movement per kind
         float sp = e.speed;
+        boolean dashing = false;
         if (e.kind == EK_CHARGER) {
             e.subT -= dt;
             float dxH = refHx - (e.x + 2.2f);
@@ -1377,24 +1431,144 @@ public class GameView extends View {
             if (e.state == 0 && near && e.subT <= -1.1f) { e.state = 6; e.subT = 0.75f; e.dir = dxH >= 0 ? 1 : -1; e.bubble = "!"; e.bubbleT = 0.5f; }
             if (e.state == 6) {       // dashing (state 6 = charger dash)
                 sp = e.speed * 3.6f;
-                if (e.subT <= 0) { e.state = 0; e.subT = 0f; }
+                dashing = true;
+                if (e.subT <= 0) { e.state = 0; e.subT = 0f; dashing = false; }
             } else {
                 sp = near ? e.speed * 0.55f : 0f;   // idles until the hero comes close
             }
         }
-        if (e.kind == EK_HOPPER) {
-            if (!e.hopAir) { e.hopVy = -16.5f; e.hopAir = true; }
-            e.hopVy += 62f * dt;
-            e.hopY += e.hopVy * dt;
-            e.x += e.dir * sp * dt;
-            e.legPh += dt * 6f;
-            if (e.hopY >= e.surfY) { e.hopY = e.surfY; e.hopAir = false; e.hopVy = 0; }
-        } else {
-            e.x += e.dir * sp * dt;
-            e.legPh += dt * sp * 2.4f;
+        // ----- v0.5.1 live patrol bounds: preference ∩ the surface underfoot -----
+        float effMin = Math.max(e.minX, e.sL), effMax = Math.min(e.maxX, e.sR - 4.4f);
+        if (effMax < effMin) { effMin = e.sL; effMax = Math.max(e.sL, e.sR - 4.4f); }
+        // ----- v0.5.1 edge probe: never voluntarily step where the floor drops -----
+        float probeX = e.x + (e.dir > 0 ? 4.4f + 0.35f : -0.35f);
+        float pf = enemyFloorAt(probeX, e.surfY, 0.6f);
+        boolean edgeAhead = pf > 1e8f || pf > e.surfY + 2.6f;
+        float nx = e.x + e.dir * sp * dt;
+        boolean boundAhead = e.dir > 0 ? nx >= effMax : nx <= effMin;
+        if (dashing && edgeAhead) {
+            // chargers BRAKE at the edge: dash dies here, they turn and cool down
+            e.state = 0; e.subT = 0.9f; e.dir *= -1;
+            return;
         }
-        if (e.x <= e.minX) { e.x = e.minX; e.dir = 1; }
-        if (e.x >= e.maxX) { e.x = e.maxX; e.dir = -1; }
+        if (edgeAhead || boundAhead) {
+            if (boundAhead && !edgeAhead) e.x = e.dir > 0 ? effMax : effMin;
+            e.dir *= -1;
+            return;
+        }
+        e.x = nx;
+        e.legPh += dt * sp * 2.4f;
+    }
+
+    /** v0.5.1 Hopper: hops under real gravity (hopY is its feet mid-hop) and
+     *  CHOOSES each hop — the predicted landing must stay inside the live
+     *  patrol bounds with a floor that does not drop away; if the hop ahead
+     *  would land off the surface or in a pit it turns first, and if both
+     *  ways are bad it hops straight up. A floor that vanishes under a
+     *  grounded hopper starts a straight fall (hopVx = 0). */
+    void hopperUpdate(Enemy e, float dt) {
+        float cx = e.x + 2.2f;
+        if (!e.hopAir) {
+            float f = enemyFloorAt(cx, e.surfY, 0.6f);
+            if (f > 1e8f || f > e.surfY + 1.2f) {   // floor vanished / dropped: fall straight
+                e.hopAir = true; e.hopVy = 0f; e.hopVx = 0f; e.hopY = e.surfY; e.airborne = true;
+            } else {
+                if (f != e.surfY || efPlat != e.ridePlat) { e.surfY = f; enemyLand(e); e.hopY = f; }
+                // choose the hop
+                float effMin = Math.max(e.minX, e.sL), effMax = Math.min(e.maxX, e.sR - 4.4f);
+                if (effMax < effMin) { effMin = e.sL; effMax = Math.max(e.sL, e.sR - 4.4f); }
+                float hopDist = e.speed * (2f * 16.5f / 62f);   // airtime of a -16.5 hop at g=62
+                e.hopVx = e.dir * e.speed;
+                for (int tries = 0; tries < 2; tries++) {
+                    float landX = e.x + e.dir * hopDist;
+                    float lf = enemyFloorAt(landX + 2.2f, e.surfY, 0.6f);
+                    boolean bad = lf > 1e8f || lf > e.surfY + 2.6f || landX < effMin - 0.01f || landX > effMax + 0.01f;
+                    if (!bad) break;
+                    if (tries == 0) { e.dir *= -1; e.hopVx = e.dir * e.speed; }
+                    else e.hopVx = 0f;   // both ways bad: hop in place
+                }
+                e.hopVy = -16.5f; e.hopAir = true; e.airborne = true;
+            }
+        }
+        if (e.hopAir) {
+            float prevFeet = e.hopY;
+            e.hopVy = Math.min(40f, e.hopVy + 62f * dt);
+            e.hopY += e.hopVy * dt;
+            e.x += e.hopVx * dt;
+            e.legPh += dt * 6f;
+            float f = enemyFloorAt(e.x + 2.2f, prevFeet, 0.6f);
+            if (f < 1e8f && e.hopY >= f) {
+                e.hopY = f; e.surfY = f; e.hopAir = false; e.hopVy = 0f; e.hopVx = 0f;
+                enemyLand(e);
+            } else if (e.hopY > rows + 2) {
+                e.state = 5;
+                for (int i = 0; i < 5; i++) spawnSpark(e.x + 2.2f, rows, 0xFF6FF5E0);
+            }
+        }
+    }
+
+    // ---------- v0.5.1 enemy floor / gravity ----------
+    float efL = 0f, efR = 0f; Plat efPlat = null;   // scratch set by enemyFloorAt
+
+    /** The floor under point cx for an enemy whose feet were at prevFeet:
+     *  the highest surface (smallest y) whose top is not more than `lip`
+     *  above prevFeet — the hero's own rule (ground segments, platforms
+     *  incl. movers/conveyors/stair steps, solids; springs are hero-only).
+     *  Sets efL/efR (the surface's span) and efPlat. 1e9 when nothing is there. */
+    float enemyFloorAt(float cx, float prevFeet, float lip) {
+        float floor = 1e9f; efL = 0f; efR = 0f; efPlat = null;
+        if (overGround(cx)) {
+            floor = groundY;
+            for (float[] sg : groundSegs) if (cx >= sg[0] - 0.4f && cx <= sg[1] + 0.4f) { efL = sg[0]; efR = sg[1]; break; }
+        }
+        for (Plat pl : plats) {
+            if (cx > pl.x - 1 && cx < pl.x + pl.w + 1 && pl.y >= prevFeet - lip && pl.y < floor) {
+                floor = pl.y; efL = pl.x; efR = pl.x + pl.w; efPlat = pl;
+            }
+        }
+        for (Solid s : solids) {
+            if (cx > s.x - 1 && cx < s.x + 4 && s.y >= prevFeet - lip && s.y < floor) {
+                floor = s.y; efL = s.x; efR = s.x + 3; efPlat = null;
+            }
+        }
+        return floor;
+    }
+
+    /** Adopt the surface enemyFloorAt just found: patrol span + mover to ride. */
+    void enemyLand(Enemy e) {
+        e.airborne = false; e.vy = 0f;
+        e.sL = efL; e.sR = efR; e.ridePlat = efPlat;
+        if (e.kind == EK_HOPPER) e.hopY = e.surfY;
+    }
+
+    /** One frame of vertical physics for a ground enemy / still shell:
+     *  ride a moving platform, fall under gravity (cap 40) when airborne,
+     *  land and re-derive patrol bounds on the new surface, and become
+     *  airborne when the floor underfoot vanishes or drops away. Returns
+     *  false when the enemy fell out of the world (state set to 5, poof). */
+    boolean enemyGravity(Enemy e, float dt) {
+        float cx = e.x + 2.2f;
+        if (!e.airborne && e.ridePlat != null && (e.ridePlat.dyn == 1 || e.ridePlat.dyn == 2)) {
+            e.x += e.ridePlat.prevDx; e.surfY += e.ridePlat.prevDy;   // carried, like the hero
+            cx = e.x + 2.2f;
+        }
+        if (e.airborne) {
+            float prevFeet = e.surfY;
+            e.vy = Math.min(40f, e.vy + 62f * dt);
+            e.surfY += e.vy * dt;
+            float f = enemyFloorAt(cx, prevFeet, 0.6f);
+            if (f < 1e8f && e.surfY >= f) { e.surfY = f; enemyLand(e); }
+            else if (e.surfY > rows + 2) {
+                e.state = 5;
+                for (int i = 0; i < 5; i++) spawnSpark(cx, rows, 0xFF6FF5E0);
+                return false;
+            }
+        } else {
+            float f = enemyFloorAt(cx, e.surfY, 0.6f);
+            if (f > 1e8f || f > e.surfY + 1.2f) { e.airborne = true; e.vy = 0f; }   // floor vanished / dropped away
+            else if (f != e.surfY || efPlat != e.ridePlat || efL != e.sL || efR != e.sR) { e.surfY = f; enemyLand(e); }
+        }
+        return true;
     }
 
     void updateLevel(float dt) {
@@ -1998,6 +2172,7 @@ public class GameView extends View {
         if (carrying == null) return;
         carrying.state = 1; carrying.stateT = 12f;
         carrying.x = atX - 2.2f; carrying.surfY = atY;
+        carrying.airborne = true; carrying.vy = 0f;   // v0.5.1: settles (or falls) under gravity
         carrying = null;
     }
 

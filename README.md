@@ -281,6 +281,30 @@ walking left, jump feeling broken.
   beyond the drawn art, and D-pad sliding now works between all arms —
   sliding onto the ▲ arm jumps.
 
+## v0.5.1 — enemy gravity + edge awareness (2026-12-07)
+
+- **Enemies have gravity now.** Every ground enemy (and every shell)
+  falls to the first surface below it, using the same floor rules as Pax
+  — ground runs, platforms, moving platforms (they ride them), solids
+  and stair steps. Place an enemy in mid-air in the builder and at level
+  start it drops onto whatever it lands on, then starts patrolling
+  *that*. Place one over a pit with nothing under it and it falls in and
+  is gone — nothing hangs in the air any more.
+- **Enemies know their floor.** Patrol limits are no longer fixed when
+  the level loads: they come from the surface the enemy is actually
+  standing on, re-checked every time it lands. Walkers probe the ground
+  ahead and **turn at pit edges and platform ends** instead of walking
+  off; Chargers brake their dash at an edge; Hoppers pick hop lengths
+  that land back on their own surface (and hop in place when both ways
+  are bad). If the floor moves out from under an enemy — a platform
+  slides away, the surface changes — it falls to whatever is below and
+  carries on patrolling there.
+- **Shells still don't care about edges**: a sliding shell rolls off,
+  keeps its speed while it falls, lands on a lower surface and keeps
+  sliding (it can even catch the far lip of a narrow pit). It only dies
+  when it falls out of the world, same as Pax. Winged enemies still fly;
+  only their shell form falls.
+
 ## v0.5 — builder overhaul, wide building, power-ups, shells, AUTO-PLAY (2026-12-07)
 
 - **Builder UI rebuilt around big targets.** Nothing builder-related sits
