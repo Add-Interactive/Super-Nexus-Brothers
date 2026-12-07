@@ -283,18 +283,20 @@ public class GameView extends View {
     float btnAX, btnAY, btnBX, btnBY, btnXX, btnXY, btnYX, btnYY;
     void layoutPad() {
         float cy = viewH + deckH * 0.52f;
-        // D-pad cross on the left of the deck
-        dpadCx = W * 0.175f; dpadCy = cy;
-        dpadArm = deckH * 0.335f;                  // centre -> tip of one arm
+        // D-pad cross on the left of the deck (arm length clamped so the cross
+        // never runs off the left edge on narrow screens)
+        dpadCx = W * 0.185f; dpadCy = cy;
+        dpadArm = Math.min(deckH * 0.335f, W * 0.17f);   // centre -> tip of one arm
         dpadThick = deckH * 0.21f;                 // arm thickness
         float t = dpadThick / 2f, a = dpadArm;
         padLeft.set(dpadCx - a, dpadCy - t, dpadCx - t, dpadCy + t);
         padRight.set(dpadCx + t, dpadCy - t, dpadCx + a, dpadCy + t);
         padUp.set(dpadCx - t, dpadCy - a, dpadCx + t, dpadCy - t);
         padDown.set(dpadCx - t, dpadCy + t, dpadCx + t, dpadCy + a);
-        // action diamond on the right: X top, Y left, A right, B bottom (SNES layout)
-        btnCx = W * 0.815f; btnCy = cy;
-        btnR = deckH * 0.155f; btnSpread = deckH * 0.315f;
+        // action diamond on the right: X top, Y left, A right, B bottom (SNES layout).
+        // Radius/spread are width-clamped so A always fits inside the screen.
+        btnCx = W * 0.80f; btnCy = cy;
+        btnR = Math.min(deckH * 0.15f, W * 0.062f); btnSpread = btnR * 1.55f;
         btnAX = btnCx + btnSpread; btnAY = btnCy;
         btnBX = btnCx; btnBY = btnCy + btnSpread;
         btnXX = btnCx; btnXY = btnCy - btnSpread;
@@ -2425,8 +2427,8 @@ public class GameView extends View {
         drawActionBtn(cv, btnYX, btnYY, btnR, false, 0xFFB9A8E8, 0xFF8F7CC9, "Y", false);
         drawActionBtn(cv, btnAX, btnAY, btnR, padJ, 0xFF5B3E99, 0xFF3E2A6B, "A", true);
         drawActionBtn(cv, btnBX, btnBY, btnR, padBDown, 0xFF6A4AA8, 0xFF4A3280, "B", true);
-        textPx(cv, "JUMP", btnAX + btnR + C * 0.4f, btnAY + C * 0.35f, C * 0.8f, 0xFF6A6A75, Paint.Align.LEFT);
-        textPx(cv, "DIVE", btnBX + btnR + C * 0.4f, btnBY + C * 0.35f, C * 0.8f, 0xFF6A6A75, Paint.Align.LEFT);
+        textPx(cv, "JUMP", btnAX, btnAY + btnR + C * 0.95f, C * 0.8f, 0xFF6A6A75, Paint.Align.CENTER);
+        textPx(cv, "DIVE", btnBX, btnBY + btnR + C * 0.95f, C * 0.8f, 0xFF6A6A75, Paint.Align.CENTER);
         // ---- centre pills: SELECT = ALL APPS, START = MAP ----
         drawPill(cv, btnAppsLvl, "SELECT");
         drawPill(cv, btnMap, testMode ? "EDIT" : "START");
