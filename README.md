@@ -281,6 +281,84 @@ walking left, jump feeling broken.
   beyond the drawn art, and D-pad sliding now works between all arms —
   sliding onto the ▲ arm jumps.
 
+## v0.5 — builder overhaul, wide building, power-ups, shells, AUTO-PLAY (2026-12-07)
+
+- **Builder UI rebuilt around big targets.** Nothing builder-related sits
+  under the system bars or the play HUD any more: the level menu (PREV /
+  NEXT / UNDO / RESET) is a band INSIDE the game viewport below a safety
+  margin, every button at least ~3.2 cells tall. The bottom deck is
+  contextual: the object library opens from a big **+ LIBRARY** button
+  (~45% of the deck) whenever the tray is closed, and the open tray carries
+  an equally big **CLOSE** button in its header — the library can never be
+  stranded shut. With an object selected the deck shows DELETE / FLIP /
+  VAR / DUP / W- / W+ / DONE (the cramped in-canvas toolbar is gone); with
+  nothing selected it shows LIBRARY / TEST / WATCH / SAVE / EXIT. Tray tabs
+  are taller with an unmistakable selected state, and a one-line hint bar
+  always says what to do next ("TAP AN ITEM TO ARM IT, THEN TAP THE
+  LEVEL…"). Drag-from-tray, tap-to-arm, half-cell snap, 20-step undo,
+  RESET, the dirty-exit dialog and the gold B badge all carry over.
+- **The builder builds WIDE levels now.** Opening any level with no
+  genuine custom loads its full 270-cell seeded layout as editable
+  objects, ground included: ground is a placeable **GROUND RUN** object
+  (LAND tab) and pits are simply the gaps between runs — delete, move or
+  resize runs to reshape the terrain. The editor has its own camera: a
+  **minimap strip** in the deck shows the whole level with a bright
+  viewport window (tap or drag to jump there), **◀ PAN / PAN ▶** buttons
+  scroll on hold, and dragging an object against the viewport edge
+  auto-pans. Custom files are now JSON **v2** (they store the world
+  width); v1 files still load as legacy single-screen levels. TEST and
+  WATCH play the full wide custom from x=0, and playing a wide custom
+  from the map scrolls exactly like a seeded level.
+- **Level 1's old saved layout was reset at Jeff's request** so it starts
+  fresh on the wide map: v0.5 deletes level 1's stored custom layout once,
+  on first launch (no other level is touched).
+- **Object detail pass** (code-drawn only, no new art files): platform
+  rivets, top highlights and underside shadows per style; Nexus blocks get
+  corner bolts and an animated shine sweep; spring coils are shaded;
+  spikes and saws carry a danger glow; coins sparkle; the goal flag waves
+  in segments with a star emblem; ground edges gain per-zone trim (circuit
+  traces, star flecks).
+- **Power-ups** — three original pickups, bobbing and glowing, placeable
+  from the SPECIAL tab and sprinkled 4–5 per seeded wide level (one heart
+  max): **STAR SPARK** (8s invincible + faster, enemies touched flip away),
+  **HEART CAPSULE** (+1 heart, max 5; +5 coins when full), **POWER BERRY**
+  (Pax grows ~30% for 20s: one-stomp defeats incl. a paused Gear-Bot, and
+  the first hit shrinks him instead of costing a heart). The B button is
+  now labelled **USE**.
+- **Turtle shells, classic rules.** Stomping a turtle now leaves a STILL
+  shell (it no longer goes flying). Walk into a still shell to **kick** it
+  sliding; press **B** next to one to **pick it up** (carried overhead),
+  **B** again to **throw** it; damage while carrying drops it. A sliding
+  shell defeats every enemy it touches (+1 coin each), bounces off solid
+  blocks and walls, falls into pits, and hurts Pax from the side — stomp
+  it to stop it dead. A still shell wakes after ~12s (it wobbles as a
+  warning for the last 2s). Shells defeat even Spiky and a paused
+  Gear-Bot — that's the point of a shell.
+- **Damage fix:** Pax was taking damage on clean top landings. The stomp
+  test read his vertical speed AFTER floor collision had already zeroed
+  it, so ground landings on enemies never registered as stomps; and the
+  feet test tunnelled at high fall speeds. The impact speed and foot
+  position are now captured before collision resolution, with a generous
+  tolerance — no damage on any clean top landing, for every stompable
+  enemy.
+- **AUTO-PLAY — the self-playing home screen.** A heuristic AI driver
+  plays through the same pad inputs as the player (identical physics, no
+  teleporting): it runs for the flag, times jumps over pits with a safety
+  margin, hops platform chains, waits for and rides ferries, bounces
+  springs, climbs stairs/bridges, stomps or leaps enemies, kicks still
+  shells forward, and learns within the run — a pit it fell into gets an
+  earlier jump next try, an enemy that hurt it gets leapt over. Three
+  doors in: **WATCH** in the builder (auto-plays the level being edited;
+  "AUTO CLEAR!" on success, gives up after 3 failed attempts), **DEMO**
+  on the world map (rotates through levels; clears don't unlock or save
+  coins), and **attract mode** — leave the map idle ~25 seconds and the
+  game starts playing itself, like a living wallpaper. Any touch or Back
+  ends auto-play instantly. Honest note: the AI is a heuristic, not a
+  solver — a surface-graph analysis (`hidden_files/verify_ai.py`) confirms
+  a route its own rules can execute exists on all 20 seeded levels, but
+  wild custom levels can still stump it; that's what the 3-strikes
+  rotation is for.
+
 ## v0.1 scope vs roadmap
 
 In v0.1: load screen, world map + progression, full level engine, reactive

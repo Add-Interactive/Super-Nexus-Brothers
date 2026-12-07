@@ -40,18 +40,21 @@ import java.util.Random;
 import java.util.Set;
 
 /**
- * Super Nexus Brothers v0.4 — one Canvas view, four screens (LOAD / MAP / LEVEL / EDIT).
- * v0.4: SIDE-SCROLLER conversion. Seeded levels are 5 screens wide (270 cells) with a
- * smooth follow camera (background parallaxes at 0.35x, hills at 0.6x), ground broken
- * into segments by PITS (narrow ones jumpable, wide ones get a crossing aid: platform
- * chain, moving-platform ferry, spring pad, or staircase + bridge), pit-fall = lose a
- * heart and respawn at the last safe ground spot, and a HUD progress bar. The screen
- * splits into a GAME VIEWPORT on top and a dedicated SNES-style CONTROLLER DECK below
- * (D-pad cross, purple A/B/X/Y diamond, SELECT = apps, START = map) — controls no
- * longer float over the game; the builder tray likewise lives in its own bottom space.
- * Builder/custom levels stay single-screen (worldW = COLS, camera locked at 0).
- * v0.3's builder, 7 enemy kinds, hurt system and multi-touch pad tracking are unchanged.
- * All art is original.
+ * Super Nexus Brothers v0.5 — one Canvas view, four screens (LOAD / MAP / LEVEL / EDIT).
+ * v0.5: BUILDER UI OVERHAUL (top menu inside the viewport safe area with big targets,
+ * deck-based contextual buttons, a + LIBRARY button that can never be stranded, hint
+ * bar, taller tabs) + WIDE BUILDER (the builder now edits the full 270-cell side-scroll
+ * layout: O_GROUND runs are editable objects, pits are the gaps between them, editor
+ * camera with minimap strip + pan buttons + edge auto-pan; custom JSON v2 stores
+ * worldW; v1 files still load as legacy single-screen levels). POWER-UPS (Star Spark,
+ * Heart Capsule, Power Berry). MARIO-STYLE TURTLE SHELLS (stomp -> shell, walk-in
+ * kick, B picks up / throws, sliding shells defeat enemies, stomp stops a slide) and
+ * the stomp-damage fix (impact velocity captured before the floor zeroes it). And
+ * AUTO-PLAY: a heuristic AI driver plays through the same pad inputs — builder WATCH,
+ * map DEMO rotation, and attract mode after ~25s idle on the map, so the home screen
+ * plays itself. One-time v0.5 migration wipes level 1's old saved layout (Jeff's order).
+ * v0.4: side-scroller engine (270-cell seeded levels, pits + crossing aids, follow
+ * camera, SNES controller deck). All art is original.
  */
 public class GameView extends View {
     // ---------- screens ----------
@@ -111,7 +114,10 @@ public class GameView extends View {
     static final int O_PLAT = 0, O_STAIRS = 1, O_SLOPE = 2, O_NEXUS = 3, O_SOLID = 4,
             O_SPRING = 5, O_MOVING = 6, O_CONVEYOR = 7, O_SPIKES = 8, O_VENT = 9,
             O_SAW = 10, O_LAVA = 11, O_ENEMY = 12, O_DECOR = 13, O_APP = 14,
-            O_FLAG = 15, O_START = 16, O_COIN = 17;
+            O_FLAG = 15, O_START = 16, O_COIN = 17,
+            O_STAR = 18, O_HEART = 19, O_BERRY = 20, O_GROUND = 21;
+    // Power-up kinds (runtime): 0 star spark, 1 heart capsule, 2 power berry.
+    static final int PW_STAR = 0, PW_HEART = 1, PW_BERRY = 2;
     // Enemy kinds (O_ENEMY variant).
     static final int EK_WALKER = 0, EK_SPEEDER = 1, EK_HOPPER = 2, EK_WINGED = 3,
             EK_CHARGER = 4, EK_SPIKY = 5, EK_BOT = 6;
@@ -148,6 +154,7 @@ public class GameView extends View {
         LibItem i = new LibItem(); i.cat = cat; i.type = type; i.variant = variant; i.w = w; i.name = name; return i;
     }
     static {
+        LIB.add(li(CAT_LAND, O_GROUND, 0, 16, "GROUND RUN"));
         for (int s = 0; s < 6; s++) LIB.add(li(CAT_LAND, O_PLAT, s, 9, STYLE_NAMES[s] + " PLAT"));
         LIB.add(li(CAT_LAND, O_PLAT, 7, 8, "ISLAND"));
         LIB.add(li(CAT_LAND, O_STAIRS, 0, 6, "STAIRS"));
@@ -173,6 +180,9 @@ public class GameView extends View {
         LIB.add(li(CAT_SPECIAL, O_FLAG, 0, 3, "STAR FLAG"));
         LIB.add(li(CAT_SPECIAL, O_START, 0, 3, "HERO START"));
         LIB.add(li(CAT_SPECIAL, O_COIN, 0, 1, "COIN"));
+        LIB.add(li(CAT_SPECIAL, O_STAR, 0, 3, "STAR SPARK"));
+        LIB.add(li(CAT_SPECIAL, O_HEART, 0, 3, "HEART CAP"));
+        LIB.add(li(CAT_SPECIAL, O_BERRY, 0, 3, "POWER BERRY"));
     }
     List<LibItem> libFor(int cat) {
         List<LibItem> out = new ArrayList<>();
@@ -207,7 +217,18 @@ public class GameView extends View {
     }
 
     // ---------- world map ----------
-    final RectF btnHome = new RectF(), btnAppsMap = new RectF(), btnBuild = new RectF();
+    final RectF btnHome = new RectF(), btnAppsMap = new RectF(), btnBuild = new RectF(), btnDemo = new RectF();
+
+    // ---------- v0.5 AUTO-PLAY (AI driver over the same pad inputs) ----------
+    int aiMode = 0;                // 0 off, 1 builder WATCH, 2 map DEMO, 3 ATTRACT
+    boolean demoMode = false;      // demo/attract: no unlocks, coins restored on exit
+    int aiFails = 0;               // failed attempts this level (pit falls + wipeouts)
+    int aiCoinsSave = 0;           // coin snapshot taken when a demo session starts
+    float aiThinkT = 0f, aiStuckT = 0f, aiLastX = -999f, aiSampleT = 0f;
+    boolean aiHoldFull = false;    // current jump should be a full (held) jump
+    final List<Float> aiDeathPits = new ArrayList<>();   // pit-start x where the AI fell in
+    final List<Float> aiHurtSpots = new ArrayList<>();   // x where the AI took a hit
+    long lastTouchMs = System.currentTimeMillis();       // attract idle timer
     final float[] nodeX = new float[20], nodeY = new float[20];
     final Set<Integer> customSet = new HashSet<>();   // levels with a saved custom layout
 
@@ -226,15 +247,21 @@ public class GameView extends View {
     static class Haz { int kind; float x, y; int w; float phase = 0f; } // kind 0 spikes 1 vent 2 saw 3 lava; saw x = track left
     static class CoinP { float x, y; boolean got = false; }
     static class IconSpot { AppEntry app; float x, y; }
-    /** Enemy runtime. kind = EK_*. state: 0 active, 1 shell, 2 shell-slide, 3 bot-pause(spikes out),
-     *  4 downed (bot/winged-beaten timer), 5 gone. subT: charger dash/rest timer. */
+    /** Enemy runtime. kind = EK_*. state: 0 active, 1 still shell, 2 shell-slide,
+     *  3 bot-pause(spikes out), 4 downed (bot timer), 5 gone, 6 charger dash,
+     *  7 carried by the hero, 8 defeated (flipping off screen). subT: charger timer. */
     static class Enemy {
         int kind; float x, surfY, dir = 1, speed, minX, maxX;
         int state = 0; float stateT = 0f, subT = 0f, legPh = 0f, phase = 0f;
         float hopY, hopVy = 0f; boolean hopAir = false;
+        float slideV = 26f;                    // v0.5: shell slide speed (kick 26, throw 30)
+        float deadDy = 0f, deadVy = 0f;        // v0.5: flip-off defeat animation
         String bubble = null; float bubbleT = 0f;
         float feetY(float t) { return kind == EK_HOPPER ? hopY : kind == EK_WINGED ? surfY + (float) Math.sin(t * 2.1f + phase) * 1.1f : surfY; }
+        boolean turtleFamily() { return kind >= EK_WALKER && kind <= EK_WINGED || kind == EK_CHARGER; }
     }
+    /** v0.5 power-up runtime. kind = PW_*; x,y = the surface it hovers over. */
+    static class Power { int kind; float x, y; boolean got = false; }
     final List<Plat> plats = new ArrayList<>();
     final List<Block> blocks = new ArrayList<>();
     final List<Solid> solids = new ArrayList<>();
@@ -243,6 +270,7 @@ public class GameView extends View {
     final List<CoinP> coinPs = new ArrayList<>();
     final List<IconSpot> spots = new ArrayList<>();
     final List<Enemy> enemies = new ArrayList<>();
+    final List<Power> powers = new ArrayList<>();
     final List<Prop> props = new ArrayList<>();
     final List<LObj> structs = new ArrayList<>();   // stairs/slopes kept for drawing
     static class Particle { float x, y, vx, vy, life, max, size; int color; }
@@ -259,6 +287,13 @@ public class GameView extends View {
     float coyoteT = 0f, jumpBufT = 0f; boolean jumpHeld = false, jumpCutDone = true;
     float jumpAge = 9f;   // v0.4.1: seconds since the current jump fired (cut guard)
     int hearts = 3; float invT = 0f, spawnFxT = 0f;
+    // ---------- v0.5 hero power / shell state ----------
+    float starT = 0f;              // Star Spark: invincibility + speed, seconds left
+    float bigT = 0f;               // Power Berry: big mode, seconds left
+    Enemy carrying = null;         // still shell currently held overhead (B to throw)
+    float fallVy = 0f, fallPrevFeet = 0f;  // impact capture for the stomp test:
+                                           // hvy / prevHy sampled BEFORE the floor
+                                           // resolution zeroes hvy on a ground landing
     float startX = 5, startY = 0;
     float groundY;
     // ---------- v0.4 side-scroller state ----------
@@ -344,6 +379,14 @@ public class GameView extends View {
     final RectF tbDel = new RectF(), tbFlip = new RectF(), tbVar = new RectF(), tbDup = new RectF(),
             tbWm = new RectF(), tbWp = new RectF();
     float appTrayScroll = 0f;
+    // ---------- v0.5 editor: wide world + deck chrome ----------
+    float edCamX = 0f;                 // editor camera (cells) for wide levels
+    float edWorldW = COLS;             // width of the level being edited
+    int edPanDir = 0;                  // -1/0/+1 while a PAN button is held
+    final RectF edBtnLib = new RectF(), edBtnWatch = new RectF(), edBtnDone = new RectF(),
+            edBtnPanL = new RectF(), edBtnPanR = new RectF(), edMini = new RectF(),
+            edBtnLibClose = new RectF();
+    boolean miniDrag = false;
 
     // ---------- rendered art (v0.2) ----------
     Bitmap[] bgZone = new Bitmap[5];
@@ -383,6 +426,14 @@ public class GameView extends View {
         loadArt();
         loadApps();
         refreshCustomSet();
+        // v0.5 ONE-TIME migration (Jeff's order, 2026-12-07): level 1's old
+        // saved layout is wiped unconditionally so level 1 starts fresh on
+        // the wide side-scroll map. No other level's file is touched.
+        if (!prefs.getBoolean("wipe_level1_v05_done", false)) {
+            deleteCustom(0);
+            prefs.edit().putBoolean("wipe_level1_v05_done", true).apply();
+            Log.i("SNB", "v0.5 migration: level 1 saved layout wiped (one-time, Jeff's order)");
+        }
     }
 
     Bitmap decode(int id) {
@@ -480,7 +531,7 @@ public class GameView extends View {
         layoutMap();
         layoutPad();
         if (screen == S_LEVEL) buildLevel(curLevel);
-        else if (screen == S_EDIT) buildRuntime(edObjs, editLevel);
+        else if (screen == S_EDIT) buildCustomRuntime(edObjs, editLevel, edWorldW);
     }
 
     void layoutMap() {
@@ -504,10 +555,14 @@ public class GameView extends View {
         customSet.clear();
         for (int i = 0; i < 20; i++) if (customFile(i).exists()) customSet.add(i);
     }
-    boolean saveCustom(int idx, List<LObj> objs) {
+    boolean saveCustom(int idx, List<LObj> objs) { return saveCustom(idx, objs, COLS); }
+    /** v0.5: custom JSON v2 — stores the world width so wide (270-cell) builder
+     *  levels round-trip. v1 files (no worldW field) load as legacy COLS-wide. */
+    boolean saveCustom(int idx, List<LObj> objs, float worldWCells) {
         try {
             JSONObject root = new JSONObject();
-            root.put("v", 1);
+            root.put("v", 2);
+            root.put("worldW", Math.round(worldWCells));
             JSONArray arr = new JSONArray();
             for (LObj o : objs) {
                 JSONObject j = new JSONObject();
@@ -539,23 +594,26 @@ public class GameView extends View {
             int n = fis.read(buf); fis.close();
             if (n <= 0) return null;
             JSONObject root = new JSONObject(new String(buf, 0, n, "UTF-8"));
-            if (root.optInt("v", 0) != 1) return null;
+            int ver = root.optInt("v", 0);
+            if (ver != 1 && ver != 2) return null;   // v0.5: accept v1 (legacy) and v2 (wide)
+            float fileW = (float) root.optDouble("worldW", COLS);
             JSONArray arr = root.getJSONArray("objects");
             List<LObj> out = new ArrayList<>();
             boolean hasFlag = false;
-            for (int i = 0; i < arr.length() && i < 400; i++) {
+            for (int i = 0; i < arr.length() && i < 600; i++) {
                 JSONObject j = arr.getJSONObject(i);
                 LObj o = new LObj();
                 o.type = j.getInt("type");
-                if (o.type < 0 || o.type > O_COIN) continue;
+                if (o.type < 0 || o.type > O_GROUND) continue;
                 o.variant = j.optInt("variant", 0);
                 o.x = (float) j.getDouble("x"); o.y = (float) j.getDouble("y");
-                o.w = Math.max(1, Math.min(14, j.optInt("w", 8)));
+                int wMax = o.type == O_GROUND ? 160 : 14;   // ground runs are long
+                o.w = Math.max(1, Math.min(wMax, j.optInt("w", 8)));
                 o.flip = j.optBoolean("flip", false);
                 o.rng = (float) j.optDouble("rng", 0);
                 if (j.has("pkg")) { o.pkg = j.getString("pkg"); o.cls = j.optString("cls", ""); }
                 if (clamp) {
-                    o.x = Math.max(-2, Math.min(COLS + 2, o.x));
+                    o.x = Math.max(-2, Math.min(fileW + 2, o.x));
                     o.y = Math.max(2, Math.min(rows + 2, o.y));
                 }
                 if (o.type == O_FLAG) hasFlag = true;
@@ -563,6 +621,20 @@ public class GameView extends View {
             }
             return hasFlag ? out : null;   // a layout without a flag is not playable
         } catch (Exception e) { return null; }
+    }
+
+    /** World width stored in a custom file (COLS for legacy v1 files / no file). */
+    float customWorldW(int idx) {
+        try {
+            File f = customFile(idx);
+            if (!f.exists()) return COLS;
+            FileInputStream fis = new FileInputStream(f);
+            byte[] buf = new byte[(int) f.length()];
+            int n = fis.read(buf); fis.close();
+            if (n <= 0) return COLS;
+            JSONObject root = new JSONObject(new String(buf, 0, n, "UTF-8"));
+            return (float) root.optDouble("worldW", COLS);
+        } catch (Exception e) { return COLS; }
     }
     void deleteCustom(int idx) {
         try { customFile(idx).delete(); } catch (Exception ignored) {}
@@ -588,7 +660,13 @@ public class GameView extends View {
         groundY = anchor;
         List<LObj> seeded = genSeeded(idx);
         groundY = savedGY;
-        if (seeded.size() != objs.size()) return false;
+        return objsMatch(seeded, objs);
+    }
+
+    /** The multiset matcher shared by both equivalence checks: equal sizes,
+     *  type/variant/w/flip exact, x/y/rng within 0.6, pkg exact, cls when both set. */
+    boolean objsMatch(List<LObj> seeded, List<LObj> objs) {
+        if (seeded == null || objs == null || seeded.size() != objs.size()) return false;
         boolean[] used = new boolean[seeded.size()];
         for (LObj o : objs) {
             boolean found = false;
@@ -607,6 +685,29 @@ public class GameView extends View {
         return true;
     }
 
+    /** v0.5: is this layout the WIDE seeded layout (genWide + ground runs)?
+     *  Used for v2 files and by the editor's save guard on wide levels. The
+     *  wide generator is groundY-anchored at the CURRENT groundY, and v2 files
+     *  are only ever written by the v0.5 editor at that same geometry, so no
+     *  anchor regeneration is needed here (unlike the v1 check above). */
+    boolean isWideSeededEquivalent(int idx, List<LObj> objs) {
+        if (objs == null) return false;
+        return objsMatch(wideSeededObjs(idx), objs);
+    }
+
+    /** Stored JSON version of a custom file (0 = no file / unreadable). */
+    int customVersion(int idx) {
+        try {
+            File f = customFile(idx);
+            if (!f.exists()) return 0;
+            FileInputStream fis = new FileInputStream(f);
+            byte[] buf = new byte[(int) f.length()];
+            int n = fis.read(buf); fis.close();
+            if (n <= 0) return 0;
+            return new JSONObject(new String(buf, 0, n, "UTF-8")).optInt("v", 0);
+        } catch (Exception e) { return 0; }
+    }
+
     /** v0.4.1 migration: load the custom layout for play/editor, but a stored
      *  layout that is just the seeded layout (SAVE pressed in the builder with
      *  no real edits, or a v0.3-era copy of the default) is DELETED and
@@ -617,8 +718,14 @@ public class GameView extends View {
         List<LObj> custom = loadCustom(idx);
         if (custom == null) return null;
         List<LObj> raw = parseCustom(idx, false);
-        if (raw != null && isSeededEquivalent(idx, raw)) {
-            Log.i("SNB", "v0.4.1 migration: level " + (idx + 1)
+        if (raw == null) return custom;
+        // v2 files compare against the WIDE seeded layout; v1 files against
+        // the legacy single-screen seeded layout (anchor-regenerated check).
+        boolean seededCopy = customVersion(idx) >= 2
+                ? isWideSeededEquivalent(idx, raw)
+                : isSeededEquivalent(idx, raw);
+        if (seededCopy) {
+            Log.i("SNB", "migration: level " + (idx + 1)
                     + " custom file matches the seeded layout - deleting stale file, seeded level will be used");
             deleteCustom(idx);
             return null;
@@ -884,8 +991,61 @@ public class GameView extends View {
                 out.add(t);
             }
         }
+        // v0.5 power-ups along the route: 4-5 per level, exactly ONE heart;
+        // star/berry alternate around it. Placed on a route platform when one
+        // is near the target x, else on the ground run under it.
+        {
+            int nPw = 4 + (idx % 2);
+            int[] kinds = {O_STAR, O_BERRY, O_HEART, O_BERRY, O_STAR};
+            for (int i = 0; i < nPw; i++) {
+                float tx = WW * (0.16f + 0.68f * (nPw == 1 ? 0 : i / (float) (nPw - 1)));
+                float px = tx, py = groundY;
+                float best = 1e9f;
+                for (LObj pl : routePlats) {
+                    float cxp = pl.x + pl.w / 2f;
+                    if (Math.abs(cxp - tx) < best) { best = Math.abs(cxp - tx); px = cxp; py = pl.y; }
+                }
+                if (best > 9f) {   // no platform near: use the ground run under tx
+                    py = groundY; px = tx;
+                    for (float[] sg : segs) if (tx >= sg[0] + 2 && tx <= sg[1] - 2) { px = tx; break; }
+                    if (!overSeg(segs, px)) {   // tx fell in a pit: nudge to the next run start
+                        for (float[] sg : segs) if (sg[0] > tx) { px = sg[0] + 3; break; }
+                    }
+                }
+                LObj pw = new LObj(kinds[i], px, py);
+                pw.w = 3;
+                out.add(pw);
+            }
+        }
         LObj st = new LObj(O_START, 5, groundY); out.add(st);
         LObj fl = new LObj(O_FLAG, WW - 5.5f, groundY); out.add(fl);
+        return out;
+    }
+
+    boolean overSeg(List<float[]> segs, float x) {
+        for (float[] sg : segs) if (x >= sg[0] && x <= sg[1]) return true;
+        return false;
+    }
+
+    /** v0.5: the wide seeded layout AS EDITABLE OBJECTS — genWide's list plus
+     *  one O_GROUND per ground run and one ground-level O_LAVA per lava pit.
+     *  This is what the builder opens for a level with no genuine custom, and
+     *  what RESET restores on wide levels. (Side effect: refreshes wideSegs /
+     *  wideLava via genWide, exactly like buildForPlay.) */
+    List<LObj> wideSeededObjs(int idx) {
+        List<LObj> out = genWide(idx);
+        List<LObj> grounds = new ArrayList<>();
+        if (wideSegs != null) for (float[] sg : wideSegs) {
+            LObj g = new LObj(O_GROUND, sg[0], groundY);
+            g.w = Math.max(1, Math.round(sg[1] - sg[0]));
+            grounds.add(g);
+        }
+        if (wideLava != null) for (float[] lp : wideLava) {
+            LObj lv = new LObj(O_LAVA, lp[0], groundY);
+            lv.w = Math.max(1, Math.round(lp[1] - lp[0]));
+            grounds.add(lv);
+        }
+        out.addAll(0, grounds);
         return out;
     }
 
@@ -919,6 +1079,22 @@ public class GameView extends View {
         buildRuntime(objs, idx, null, COLS, null);
     }
 
+    /** v0.5: build a CUSTOM level (play / TEST / WATCH / editor mirror). Ground
+     *  segments come from the level's O_GROUND objects (sorted by x); pit lava
+     *  from ground-level O_LAVA spans. A custom with NO O_GROUND objects is a
+     *  legacy single-screen file: full-width ground at COLS, exactly as v0.4. */
+    void buildCustomRuntime(List<LObj> objs, int idx, float ww) {
+        List<float[]> segs = new ArrayList<>();
+        List<float[]> lava = new ArrayList<>();
+        for (LObj o : objs) {
+            if (o.type == O_GROUND) segs.add(new float[]{o.x, o.x + o.w});
+            else if (o.type == O_LAVA && o.y >= groundY - 0.6f) lava.add(new float[]{o.x, o.x + o.w});
+        }
+        if (segs.isEmpty()) { buildRuntime(objs, idx); return; }
+        segs.sort((a, b) -> Float.compare(a[0], b[0]));
+        buildRuntime(objs, idx, segs, ww, lava);
+    }
+
     /** Build all runtime lists from an object list. Used by play, test and the editor mirror. */
     void buildRuntime(List<LObj> objs, int idx, List<float[]> segs, float ww, List<float[]> lava) {
         curLevel = idx;
@@ -926,7 +1102,8 @@ public class GameView extends View {
         Random r = new Random(d.seed);
         plats.clear(); blocks.clear(); solids.clear(); springs.clear(); hazards.clear();
         coinPs.clear(); spots.clear(); enemies.clear(); props.clear(); structs.clear();
-        parts.clear(); clouds.clear(); stars.clear(); amb.clear();
+        parts.clear(); clouds.clear(); stars.clear(); amb.clear(); powers.clear();
+        carrying = null; starT = 0f; bigT = 0f; fallVy = 0f; fallPrevFeet = startY;
         worldW = ww;
         groundSegs.clear();
         if (segs != null) groundSegs.addAll(segs); else groundSegs.add(new float[]{0, ww});
@@ -962,10 +1139,20 @@ public class GameView extends View {
                 case O_SOLID: { Solid s = new Solid(); s.x = o.x; s.y = o.y; solids.add(s); break; }
                 case O_SPRING: { Spring s = new Spring(); s.x = o.x; s.y = o.y; springs.add(s); break; }
                 case O_SPIKES: case O_VENT: case O_LAVA: {
+                    // v0.5: a ground-level LAVA object in a wide build is a PIT
+                    // lava marker (its span is already in lavaPits) — not a
+                    // surface hazard block. Legacy/surface lava stays a hazard.
+                    if (o.type == O_LAVA && lava != null && o.y >= groundY - 0.6f) break;
                     Haz hz = new Haz(); hz.kind = o.type == O_SPIKES ? 0 : o.type == O_VENT ? 1 : 3;
                     hz.x = o.x; hz.y = o.y; hz.w = o.w; hz.phase = (o.x * 0.7f) % 2.6f;
                     hazards.add(hz); break;
                 }
+                case O_STAR: case O_HEART: case O_BERRY: {
+                    Power pw = new Power();
+                    pw.kind = o.type - O_STAR; pw.x = o.x; pw.y = o.y;
+                    powers.add(pw); break;
+                }
+                case O_GROUND: break;   // ground runs arrive via the segs parameter
                 case O_SAW: {
                     Haz hz = new Haz(); hz.kind = 2; hz.x = o.x; hz.y = o.y;
                     hz.w = o.variant == 1 ? 12 : 6; hz.phase = o.flip ? 1f : 0f;
@@ -1034,7 +1221,7 @@ public class GameView extends View {
     }
     void buildForPlay(int idx) {
         List<LObj> custom = loadCustomOrSeeded(idx);
-        if (custom != null) { buildRuntime(custom, idx); return; }
+        if (custom != null) { buildCustomRuntime(custom, idx, customWorldW(idx)); return; }
         List<LObj> wide = genWide(idx);
         verifyRoute(wideSegs, wide);
         buildRuntime(wide, idx, wideSegs, COLS * 5f, wideLava);
@@ -1056,6 +1243,11 @@ public class GameView extends View {
             if (loadT >= LOAD_LEN) screen = S_MAP;
         } else if (screen == S_MAP) {
             drawMap(cv);
+            // v0.5 ATTRACT: ~25s idle on the map and the game starts playing
+            // itself — the home-screen-background behaviour. Any touch ends it.
+            if (aiMode == 0 && !appsOpen && System.currentTimeMillis() - lastTouchMs > 25000) {
+                startDemo(Math.min(Math.max(unlocked - 1, 0), 19), 3);
+            }
         } else if (screen == S_LEVEL) {
             updateLevel(dt);
             drawLevel(cv);
@@ -1130,17 +1322,36 @@ public class GameView extends View {
     void updateEnemy(Enemy e, float dt, float refHx, float refHy, boolean heroPresent) {
         if (e.bubbleT > 0) e.bubbleT -= dt;
         if (e.state == 5) return;
-        if (e.state == 1) {           // shell: count down, then pop back out
+        if (e.state == 7) return;     // carried overhead by the hero: frozen
+        if (e.state == 8) {           // defeated: flips up and falls off screen
+            e.deadVy += 95f * dt;
+            e.deadDy += e.deadVy * dt;
+            if (e.deadDy > rows + 6) e.state = 5;
+            return;
+        }
+        if (e.state == 1) {           // still shell: wake timer (~12s), then pops out
             e.stateT -= dt;
             if (e.stateT <= 0) { e.state = 0; e.bubble = "!"; e.bubbleT = 0.7f; }
             return;
         }
-        if (e.state == 2) {           // shell slide
-            e.x += e.dir * 26f * dt;
+        if (e.state == 2) {           // v0.5 shell slide: rolls until stopped, not timed
+            e.x += e.dir * e.slideV * dt;
             if ((int) (time * 10) % 2 == 0) spawnDust(e.x + 2, e.surfY);
+            // bounce off solid blocks
+            for (Solid s : solids) {
+                if (e.surfY > s.y - 1.2f && e.surfY < s.y + 3.6f && e.x + 4.4f > s.x && e.x < s.x + 3f) {
+                    e.dir = e.x + 2.2f < s.x + 1.5f ? -1 : 1;
+                    e.x = e.dir < 0 ? s.x - 4.5f : s.x + 3.1f;
+                    spawnDust(e.x + 2, e.surfY);
+                }
+            }
+            // bounce off the level walls
             if (e.x < 1 || e.x > worldW - 5) { e.dir *= -1; e.x = Math.max(1, Math.min(worldW - 5, e.x)); }
-            e.stateT -= dt;
-            if (e.stateT <= 0) { e.state = 1; e.stateT = 0.8f; }
+            // a shell that slides out over a pit falls in and is gone
+            if (e.surfY >= groundY - 0.1f && !overGround(e.x + 2.2f)) {
+                e.state = 5;
+                for (int i = 0; i < 5; i++) spawnSpark(e.x + 2.2f, e.surfY - 1, 0xFF6FF5E0);
+            }
             return;
         }
         if (e.state == 4) {           // downed (bot rebooting / winged beaten)
@@ -1187,14 +1398,22 @@ public class GameView extends View {
     }
 
     void updateLevel(float dt) {
+        if (aiMode != 0) aiThink(dt);          // v0.5: the AI drives the same pad inputs
         updateAmbient(dt, hx, hy);
         if (invT > 0) invT -= dt;
         if (spawnFxT > 0) spawnFxT -= dt;
+        // ----- v0.5 power-up timers -----
+        if (starT > 0) {
+            starT -= dt;
+            if ((int) (time * 9) % 3 == 0) spawnSpark(hx + (float) (Math.random() - 0.5) * 3f, hy - (float) Math.random() * 4.5f, 0xFFFFD23F);
+            if (starT <= 0 && carrying == null) showToast("STAR SPARK GONE");
+        }
+        if (bigT > 0) bigT -= dt;
         // ----- gamepad-driven run -----
         float want = 0f;
         if (padL) want -= 1f;
         if (padR) want += 1f;
-        float MAXV = 16f;
+        float MAXV = starT > 0 ? 18.5f : 16f;   // Star Spark: slight speed boost
         if (want != 0) {
             hvx += want * 115f * dt;
             hvx = Math.max(-MAXV, Math.min(MAXV, hvx));
@@ -1235,6 +1454,9 @@ public class GameView extends View {
         hvy += (hvy < 0 ? 54f : 74f) * dt;   // v0.4.1 split gravity: gentler rise (54), snappier fall (74)
         if (hvy > 48f) hvy = 48f;            // max fall 46 -> 48
         hy += hvy * dt;
+        // v0.5 stomp-fix capture: the impact velocity + previous feet position,
+        // sampled BEFORE the floor resolution below can zero hvy on landing.
+        fallVy = hvy; fallPrevFeet = prevHy;
         float floor = overGround(hx) ? groundY : 1e9f; Plat floorPlat = null; Spring floorSpring = null;
         for (Plat pl : plats) {
             if (hx > pl.x - 1 && hx < pl.x + pl.w + 1 && pl.y >= prevHy - 0.6f && pl.y < floor) { floor = pl.y; floorPlat = pl; }
@@ -1285,10 +1507,30 @@ public class GameView extends View {
         float camTarget = Math.max(0, Math.min(Math.max(0, worldW - COLS), hx - COLS * 0.40f));
         camX += (camTarget - camX) * Math.min(1f, dt * 7f);
         if (worldW <= COLS) camX = 0f;
+        // ----- v0.5: sliding shells defeat the enemies they roll through -----
+        shellVsEnemies();
         // ----- blocks anim, coins, hazards, enemies -----
         for (CoinP cp : coinPs) {
             if (!cp.got && Math.abs(hx - cp.x) < 1.7f && hy > cp.y - 3.4f && hy < cp.y + 1.6f) {
                 cp.got = true; addCoins(1); spawnCoinPop(cp.x, cp.y - 1.4f);
+            }
+        }
+        // ----- v0.5 power-up pickups -----
+        for (Power pw : powers) {
+            if (pw.got || Math.abs(hx - pw.x) > 1.9f || hy < pw.y - 4.6f || hy > pw.y + 1.6f) continue;
+            pw.got = true;
+            if (pw.kind == PW_STAR) {
+                starT = 8f;
+                showToast("STAR SPARK! INVINCIBLE!");
+                for (int i = 0; i < 10; i++) spawnSpark(pw.x, pw.y - 1.6f, 0xFFFFD23F);
+            } else if (pw.kind == PW_HEART) {
+                if (hearts < 5) { hearts++; showToast("+1 HEART!"); }
+                else { addCoins(5); showToast("HEART FULL - +5 COINS"); }
+                for (int i = 0; i < 8; i++) spawnSpark(pw.x, pw.y - 1.6f, 0xFFE63946);
+            } else {
+                bigT = 20f;
+                showToast("POWER BERRY! BIG PAX!");
+                for (int i = 0; i < 10; i++) spawnSpark(pw.x, pw.y - 1.6f, 0xFFFF7A1C);
             }
         }
         checkHazards();
@@ -1302,13 +1544,15 @@ public class GameView extends View {
                 if (nl > unlocked && nl <= 20) { unlocked = nl; prefs.edit().putInt("unlocked", unlocked).apply(); }
             }
             for (int i = 0; i < 26; i++) spawnSpark(flagX, flagY - 6 - (i % 5), 0xFFFFD23F);
-            showToast(testMode ? "TEST CLEAR! +10 COINS" : "LEVEL CLEAR! +10 COINS");
+            showToast(aiMode == 1 ? "AUTO CLEAR!" : testMode ? "TEST CLEAR! +10 COINS" : "LEVEL CLEAR! +10 COINS");
         }
         if (levelDone) {
             doneT += dt;
             if (doneT > 1.8f) {
                 levelDone = false;
-                if (testMode) { testMode = false; enterEditor(editLevel); }
+                if (aiMode >= 2) advanceDemo();                          // demo/attract: rotate on
+                else if (aiMode == 1) { aiMode = 0; testMode = false; enterEditor(editLevel); }  // watch: back to builder
+                else if (testMode) { testMode = false; enterEditor(editLevel); }
                 else screen = S_MAP;
             }
         }
@@ -1334,11 +1578,18 @@ public class GameView extends View {
      *  brief invincibility and a camera snap. 0 hearts = full level restart. */
     void pitFall() {
         hearts--;
+        dropCarriedShell(lastSafeX, lastSafeY);
+        if (aiMode != 0) {   // v0.5 AI learning: remember this pit, count the fail
+            aiFails++;
+            for (float[] sg : groundSegs) {
+                if (lastSafeX >= sg[0] - 0.5f && lastSafeX <= sg[1] + 0.5f) { aiDeathPits.add(sg[1]); break; }
+            }
+        }
         for (int i = 0; i < 8; i++) spawnSpark(lastSafeX, lastSafeY - 2.4f, 0xFFE63946);
         if (hearts <= 0) {
             showToast("DOWN THE PIT! TRY AGAIN");
             hearts = 3;
-            if (testMode) buildRuntime(edObjs, curLevel);
+            if (testMode && aiMode < 2) buildCustomRuntime(edObjs, curLevel, edWorldW);   // editor TEST/WATCH
             else buildForPlay(curLevel);
             return;
         }
@@ -1352,18 +1603,247 @@ public class GameView extends View {
 
     void heroHurt(float fromX) {
         if (invT > 0 || levelDone) return;
+        if (starT > 0) return;                       // Star Spark: untouchable
+        dropCarriedShell(hx, hy);                    // damage drops a carried shell
+        if (bigT > 0) {                              // Power Berry: shrink, no heart lost
+            bigT = 0f;
+            invT = 1.2f;
+            hvx = hx < fromX ? -8f : 8f;
+            hvy = -11f; hOnGround = false;
+            showToast("SHRUNK! BERRY GONE");
+            for (int i = 0; i < 8; i++) spawnSpark(hx, hy - 2.4f, 0xFFFF7A1C);
+            return;
+        }
         hearts--;
+        if (aiMode != 0) aiHurtSpots.add(hx);        // v0.5 AI learning: remember the spot
         invT = 1.2f;
         hvx = hx < fromX ? -11f : 11f;
         hvy = -13f; hOnGround = false;
         for (int i = 0; i < 8; i++) spawnSpark(hx, hy - 2.4f, 0xFFE63946);
         if (hearts <= 0) {
+            if (aiMode != 0) aiFails++;
             showToast("OUCH! TRY AGAIN");
             hearts = 3;
-            if (testMode) buildRuntime(edObjs, curLevel);
+            if (testMode && aiMode < 2) buildCustomRuntime(edObjs, curLevel, edWorldW);
             else buildForPlay(curLevel);
         } else {
             showToast("OUCH! " + hearts + (hearts == 1 ? " HEART" : " HEARTS") + " LEFT");
+        }
+    }
+
+    // ================= v0.5 AUTO-PLAY (AI DRIVER) =================
+    /** The AI plays through the SAME inputs as the player: it sets padL/padR/
+     *  padD and calls pressJump()/releaseJump(), so physics are identical and
+     *  there is no cheating (no teleporting, no flying — the only "respawns"
+     *  are the game's own pit-fall / hurt rules). It is a HEURISTIC controller
+     *  re-evaluated ~10x/sec from live world state: run toward the flag, jump
+     *  gaps with speed-based timing, board ferries, hop springs, climb stairs,
+     *  stomp or leap enemies, and learn from its own failures within the run
+     *  (recorded pit falls -> jump earlier; recorded hurt spots -> leap over
+     *  instead of stomping). */
+    void aiThink(float dt) {
+        // fail limit: 3 failed attempts ends a WATCH, rotates a DEMO onward
+        if (aiFails >= 3) {
+            if (aiMode == 1) {
+                aiMode = 0; testMode = false;
+                showToast("AUTO STUCK - WATCH ENDED");
+                enterEditor(editLevel);
+            } else {
+                showToast("DEMO - MOVING ON");
+                advanceDemo();
+            }
+            return;
+        }
+        aiThinkT -= dt;
+        // stuck sampling runs every frame so the timers stay honest
+        aiSampleT += dt;
+        if (aiSampleT >= 0.5f) {
+            aiSampleT = 0f;
+            if (hOnGround && Math.abs(hx - aiLastX) < 0.4f) aiStuckT += 0.5f;
+            else aiStuckT = 0f;
+            aiLastX = hx;
+        }
+        if (aiThinkT > 0) return;
+        aiThinkT = 0.1f;
+        aiDecide();
+    }
+
+    float[] segAt(float x) {
+        for (float[] sg : groundSegs) if (x >= sg[0] - 0.3f && x <= sg[1] + 0.3f) return sg;
+        return null;
+    }
+    float nextSegStart(float afterX) {
+        float best = worldW;
+        for (float[] sg : groundSegs) if (sg[0] > afterX + 0.3f && sg[0] < best) best = sg[0];
+        return best;
+    }
+    boolean aiDiedAtPit(float pitStart) {
+        for (float ps : aiDeathPits) if (Math.abs(ps - pitStart) < 1.5f) return true;
+        return false;
+    }
+    boolean aiHurtNear(float x) {
+        for (float hs : aiHurtSpots) if (Math.abs(hs - x) < 4.5f) return true;
+        return false;
+    }
+    Plat platOverGap(float g0, float g1) {
+        for (Plat pl : plats) {
+            if (pl.ghost) continue;
+            if (pl.x + pl.w > g0 - 0.5f && pl.x < g1 + 0.5f && pl.y > groundY - 6.8f && pl.y < groundY - 0.4f) return pl;
+        }
+        return null;
+    }
+    boolean landingClear(float x0, float x1) {
+        if (!overGround((x0 + x1) / 2f)) return false;
+        for (Enemy e : enemies) {
+            if (e.state == 0 || e.state == 6) {
+                float ef = e.feetY(time);
+                if (ef > groundY - 2.5f && e.x + 4.4f > x0 && e.x < x1) return false;
+            }
+        }
+        for (Haz hz : hazards) if (hz.kind == 0 && hz.x + hz.w > x0 && hz.x < x1 && hz.y > groundY - 1.5f) return false;
+        return true;
+    }
+
+    void aiDecide() {
+        boolean goR = true, goL = false, jump = false, full = true;
+        float front = hx + 1.2f;
+        if (hOnGround) {
+            aiHoldFull = false;
+            float[] seg = segAt(hx);
+            // ---- on a platform over a pit: get back to solid ground ----
+            if (standPlat != null && !standPlat.ghost && hy < groundY - 0.6f && !overGround(hx)) {
+                Plat pl = standPlat;
+                if (pl.dyn == 1 || pl.dyn == 2) {
+                    // ferry: ride until the far segment is within a step, then go
+                    float gEnd = nextSegStart(pl.x);
+                    if (pl.x + pl.w >= gEnd - 0.6f) { jump = true; full = true; }
+                    else { goR = hx < pl.x + pl.w / 2f - 0.5f; goL = hx > pl.x + pl.w / 2f + 1.5f; }
+                } else if (pl.x + pl.w - hx < 3.6f) { jump = true; full = true; }   // chain plat: hop off the end
+            }
+            // ---- on stairs (ghost steps): hop up each step ----
+            if (standPlat != null && standPlat.ghost && hy > groundY - 3.3f && hy < groundY - 0.2f) {
+                jump = true; full = false;
+            }
+            // ---- gap ahead on the ground ----
+            if (seg != null && standPlat == null) {
+                float gapStart = seg[1], gapEnd = nextSegStart(gapStart);
+                float dist = gapStart - hx;
+                if (gapEnd > gapStart + 0.5f && dist < 30f && dist > -2f) {
+                    Plat aid = platOverGap(gapStart, gapEnd);
+                    Spring spr = null;
+                    for (Spring s : springs) if (Math.abs(s.y - groundY) < 0.6f && s.x > gapStart - 7f && s.x < gapStart + 1f) spr = s;
+                    if (spr != null && dist > 3.4f) {
+                        // hop ONTO the spring pad; the bounce does the crossing
+                        if (spr.x + 1.5f - hx < 5.5f && spr.x + 1.5f - hx > 0f) { jump = true; full = false; }
+                    } else if (aid != null && (aid.dyn == 1 || aid.dyn == 2)) {
+                        // ferry: wait at the edge until it comes within boarding range
+                        if (dist < 4.2f && aid.x > gapStart + 1.2f) { goR = false; }
+                    } else if (dist <= (aiDiedAtPit(gapStart) ? 4.4f : 2.1f) && dist > -0.5f) {
+                        jump = true; full = true;   // plain pit or chain/bridge: full-speed jump at the edge
+                    }
+                }
+            }
+            // ---- enemies ahead on our level ----
+            for (Enemy e : enemies) {
+                if (e.state != 0 && e.state != 6) continue;
+                float ef = e.feetY(time);
+                if (Math.abs(ef - hy) > 2.6f) continue;
+                float d = (e.x + 2.2f) - hx;
+                if (d < 0.5f || d > 9.5f) continue;
+                boolean risky = e.kind == EK_SPIKY || (e.kind == EK_BOT && e.state == 3) || aiHurtNear(e.x + 2.2f);
+                if (risky) {
+                    if (d < 6f) { jump = true; full = true; }              // leap clean over it
+                } else if (landingClear(hx + 11f, hx + 17f)) {
+                    if (d < 6f) { jump = true; full = true; }              // safer to fly over
+                } else if (d < 4.4f) {
+                    jump = true; full = false;                             // short hop: stomp it
+                }
+                break;
+            }
+            // ---- solid blocks / stairs bases in the way ----
+            for (Solid s : solids) {
+                if (s.x - front > 0.2f && s.x - front < 4.2f && hy > s.y - 0.4f && hy - 4.4f < s.y + 3f) { jump = true; full = false; break; }
+            }
+            for (LObj s : structs) {
+                if (s.type == O_STAIRS && !s.flip && s.x - front > 0.2f && s.x - front < 4.2f && Math.abs(s.y - hy) < 1.2f) { jump = true; full = false; break; }
+            }
+            // ---- stuck recovery: hop, then back up and take a running jump ----
+            if (aiStuckT > 4.5f) { goL = true; goR = false; }
+            else if (aiStuckT > 2.5f) { jump = true; full = true; }
+        } else {
+            // ---- airborne: steer to the landing, manage jump height ----
+            goR = true;
+            if (aiHoldFull) {
+                if (hvy > 3f) releaseJump();          // past the apex: let it fall
+            } else if (jumpHeld) {
+                releaseJump();                        // short hops cut early
+            }
+            // overshoot guard: a narrow target platform is already under us
+            if (standPlat == null && hvy > 6f) {
+                for (Plat pl : plats) {
+                    if (pl.ghost || pl.dyn != 0) continue;
+                    if (hy < pl.y && pl.y - hy < 4f && hx > pl.x + pl.w - 0.5f && hx < pl.x + pl.w + 3f) { goL = true; goR = false; }
+                }
+            }
+        }
+        padL = goL; padR = goR && !goL; padD = false;
+        if (jump) { pressJump(); aiHoldFull = full; }
+    }
+
+    /** Start the builder WATCH: auto-play the editor's current objects. */
+    void startWatch() {
+        buildCustomRuntime(snapshotObjs(), editLevel, edWorldW);
+        hearts = 3;
+        testMode = true;
+        aiMode = 1; aiFails = 0; aiStuckT = 0f; aiLastX = hx;
+        aiDeathPits.clear(); aiHurtSpots.clear();
+        screen = S_LEVEL;
+        showToast("AUTO-PLAY: WATCHING YOUR LEVEL");
+    }
+
+    /** Start a DEMO/ATTRACT session at a level (coins snapshotted, restored at the end). */
+    void startDemo(int idx, int mode) {
+        aiCoinsSave = coins;
+        aiMode = mode;
+        demoMode = true;
+        aiFails = 0; aiStuckT = 0f;
+        aiDeathPits.clear(); aiHurtSpots.clear();
+        buildForPlay(idx);
+        hearts = 3;
+        testMode = true;         // no unlocks during a demo
+        aiLastX = hx;
+        screen = S_LEVEL;
+        showToast(mode == 3 ? "ATTRACT MODE - TOUCH TO PLAY" : "DEMO - TOUCH TO PLAY");
+    }
+
+    /** Demo rotation: restore the coin snapshot, reset per-level learning, next level. */
+    void advanceDemo() {
+        coins = aiCoinsSave;
+        prefs.edit().putInt("coins", coins).apply();
+        int nx = (curLevel + 1) % 20;
+        aiFails = 0; aiStuckT = 0f;
+        aiDeathPits.clear(); aiHurtSpots.clear();
+        buildForPlay(nx);
+        hearts = 3;
+        testMode = true; demoMode = true;
+        aiLastX = hx;
+        screen = S_LEVEL;
+        showToast("DEMO - LEVEL " + (nx + 1) + " " + LEVELS[nx].name.toUpperCase(Locale.US));
+    }
+
+    /** Any touch (or Back) ends an auto-play session immediately. */
+    void exitAi() {
+        if (aiMode == 1) {
+            aiMode = 0; testMode = false;
+            enterEditor(editLevel);
+            showToast("WATCH STOPPED");
+        } else if (aiMode >= 2) {
+            aiMode = 0; demoMode = false; testMode = false;
+            coins = aiCoinsSave;
+            prefs.edit().putInt("coins", coins).apply();
+            clearPad();
+            screen = S_MAP;
+            showToast("DEMO OVER - YOUR TURN!");
         }
     }
 
@@ -1389,29 +1869,53 @@ public class GameView extends View {
     boolean ventWarning(Haz hz) { float c = (time + hz.phase) % 2.6f; return c >= 2.15f; }
     float sawCenterX(Haz hz) { return hz.x + 1.5f + ping01(time * 0.22f + hz.phase) * hz.w; }
 
+    /** v0.5 contact rules. THE STOMP-DAMAGE FIX: the old test read hvy AFTER
+     *  the floor resolution in updateLevel had already zeroed it on a ground
+     *  landing (and prevHy could tunnel past a 1.1-cell tolerance at high fall
+     *  speeds / long frames), so clean top landings hurt. The stomp test now
+     *  uses fallVy / fallPrevFeet — the impact velocity and the feet position
+     *  at the START of the impact frame, captured before the floor runs — and
+     *  asks: was he falling, and were his feet at/above the enemy's upper
+     *  third when the frame began? Generous on purpose: a clean top landing
+     *  NEVER hurts, for every stompable kind. */
     void checkEnemyContacts() {
-        if (invT > 0 || levelDone) return;
+        if (levelDone) return;
+        if (invT > 0 && starT <= 0) return;
         List<Enemy> snapshot = new ArrayList<>(enemies);   // heroHurt may rebuild the level mid-check
         for (Enemy e : snapshot) {
-            if (e.state == 5 || e.state == 4) continue;              // gone / downed: harmless
+            if (e.state == 5 || e.state == 4 || e.state == 7 || e.state == 8) continue;   // gone/downed/carried/flipping
             float eL = e.x, eR = e.x + 4.4f, eFeet = e.feetY(time), eTop = eFeet - 3.7f;
             if (hx + 1.2f < eL + 0.3f || hx - 1.2f > eR - 0.3f) continue;
-            if (hy < eTop - 0.4f || hy - 4.4f > eFeet + 0.3f) continue;
-            boolean stomp = hvy > 1f && prevHy <= eTop + 1.1f;
-            if (e.state == 1) {                                        // shell: stomp or touch kicks it sliding
-                if (stomp) { e.state = 2; e.stateT = 1.6f; e.dir = hFace ? 1 : -1; e.bubble = "GO!"; e.bubbleT = 0.8f; hvy = -12f; }
-                else { e.state = 2; e.stateT = 1.6f; e.dir = hx < e.x + 2.2f ? 1 : -1; spawnDust(e.x + 2, e.surfY); }
+            if (hy < eTop - 0.9f || hy - 4.4f > eFeet + 0.3f) continue;
+            boolean stomp = fallVy > 0.5f && fallPrevFeet <= eTop + 1.7f;
+            // ----- Star Spark: touch defeats (still shells get kicked instead) -----
+            if (starT > 0) {
+                if (e.state == 1) kickShell(e, hx < e.x + 2.2f ? 1 : -1);
+                else defeatEnemy(e);
                 continue;
             }
-            if (e.state == 2) { heroHurt(e.x + 2.2f); return; }        // sliding shell hurts
+            if (e.state == 1) {                                        // still shell: stomp or walk-in KICKS it
+                if (stomp) { kickShell(e, hFace ? 1 : -1); e.bubble = "GO!"; e.bubbleT = 0.8f; hvy = -12f; }
+                else kickShell(e, hx < e.x + 2.2f ? 1 : -1);
+                continue;
+            }
+            if (e.state == 2) {                                        // sliding shell
+                if (stomp) {           // stomp STOPS it dead — never hurts from the top
+                    e.state = 1; e.stateT = 12f; hvy = -12f;
+                    e.bubble = "STOP!"; e.bubbleT = 0.7f;
+                    spawnDust(e.x + 2, e.surfY);
+                } else { heroHurt(e.x + 2.2f); return; }               // side contact hurts (classic)
+                continue;
+            }
             if (e.kind == EK_SPIKY) {
                 if (stomp) { hvy = -13f; hvx = hx < e.x + 2.2f ? -8f : 8f; e.bubble = "CLANG!"; e.bubbleT = 0.8f; spawnSpark(hx, eTop, 0xFFFFD23F); }
                 else { heroHurt(e.x + 2.2f); return; }
                 continue;
             }
             if (e.kind == EK_BOT) {
-                if (e.state == 3) {                                    // spikes out: stomp bounces, side hurts
-                    if (stomp) { hvy = -13f; e.bubble = "CLANG!"; e.bubbleT = 0.8f; }
+                if (e.state == 3) {                                    // paused, spikes out
+                    if (stomp && bigT > 0) { defeatEnemy(e); hvy = -13f; }        // BIG stomp crushes it anyway
+                    else if (stomp) { hvy = -13f; e.bubble = "CLANG!"; e.bubbleT = 0.8f; }
                     else { heroHurt(e.x + 2.2f); return; }
                 } else if (stomp) {                                    // moving bot: stomp powers it down
                     e.state = 4; e.stateT = 3f; e.bubble = "ZZT..."; e.bubbleT = 1f; hvy = -13f; addCoins(1);
@@ -1419,19 +1923,82 @@ public class GameView extends View {
                 } else { heroHurt(e.x + 2.2f); return; }
                 continue;
             }
-            if (e.kind == EK_WINGED) {
-                if (stomp) {
-                    e.state = 5; hvy = -13f; addCoins(1);
-                    for (int i = 0; i < 10; i++) spawnSpark(e.x + 2.2f, eFeet - 2, 0xFFFF9F1C);
-                } else { heroHurt(e.x + 2.2f); return; }
-                continue;
-            }
-            // walker / speeder / hopper / charger
+            // turtle family (walker / speeder / hopper / winged / charger):
+            // a stomp flips it into its shell and it STAYS there — no flying.
             if (stomp) {
-                e.state = 1; e.stateT = 3f; e.bubble = "!"; e.bubbleT = 0.9f; hvy = -13f;
+                if (e.kind == EK_WINGED) e.surfY = eFeet;              // shelled where it flew
+                e.state = 1; e.stateT = 12f; e.bubble = "!"; e.bubbleT = 0.9f; hvy = -13f;
                 for (int i = 0; i < 4; i++) spawnDust(e.x + 2 + (i - 1.5f), e.surfY);
             } else { heroHurt(e.x + 2.2f); return; }
         }
+    }
+
+    /** Send a still shell sliding (kick speed 26). */
+    void kickShell(Enemy e, float dir) {
+        e.state = 2; e.slideV = 26f; e.dir = dir;
+        spawnDust(e.x + 2, e.surfY);
+    }
+
+    /** v0.5: B button shell handling. Carrying -> THROW (slide at 30 in the
+     *  facing direction). Next to a still shell -> PICK UP (carried overhead).
+     *  Returns true when the press was consumed by a shell action. */
+    boolean tryShellB() {
+        if (carrying != null) {
+            Enemy e = carrying; carrying = null;
+            e.state = 2; e.slideV = 30f; e.dir = hFace ? 1 : -1;
+            e.surfY = hy;
+            e.x = hFace ? hx + 1.2f : hx - 5.6f;
+            e.bubble = "THROW!"; e.bubbleT = 0.7f;
+            spawnDust(e.x + 2, e.surfY);
+            return true;
+        }
+        for (Enemy e : enemies) {
+            if (e.state != 1) continue;
+            if (Math.abs((e.x + 2.2f) - hx) < 4.4f && Math.abs(e.surfY - hy) < 3.4f) {
+                e.state = 7; carrying = e;
+                e.bubble = "GOT IT!"; e.bubbleT = 0.7f;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** v0.5: defeat an enemy — it flips over and falls off the screen, +1 coin.
+     *  Used by sliding shells, the Star Spark, and big stomps on a paused Gear-Bot. */
+    void defeatEnemy(Enemy e) {
+        if (e.state == 5 || e.state == 8) return;
+        if (carrying == e) carrying = null;
+        e.state = 8; e.deadVy = -23f; e.deadDy = 0f;
+        addCoins(1);
+        spawnCoinPop(e.x + 2.2f, e.feetY(time) - 4.2f);
+        for (int i = 0; i < 6; i++) spawnSpark(e.x + 2.2f, e.feetY(time) - 2f, 0xFFFF9F1C);
+    }
+
+    /** v0.5: a SLIDING shell rolls through other enemies: active ones are
+     *  defeated (flip off, +1 coin each), still shells get kicked onward. */
+    void shellVsEnemies() {
+        for (Enemy s : enemies) {
+            if (s.state != 2) continue;
+            for (Enemy o : enemies) {
+                if (o == s || o.state == 5 || o.state == 7 || o.state == 8) continue;
+                if (Math.abs((o.x + 2.2f) - (s.x + 2.2f)) > 4.3f) continue;
+                if (Math.abs(o.feetY(time) - s.surfY) > 3.2f) continue;
+                if (o.state == 1) {   // chain-kick a still shell
+                    o.state = 2; o.slideV = 26f; o.dir = s.dir;
+                    spawnDust(o.x + 2, o.surfY);
+                } else {
+                    defeatEnemy(o);
+                }
+            }
+        }
+    }
+
+    /** Drop a carried shell at the hero's feet (damage / pit fall). */
+    void dropCarriedShell(float atX, float atY) {
+        if (carrying == null) return;
+        carrying.state = 1; carrying.stateT = 12f;
+        carrying.x = atX - 2.2f; carrying.surfY = atY;
+        carrying = null;
     }
 
     void bumpBlock(Block b) {
@@ -1468,6 +2035,11 @@ public class GameView extends View {
     @Override public boolean onTouchEvent(MotionEvent e) {
         int act = e.getActionMasked();
         int idx = e.getActionIndex();
+        lastTouchMs = System.currentTimeMillis();          // attract idle timer
+        if (aiMode != 0 && screen == S_LEVEL && act == MotionEvent.ACTION_DOWN) {
+            exitAi();                                       // any touch ends auto-play
+            return true;
+        }
         if (screen == S_LEVEL && !appsOpen) return touchPlay(e, act, idx);
         if (screen == S_EDIT && !appsOpen) return touchEditor(e, act, idx);
         // LOAD / MAP / overlay: single-pointer handling
@@ -1508,7 +2080,12 @@ public class GameView extends View {
                 if (padDown.contains(x, y)) { ptrDown = id; padD = true; return true; }
                 if (padJump.contains(x, y)) { ptrJump = id; padJ = true; pressJump(); return true; }
                 if (padUp.contains(x, y)) { ptrUp = id; padU = true; pressJump(); return true; }
-                if (padB.contains(x, y)) { ptrB = id; padBDown = true; return true; }
+                if (padB.contains(x, y)) {
+                    // v0.5: B picks up / throws a shell when one is in reach;
+                    // the press is consumed then — otherwise B is fast-fall.
+                    if (tryShellB()) { ptrB = id; return true; }
+                    ptrB = id; padBDown = true; return true;
+                }
                 if (id == 0 || downT == 0) { downX = x; downY = y; downT = System.currentTimeMillis(); dragged = false; }
                 return true;
             }
@@ -1606,10 +2183,10 @@ public class GameView extends View {
             if (e.kind == EK_SPIKY) { e.bubble = "OUCH!"; e.bubbleT = 0.9f; return; }
             if (e.kind == EK_BOT) { e.bubble = "CLANK!"; e.bubbleT = 0.9f; return; }
             if (e.kind == EK_WINGED) { e.bubble = "HEY!"; e.bubbleT = 0.9f; return; }
-            e.state = 1; e.stateT = 3f; e.bubble = "HEY!"; e.bubbleT = 1.1f;
+            e.state = 1; e.stateT = 12f; e.bubble = "HEY!"; e.bubbleT = 1.1f;
             spawnDust(e.x + 2, e.surfY);
         } else if (e.state == 1) {
-            e.state = 2; e.stateT = 1.6f; e.dir = hFace ? 1 : -1; e.bubble = "WHOA!"; e.bubbleT = 0.9f;
+            kickShell(e, hFace ? 1 : -1); e.bubble = "WHOA!"; e.bubbleT = 0.9f;
         } else if (e.state == 3) { e.bubble = "CLANK!"; e.bubbleT = 0.8f; }
         else if (e.state == 4) { e.bubble = "ZZT..."; e.bubbleT = 0.8f; }
     }
@@ -1618,6 +2195,7 @@ public class GameView extends View {
         if (btnHome.contains(x, y)) { host.requestHomeRole(); showToast("PICK SUPER NEXUS AS HOME"); return; }
         if (btnAppsMap.contains(x, y)) { appsOpen = true; appScroll = 0; return; }
         if (btnBuild.contains(x, y)) { enterEditor(Math.min(Math.max(curLevel, 0), 19)); return; }
+        if (btnDemo.contains(x, y)) { startDemo(Math.min(Math.max(unlocked - 1, 0), 19), 2); return; }
         for (int i = 0; i < 20; i++) {
             float ddx = x - nodeX[i], ddy = y - nodeY[i];
             if (ddx * ddx + ddy * ddy <= (C * 2.6f) * (C * 2.6f)) {
@@ -1646,6 +2224,7 @@ public class GameView extends View {
     /** Back: close overlay / dialog, level -> map (or editor in test), editor -> exit flow. */
     boolean onBack() {
         if (appsOpen) { appsOpen = false; return true; }
+        if (aiMode != 0 && screen == S_LEVEL) { exitAi(); return true; }   // v0.5: Back ends auto-play too
         if (screen == S_LEVEL) {
             clearPad();
             if (testMode) { testMode = false; enterEditor(editLevel); }
@@ -1661,20 +2240,31 @@ public class GameView extends View {
     }
 
     // ================= EDITOR =================
+    /** v0.5: the builder edits the FULL wide layout. No genuine custom ->
+     *  the wide seeded layout as objects (incl. O_GROUND runs). A v1 legacy
+     *  custom opens as its single-screen self (edWorldW = COLS). */
     void enterEditor(int idx) {
         editLevel = idx;
         List<LObj> custom = loadCustomOrSeeded(idx);
         edObjs.clear();
-        for (LObj o : (custom != null ? custom : genSeeded(idx))) edObjs.add(o.copy());
+        if (custom != null) {
+            for (LObj o : custom) edObjs.add(o.copy());
+            edWorldW = customWorldW(idx);
+        } else {
+            for (LObj o : wideSeededObjs(idx)) edObjs.add(o.copy());
+            edWorldW = COLS * 5f;
+        }
         undoStack.clear();
         edSel = -1; edDirty = false; modal = null;
         dragMode = 0; armedLib = null; armedApp = null;
-        trayOpen = true; trayAnim = 1f;
-        buildRuntime(edObjs, editLevel);
+        trayOpen = false; trayAnim = 0f;
+        edCamX = 0f; edPanDir = 0; miniDrag = false;
+        editorRebuild();
         screen = S_EDIT;
     }
 
-    void editorRebuild() { buildRuntime(edObjs, editLevel); }
+    void editorRebuild() { buildCustomRuntime(edObjs, editLevel, edWorldW); }
+    float clampEdCam(float v) { return Math.max(0, Math.min(Math.max(0, edWorldW - COLS), v)); }
 
     List<LObj> snapshotObjs() {
         List<LObj> s = new ArrayList<>();
@@ -1714,6 +2304,8 @@ public class GameView extends View {
             case O_COIN: return new float[]{o.x - 1.1f, o.y - 1.1f, 2.2f, 2.2f};
             case O_FLAG: return new float[]{o.x - 1f, o.y - 11.8f, 5.4f, 11.8f};
             case O_START: return new float[]{o.x - 1.6f, o.y - 5f, 3.2f, 5f};
+            case O_STAR: case O_HEART: case O_BERRY: return new float[]{o.x - 1.6f, o.y - 3.6f, 3.2f, 3.6f};
+            case O_GROUND: return new float[]{o.x, o.y - 1.4f, o.w, 2.8f};
         }
         return new float[]{o.x, o.y, 2, 2};
     }
@@ -1728,6 +2320,8 @@ public class GameView extends View {
             case O_FLAG: return new float[]{1, 0};
             case O_START: return new float[]{0, 0};
             case O_ENEMY: return new float[]{2.2f, 0};
+            case O_STAR: case O_HEART: case O_BERRY: return new float[]{0, 0};
+            case O_GROUND: return new float[]{o.w / 2f, 0};
             default: return new float[]{o.w / 2f, 0};
         }
     }
@@ -1740,9 +2334,9 @@ public class GameView extends View {
     }
     boolean resizable(LObj o) {
         return o.type == O_PLAT || o.type == O_MOVING || o.type == O_CONVEYOR
-                || o.type == O_SPIKES || o.type == O_LAVA || o.type == O_SLOPE;
+                || o.type == O_SPIKES || o.type == O_LAVA || o.type == O_SLOPE || o.type == O_GROUND;
     }
-    int maxW(LObj o) { return o.type == O_SPIKES ? 4 : 14; }
+    int maxW(LObj o) { return o.type == O_SPIKES ? 4 : o.type == O_GROUND ? 120 : 14; }
     boolean hasVariant(LObj o) {
         return o.type == O_PLAT || o.type == O_MOVING || o.type == O_CONVEYOR
                 || o.type == O_SAW || o.type == O_DECOR || o.type == O_ENEMY;
@@ -1775,17 +2369,19 @@ public class GameView extends View {
     }
 
     void saveEditor() {
-        // v0.4.1: never write a custom file for a layout that is still the
-        // seeded default (opening / TEST / exiting clean never reaches here,
-        // and SAVE with no real edits must not create one either — such a file
-        // would shadow the wide seeded level in play). Any stale file goes.
-        if (isSeededEquivalent(editLevel, edObjs)) {
+        // v0.4.1/v0.5: never write a custom file for a layout that is still
+        // the seeded default (wide check on wide levels, legacy anchor check
+        // on legacy ones). Any stale file goes.
+        boolean seededCopy = edWorldW > COLS
+                ? isWideSeededEquivalent(editLevel, edObjs)
+                : isSeededEquivalent(editLevel, edObjs);
+        if (seededCopy) {
             deleteCustom(editLevel);
             edDirty = false;
             showToast("SAME AS DEFAULT - NO CUSTOM SAVED");
             return;
         }
-        if (saveCustom(editLevel, edObjs)) { edDirty = false; showToast("LEVEL " + (editLevel + 1) + " SAVED!"); }
+        if (saveCustom(editLevel, edObjs, edWorldW)) { edDirty = false; showToast("LEVEL " + (editLevel + 1) + " SAVED!"); }
         else showToast("SAVE FAILED");
     }
     void tryExitEditor() {
@@ -1793,38 +2389,119 @@ public class GameView extends View {
         else { screen = S_MAP; }
     }
     void testEditor() {
-        buildRuntime(snapshotObjs(), editLevel);
+        buildCustomRuntime(snapshotObjs(), editLevel, edWorldW);
         hearts = 3;
         testMode = true;
         screen = S_LEVEL;
         showToast("TEST MODE - CLEARING WON'T UNLOCK");
     }
 
-    // ---- editor geometry (computed in draw, reused by touch) ----
-    float trayTop() { return H - trayH() * trayAnim; }
-    float trayH() { return Math.max(C * 9.6f, deckH * 0.94f); }   // fills the reserved deck space
-    float tabH() { return C * 2.3f; }
-    float itemBox() { return C * 5.6f; }
+    // ---- v0.5 editor geometry: ONE layout pass shared by draw + touch ----
+    float edContentY = 0f;      // px: top of the deck content area (tabs / buttons)
+    float edItemBox = 0f;       // px: tray item box size, fitted to the deck
+    void layoutEditor() {
+        // top band INSIDE the viewport, below a safety margin, buttons >= C*3.2
+        float ty = C * 1.85f, bh = C * 3.2f;
+        edBtnPrev.set(C * 0.7f, ty, C * 0.7f + C * 3.4f, ty + bh);
+        String title = (editLevel + 1) + " " + LEVELS[editLevel].name.toUpperCase(Locale.US) + (customSet.contains(editLevel) ? " *" : "");
+        tp.setTextSize(C * 1.28f);
+        float tw = tp.measureText(title);
+        float nx = C * 4.6f + tw + C * 0.7f;
+        edBtnNext.set(nx, ty, nx + C * 3.4f, ty + bh);
+        edBtnUndo.set(W - C * 13.1f, ty, W - C * 7.3f, ty + bh);
+        edBtnReset.set(W - C * 6.9f, ty, W - C * 0.7f, ty + bh);
+        // deck: pan buttons + minimap row
+        float py = viewH + C * 0.55f, ph = C * 2.6f;
+        edBtnPanL.set(C * 0.6f, py, C * 0.6f + C * 4.4f, py + ph);
+        edBtnPanR.set(W - C * 5.0f, py, W - C * 0.6f, py + ph);
+        edMini.set(C * 5.6f, py, W - C * 5.6f, py + ph);
+        edContentY = viewH + C * 5.0f;
+        float r1 = edContentY + C * 0.3f, r2 = r1 + C * 4.4f, bhh = C * 3.6f;
+        if (!trayOpen && edSel >= 0 && edSel < edObjs.size()) {
+            // selection actions row (7 big buttons) + library/test/watch row
+            float bwA = (W - C * 1.2f - 6 * C * 0.45f) / 7f;
+            RectF[] tb = {tbDel, tbFlip, tbVar, tbDup, tbWm, tbWp, edBtnDone};
+            for (int i = 0; i < 7; i++) tb[i].set(C * 0.6f + i * (bwA + C * 0.45f), r1, C * 0.6f + i * (bwA + C * 0.45f) + bwA, r1 + bhh);
+            LObj selO = edObjs.get(edSel);
+            if (!hasVariant(selO)) tbVar.set(0, 0, 0, 0);
+            if (!resizable(selO)) { tbWm.set(0, 0, 0, 0); tbWp.set(0, 0, 0, 0); }
+            edBtnLib.set(C * 0.6f, r2, W * 0.45f, r2 + bhh);
+            edBtnTest.set(W * 0.45f + C * 0.5f, r2, W * 0.72f, r2 + bhh);
+            edBtnWatch.set(W * 0.72f + C * 0.5f, r2, W - C * 0.6f, r2 + bhh);
+        } else if (!trayOpen) {
+            edBtnLib.set(C * 0.6f, r1, W * 0.45f, r1 + bhh);
+            edBtnTest.set(W * 0.45f + C * 0.5f, r1, W * 0.72f, r1 + bhh);
+            edBtnWatch.set(W * 0.72f + C * 0.5f, r1, W - C * 0.6f, r1 + bhh);
+            edBtnSave.set(C * 0.6f, r2, W / 2f - C * 0.3f, r2 + bhh);
+            edBtnExit.set(W / 2f + C * 0.3f, r2, W - C * 0.6f, r2 + bhh);
+        }
+        // tray: CLOSE lives in the tray header (tabs row), always reachable
+        edBtnLibClose.set(W - C * 9.3f, edContentY, W - C * 0.6f, edContentY + C * 3.2f);
+        float stripH = H - C * 0.5f - (edContentY + tabH() + C * 0.4f);
+        edItemBox = Math.max(C * 3.4f, Math.min(C * 5.6f, stripH - C * 1.5f));
+    }
+    float trayTop() { return edContentY; }
+    float tabH() { return C * 3.2f; }
+    float itemBox() { return edItemBox > 0 ? edItemBox : C * 5.6f; }
+    float miniToCam(float px) {
+        float frac = (px - edMini.left) / Math.max(1f, edMini.width());
+        return clampEdCam(frac * edWorldW - COLS / 2f);
+    }
+    String edHint() {
+        if (armedApp != null) return armedApp.label.toUpperCase(Locale.US) + " ARMED - TAP THE LEVEL TO PLACE IT";
+        if (armedLib != null) return armedLib.name + " ARMED - TAP THE LEVEL TO PLACE IT";
+        if (edSel >= 0 && edSel < edObjs.size()) return "DRAG TO MOVE IT - EDIT WITH THE BUTTONS BELOW";
+        if (trayOpen) return "TAP AN ITEM TO ARM IT, THEN TAP THE LEVEL - OR DRAG IT OUT";
+        return "TAP AN OBJECT TO SELECT IT - OPEN THE LIBRARY TO ADD MORE";
+    }
 
+    /** v0.5 editor touch: layoutEditor() is the single source of geometry.
+     *  Top band, pan buttons, minimap, deck buttons, tray — then the canvas
+     *  in WORLD coordinates (screen + edCamX). */
     boolean touchEditor(MotionEvent e, int act, int idx) {
         float x = e.getX(idx), y = e.getY(idx);
+        layoutEditor();
         switch (act) {
             case MotionEvent.ACTION_DOWN: {
                 downX = x; downY = y; downT = System.currentTimeMillis(); dragged = false; dragMoved = false;
                 if (modal != null) return true;
-                // top bar
-                if (edBtnSave.contains(x, y)) { saveEditor(); return true; }
-                if (edBtnTest.contains(x, y)) { testEditor(); return true; }
+                // top band (inside the viewport)
                 if (edBtnUndo.contains(x, y)) { doUndo(); return true; }
                 if (edBtnReset.contains(x, y)) { modal = "reset"; return true; }
-                if (edBtnExit.contains(x, y)) { tryExitEditor(); return true; }
                 if (edBtnPrev.contains(x, y)) { switchEditLevel((editLevel + 19) % 20); return true; }
                 if (edBtnNext.contains(x, y)) { switchEditLevel((editLevel + 1) % 20); return true; }
-                // selected-object toolbar
+                // deck: hold-to-pan buttons + minimap scrub
+                if (edBtnPanL.contains(x, y)) { edPanDir = -1; return true; }
+                if (edBtnPanR.contains(x, y)) { edPanDir = 1; return true; }
+                if (edMini.contains(x, y)) { miniDrag = true; edCamX = miniToCam(x); return true; }
+                // tray (open): CLOSE first, then tabs, then items
+                if (trayOpen) {
+                    if (edBtnLibClose.contains(x, y)) { trayOpen = false; return true; }
+                    float tt = trayTop();
+                    if (y >= tt && y < tt + tabH()) {
+                        float tabW = (edBtnLibClose.left - C * 0.4f) / 7f;
+                        int cat = (int) (x / tabW);
+                        if (cat >= 0 && cat < 7) { edCat = cat; trayScroll = 0; appTrayScroll = 0; }
+                        return true;
+                    }
+                    if (y >= tt + tabH()) {
+                        if (edCat == CAT_APPS) {
+                            int i = appIndexAt(x, y);
+                            if (i >= 0 && i < apps.size()) { dragMode = 3; dragApp = apps.get(i); dragPx = x; dragPy = y; }
+                            return true;
+                        }
+                        List<LibItem> items = libFor(edCat);
+                        int i = trayIndexAt(items, x, y);
+                        if (i >= 0) { dragMode = 1; dragLib = items.get(i); dragPx = x; dragPy = y; }
+                        return true;
+                    }
+                    return true;   // taps in the deck while the tray is open do nothing else
+                }
+                // deck: selection actions
                 if (edSel >= 0 && edSel < edObjs.size()) {
                     LObj sel = edObjs.get(edSel);
                     if (tbDel.contains(x, y)) { pushUndo(); edObjs.remove(edSel); edSel = -1; markDirty(); editorRebuild(); return true; }
-                    if (tbFlip.contains(x, y)) { pushUndo(); sel.flip = !sel.flip; markDirty(); editorRebuild(); return true; }
+                    if (tbFlip.contains(x, y)) { pushUndo(); sel.flip = !sel.flip; if (sel.type == O_GROUND) sel.y = groundY; markDirty(); editorRebuild(); return true; }
                     if (tbVar.contains(x, y) && hasVariant(sel)) { pushUndo(); cycleVariant(sel); markDirty(); editorRebuild(); return true; }
                     if (tbDup.contains(x, y)) {
                         pushUndo();
@@ -1835,88 +2512,83 @@ public class GameView extends View {
                     }
                     if (tbWm.contains(x, y) && resizable(sel)) { pushUndo(); sel.w = Math.max(1, sel.w - 1); markDirty(); editorRebuild(); return true; }
                     if (tbWp.contains(x, y) && resizable(sel)) { pushUndo(); sel.w = Math.min(maxW(sel), sel.w + 1); markDirty(); editorRebuild(); return true; }
+                    if (edBtnDone.contains(x, y)) { edSel = -1; return true; }
                 }
-                // tray: handle toggles, tabs select, items start drags
-                float tt = trayTop();
-                if (y >= tt - C * 1.1f && y < tt + tabH()) {
-                    if (x > W - C * 6) { trayOpen = !trayOpen; return true; }
+                // deck: main buttons (always visible when the tray is closed)
+                if (edBtnLib.contains(x, y)) { trayOpen = true; return true; }
+                if (edBtnTest.contains(x, y)) { testEditor(); return true; }
+                if (edBtnWatch.contains(x, y)) { startWatch(); return true; }
+                if (edSel < 0 || edSel >= edObjs.size()) {
+                    if (edBtnSave.contains(x, y)) { saveEditor(); return true; }
+                    if (edBtnExit.contains(x, y)) { tryExitEditor(); return true; }
                 }
-                if (trayOpen && y >= tt) {
-                    if (y < tt + tabH()) {
-                        int cat = (int) (x / (W / 7f));
-                        if (cat >= 0 && cat < 7) { edCat = cat; trayScroll = 0; appTrayScroll = 0; }
+                // canvas: armed placement, or grab an object, or deselect (world coords)
+                if (y < viewH) {
+                    float cx = x / C + edCamX, cy = y / C;
+                    if (armedLib != null || armedApp != null) {
+                        pushUndo();
+                        LObj o = makeObjFromArmed(cx, cy);
+                        if (o != null) placeObject(o);
                         return true;
                     }
-                    // item strip
-                    if (edCat == CAT_APPS) {
-                        int i = appIndexAt(x, y);
-                        if (i >= 0 && i < apps.size()) {
-                            dragMode = 3; dragApp = apps.get(i); dragPx = x; dragPy = y;
-                        }
-                        return true;
+                    int hit = objAt(cx, cy);
+                    if (hit >= 0) {
+                        edSel = hit;
+                        dragMode = 2; dragObjIdx = hit;
+                        LObj o = edObjs.get(hit);
+                        dragOffX = cx - o.x; dragOffY = cy - o.y;
+                        dragPx = x; dragPy = y;
+                    } else {
+                        edSel = -1;
                     }
-                    List<LibItem> items = libFor(edCat);
-                    int i = trayIndexAt(items, x, y);
-                    if (i >= 0) { dragMode = 1; dragLib = items.get(i); dragPx = x; dragPy = y; }
-                    return true;
-                }
-                // canvas: armed placement, or grab an object, or deselect
-                float cx = x / C, cy = y / C;
-                if (armedLib != null || armedApp != null) {
-                    pushUndo();
-                    LObj o = makeObjFromArmed(cx, cy);
-                    if (o != null) placeObject(o);
-                    return true;
-                }
-                int hit = objAt(cx, cy);
-                if (hit >= 0) {
-                    edSel = hit;
-                    dragMode = 2; dragObjIdx = hit;
-                    LObj o = edObjs.get(hit);
-                    dragOffX = cx - o.x; dragOffY = cy - o.y;
-                    dragPx = x; dragPy = y;
-                } else {
-                    edSel = -1;
                 }
                 return true;
             }
             case MotionEvent.ACTION_MOVE: {
                 if (Math.abs(x - downX) > C * 0.5f || Math.abs(y - downY) > C * 0.5f) dragged = true;
+                if (miniDrag) { edCamX = miniToCam(x); return true; }
                 if (dragMode == 1 || dragMode == 3) {
                     dragPx = x; dragPy = y;
-                    if (y < trayTop() - C) dragMoved = true;
+                    if (y < viewH) dragMoved = true;
+                    // edge auto-pan while dragging an item out
+                    if (x < C * 2.2f) edCamX = clampEdCam(edCamX - 0.9f);
+                    else if (x > W - C * 2.2f) edCamX = clampEdCam(edCamX + 0.9f);
                 } else if (dragMode == 2 && dragObjIdx >= 0 && dragObjIdx < edObjs.size()) {
                     if (!dragMoved) { pushUndo(); dragMoved = true; }
+                    // edge auto-pan while dragging an object
+                    if (x < C * 2.2f) edCamX = clampEdCam(edCamX - 0.9f);
+                    else if (x > W - C * 2.2f) edCamX = clampEdCam(edCamX + 0.9f);
                     LObj o = edObjs.get(dragObjIdx);
-                    o.x = snap(x / C - dragOffX);
-                    o.y = snap(y / C - dragOffY);
-                    o.x = Math.max(-2, Math.min(COLS - 1, o.x));
+                    o.x = snap(x / C + edCamX - dragOffX);
+                    o.y = o.type == O_GROUND ? groundY : snap(y / C - dragOffY);
+                    o.x = Math.max(-2, Math.min(edWorldW - 1, o.x));
                     o.y = Math.max(3, Math.min(rows, o.y));
                     dragPx = x; dragPy = y;
                     editorRebuild();
                 } else if (trayOpen && downY >= trayTop() + tabH() && Math.abs(y - downY) < C * 0.4f) {
                     // horizontal tray scroll
-                    if (edCat == CAT_APPS) appTrayScroll = Math.max(0, appTrayScroll - (x - downX) * 0.0f + (downX - x));
+                    if (edCat == CAT_APPS) appTrayScroll = Math.max(0, appTrayScroll + (downX - x));
                     else trayScroll = Math.max(0, trayScroll + (downX - x));
                     downX = x;
                 }
                 return true;
             }
             case MotionEvent.ACTION_UP: case MotionEvent.ACTION_CANCEL: {
+                edPanDir = 0; miniDrag = false;
                 if (modal != null) { handleModalTap(x, y); return true; }
                 if (dragMode == 1 && dragLib != null) {
-                    if (dragMoved && y < trayTop() - C * 0.5f) {
+                    if (dragMoved && y < viewH - C * 0.3f) {
                         pushUndo();
-                        LObj o = objFromLib(dragLib, x / C, y / C);
+                        LObj o = objFromLib(dragLib, x / C + edCamX, y / C);
                         placeObject(o);
                     } else if (!dragMoved) {
                         if (armedLib == dragLib) { armedLib = null; showToast("DISARMED"); }
                         else { armedLib = dragLib; armedApp = null; showToast(dragLib.name + " ARMED - TAP LEVEL TO PLACE"); }
                     }
                 } else if (dragMode == 3 && dragApp != null) {
-                    if (dragMoved && y < trayTop() - C * 0.5f) {
+                    if (dragMoved && y < viewH - C * 0.3f) {
                         pushUndo();
-                        LObj o = new LObj(O_APP, snap(x / C), snap(y / C));
+                        LObj o = new LObj(O_APP, snap(x / C + edCamX), snap(y / C));
                         o.pkg = dragApp.pkg; o.cls = dragApp.cls;
                         placeObject(o);
                     } else if (!dragMoved) {
@@ -1945,8 +2617,9 @@ public class GameView extends View {
         o.x = snap(cx - a[0]);
         // for surface-based objects the drop point is the surface; for blocks the drop is the centre
         if (li.type == O_NEXUS || li.type == O_SOLID) o.y = snap(cy - 1.5f);
+        else if (li.type == O_GROUND) o.y = groundY;   // ground runs always sit on the ground line
         else o.y = snap(cy);
-        o.x = Math.max(-2, Math.min(COLS - 1, o.x));
+        o.x = Math.max(-2, Math.min(edWorldW - 1, o.x));
         o.y = Math.max(3, Math.min(rows, o.y));
         return o;
     }
@@ -1970,7 +2643,7 @@ public class GameView extends View {
         return -1;
     }
     int appIndexAt(float x, float y) {
-        float cellW = W / 5f, top = trayTop() + tabH() + C * 0.3f, cellH = (trayH() - tabH() - C * 0.6f) / 2f;
+        float cellW = W / 5f, top = trayTop() + tabH() + C * 0.4f, cellH = (H - top - C * 0.4f) / 2f;
         int col = (int) ((x + appTrayScroll) / cellW);
         int rowI = (int) ((y - top) / cellH);
         if (rowI < 0 || rowI > 1) return -1;
@@ -1987,9 +2660,11 @@ public class GameView extends View {
             if (mBtn1.contains(x, y)) {
                 modal = null;
                 deleteCustom(editLevel);
-                List<LObj> seeded = genSeeded(editLevel);
+                // v0.5: reset restores the WIDE seeded layout (grounds included)
+                List<LObj> seeded = wideSeededObjs(editLevel);
                 edObjs.clear();
                 for (LObj o : seeded) edObjs.add(o.copy());
+                edWorldW = COLS * 5f; edCamX = 0f;
                 undoStack.clear(); edSel = -1; edDirty = false;
                 editorRebuild();
                 showToast("LEVEL RESET TO DEFAULT");
@@ -2152,9 +2827,10 @@ public class GameView extends View {
         }
         int cur = Math.min(unlocked - 1, 19);
         drawHero(cv, nodeX[cur] / C - 3.6f, nodeY[cur] / C + 2.1f, true, 0);
-        pixelButton(cv, btnHome, W * 0.03f, H - C * 5.2f, W * 0.30f, C * 3.6f, "SET AS HOME", 0xFF2EC4B6, 0xFF062A28);
-        pixelButton(cv, btnBuild, W * 0.35f, H - C * 5.2f, W * 0.30f, C * 3.6f, "BUILD", 0xFFE63946, 0xFFFFFFFF);
-        pixelButton(cv, btnAppsMap, W * 0.67f, H - C * 5.2f, W * 0.30f, C * 3.6f, "ALL APPS", 0xFFFF9F1C, 0xFF331D00);
+        pixelButton(cv, btnHome, W * 0.02f, H - C * 5.2f, W * 0.225f, C * 3.6f, "SET AS HOME", 0xFF2EC4B6, 0xFF062A28);
+        pixelButton(cv, btnBuild, W * 0.2625f, H - C * 5.2f, W * 0.225f, C * 3.6f, "BUILD", 0xFFE63946, 0xFFFFFFFF);
+        pixelButton(cv, btnDemo, W * 0.505f, H - C * 5.2f, W * 0.225f, C * 3.6f, "DEMO", 0xFF7A5AE0, 0xFFFFFFFF);
+        pixelButton(cv, btnAppsMap, W * 0.7475f, H - C * 5.2f, W * 0.225f, C * 3.6f, "ALL APPS", 0xFFFF9F1C, 0xFF331D00);
     }
 
     // ================= SPRITES =================
@@ -2312,7 +2988,7 @@ public class GameView extends View {
     void drawScene(Canvas cv, boolean edit) {
         LevelDef d = LEVELS[curLevel];
         int zone = curLevel / 4;
-        float cam = edit ? 0f : camX;
+        float cam = edit ? edCamX : camX;   // v0.5: the editor has its own camera for wide levels
         Bitmap bg = bgZone[zone];
         if (bg != null) {
             float m = W * 0.035f;
@@ -2404,6 +3080,9 @@ public class GameView extends View {
                 if (zone == 3) { if (gx % 4 == 0) rect(cv, gx + 0.35f, groundY + 0.3f, 0.3f, 0.3f, 0xFF2A2A33); }
                 else if (zone == 1 || zone == 4) { if (hsh == 5) rect(cv, gx + 0.4f, groundY - 0.35f, 0.22f, 0.35f, 0xFF6FF5E0); }
                 else if (hsh == 6) { rect(cv, gx + 0.2f, groundY - 0.5f, 0.18f, 0.5f, d.grass); rect(cv, gx + 0.55f, groundY - 0.7f, 0.18f, 0.7f, d.grass); }
+                // v0.5 trim: zone 1 gets circuit traces on the surface, zone 4 star flecks
+                if (zone == 1 && hsh == 2) { rect(cv, gx + 0.15f, groundY - 0.14f, 0.7f, 0.14f, 0xFF37E0C8); rect(cv, gx + 0.78f, groundY - 0.3f, 0.14f, 0.3f, 0xFF37E0C8); }
+                if (zone == 4 && hsh == 7) { rect(cv, gx + 0.42f, groundY - 0.3f, 0.16f, 0.16f, 0xFFDCE9FF); }
             }
             // dark lip on pit edges so the drop reads clearly
             if (sg[0] > 0.2f) rect(cv, sg[0], groundY, 0.45f, 2.2f, 0x55000000);
@@ -2415,6 +3094,7 @@ public class GameView extends View {
         for (Haz hz : hazards) { if (onCam(cam, hz.x, hz.w + 3)) drawHazard(cv, hz, d); }
         for (Block b : blocks) { if (onCam(cam, b.x, 3)) drawBlock(cv, b); }
         for (CoinP cp : coinPs) if (!cp.got && onCam(cam, cp.x, 1)) drawCoinAt(cv, cp.x, cp.y);
+        for (Power pw : powers) if (!pw.got && onCam(cam, pw.x, 3)) drawPower(cv, pw);
         for (IconSpot s : spots) { if (onCam(cam, s.x, 5)) drawIconSpot(cv, s); }
         if (onCam(cam, flagX, 5)) drawFlagAt(cv, flagX, flagY);
         if (edit) drawStartMarker(cv, startX, startY);
@@ -2477,13 +3157,29 @@ public class GameView extends View {
         int frame = !hOnGround ? 2 : (Math.abs(hvx) > 0.6f ? ((int) hLegPh % 2 == 0 ? 1 : 3) : 0);
         cv.save();
         cv.translate(-camX * C, 0);
+        if (bigT > 0) {   // v0.5 Power Berry: Pax drawn ~30% bigger, feet planted
+            cv.translate(hx * C, hy * C);
+            cv.scale(1.3f, 1.3f);
+            cv.translate(-hx * C, -hy * C);
+        }
         drawHero(cv, hx, hy, hFace, frame);
+        // v0.5: a carried shell rides overhead, above the cap
+        if (carrying != null) drawTurtle(cv, hx - 2.2f, hy - 4.55f, 1, 1, 0f);
+        // v0.5: Star Spark aura ring
+        if (starT > 0) {
+            p.setColor(0xFFFFD23F); p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(Math.max(2f, C * 0.16f));
+            cv.drawCircle(hx * C, (hy - 2.4f) * C, (3.1f + (float) Math.sin(time * 7) * 0.25f) * C, p);
+            p.setStyle(Paint.Style.FILL);
+        }
         cv.restore();
         drawEdgeArrow(cv);
         cv.restore();
         // ---- screen space: HUD + the dedicated controller deck below ----
         drawHUD(cv);
-        if (testMode) text(cv, "TEST MODE", COLS / 2f, 6.6f, 1.2f, 0xFFFF9F1C, Paint.Align.CENTER);
+        if (aiMode == 1) text(cv, "AUTO-PLAY WATCH - TOUCH TO STOP", COLS / 2f, 6.6f, 1.2f, 0xFF2EC4B6, Paint.Align.CENTER);
+        else if (aiMode >= 2) text(cv, "DEMO - TOUCH TO PLAY", COLS / 2f, 6.6f, 1.2f, 0xFF2EC4B6, Paint.Align.CENTER);
+        else if (testMode) text(cv, "TEST MODE", COLS / 2f, 6.6f, 1.2f, 0xFFFF9F1C, Paint.Align.CENTER);
         drawDeck(cv);
         if (levelDone) bigTitle(cv, "COURSE CLEAR!", COLS / 2f, rows * 0.36f, 3.2f, 0xFFFFD23F, 0xFF8A4B00);
     }
@@ -2563,7 +3259,7 @@ public class GameView extends View {
         drawActionBtn(cv, btnAX, btnAY, btnR, padJ, 0xFF5B3E99, 0xFF3E2A6B, "A", true);
         drawActionBtn(cv, btnBX, btnBY, btnR, padBDown, 0xFF6A4AA8, 0xFF4A3280, "B", true);
         textPx(cv, "JUMP", btnAX, btnAY + btnR + C * 0.95f, C * 0.8f, 0xFF6A6A75, Paint.Align.CENTER);
-        textPx(cv, "DIVE", btnBX, btnBY + btnR + C * 0.95f, C * 0.8f, 0xFF6A6A75, Paint.Align.CENTER);
+        textPx(cv, "USE", btnBX, btnBY + btnR + C * 0.95f, C * 0.8f, 0xFF6A6A75, Paint.Align.CENTER);
         // ---- centre pills: SELECT = ALL APPS, START = MAP ----
         drawPill(cv, btnAppsLvl, "SELECT");
         drawPill(cv, btnMap, testMode ? "EDIT" : "START");
@@ -2654,6 +3350,16 @@ public class GameView extends View {
                 rect(cv, x, y, 0.35f, 3f, 0x33000000);
                 rect(cv, x + w - 0.35f, y, 0.35f, 3f, 0x33000000);
         }
+        // ---- v0.5 detail pass (all styles): top highlight, underside shadow,
+        // corner rivets. Rects only, drawn inside the culled platform pass. ----
+        if (pl.style != 3) {   // clouds stay soft
+            rect(cv, x, y, w, 0.16f, 0x3DFFFFFF);
+            rect(cv, x, y + 3.05f, w, 0.3f, 0x2A000000);
+            int riv = pl.style == 2 || pl.style == 5 ? 0xFF2E3644 : 0x66000000;
+            rect(cv, x + 0.28f, y + 0.32f, 0.3f, 0.3f, riv);
+            rect(cv, x + w - 0.58f, y + 0.32f, 0.3f, 0.3f, riv);
+            if (w > 7) { rect(cv, x + w / 2f - 0.15f, y + 0.32f, 0.3f, 0.3f, riv); }
+        }
     }
     void drawConveyorArrows(Canvas cv, Plat pl) {
         float dir = pl.convDir;
@@ -2714,6 +3420,10 @@ public class GameView extends View {
         rect(cv, x + 0.7f, topY + 0.42f, 0.35f, y - topY - 0.75f, 0xFFB9C4CE);
         rect(cv, x + 1.95f, topY + 0.42f, 0.35f, y - topY - 0.75f, 0xFFB9C4CE);
         rect(cv, x + 0.7f, (topY + y) / 2f, 1.6f, 0.28f, 0xFFB9C4CE);
+        // v0.5 detail: coil shading — dark edge on each strut + a mid shadow band
+        rect(cv, x + 0.7f, topY + 0.42f, 0.13f, y - topY - 0.75f, 0xFF6E7A88);
+        rect(cv, x + 1.95f, topY + 0.42f, 0.13f, y - topY - 0.75f, 0xFF6E7A88);
+        rect(cv, x + 0.7f, (topY + y) / 2f + 0.28f, 1.6f, 0.12f, 0xFF6E7A88);
         rect(cv, x, topY, 3, 0.45f, 0xFFE63946);
         rect(cv, x, topY, 3, 0.18f, 0xFFFF8A95);
         float idle = (float) Math.sin(time * 3 + x) * 0.05f;
@@ -2722,6 +3432,7 @@ public class GameView extends View {
     void drawHazard(Canvas cv, Haz hz, LevelDef d) {
         if (hz.kind == 0) {           // spikes
             rect(cv, hz.x, hz.y - 0.22f, hz.w, 0.22f, 0xFF39424C);
+            rect(cv, hz.x - 0.15f, hz.y - 0.1f, hz.w + 0.3f, 0.1f, 0x33FF5A4C);   // v0.5: danger glow at the base
             for (float sx = hz.x + 0.15f; sx < hz.x + hz.w - 0.3f; sx += 0.85f) {
                 rect(cv, sx, hz.y - 0.62f, 0.55f, 0.42f, 0xFFB9C4CE);
                 rect(cv, sx + 0.14f, hz.y - 0.95f, 0.27f, 0.35f, 0xFFE8EEF5);
@@ -2755,6 +3466,8 @@ public class GameView extends View {
             rect(cv, hz.x + 0.2f, hz.y - 0.9f, 0.35f, 0.6f, 0xFF5A6272);
             rect(cv, hz.x + hz.w + 2.45f, hz.y - 0.9f, 0.35f, 0.6f, 0xFF5A6272);
             float sx = sawCenterX(hz), sy = hz.y - 1.45f;
+            p.setColor(0x2EFF9F1C); p.setStyle(Paint.Style.FILL);   // v0.5: hot edge glow behind the blade
+            cv.drawCircle(sx * C, sy * C, 1.62f * C, p);
             p.setColor(0xFFB9C4CE); p.setStyle(Paint.Style.FILL);
             cv.drawCircle(sx * C, sy * C, 1.35f * C, p);
             p.setColor(0xFFE8EEF5);
@@ -2768,22 +3481,85 @@ public class GameView extends View {
             cv.drawCircle(sx * C, sy * C, 0.42f * C, p);
         }
     }
+    // ---------- v0.5 power-up art (original pixel glyphs) ----------
+    static final String[] STAR_MAP = {
+        ".....Y.....", ".....Y.....", "....YYY....", ".YYYYYYYYY.", "YYYYYLYYYYY",
+        ".YYYYYYYYY.", "..YYYYYYY..", "...YY.YY...", "..YY...YY..", "..Y.....Y..",
+    };
+    static final String[] HEART_MAP = {
+        ".RR...RR.", "RWRR.RRRR", "RRRRRRRRR", "RRRRRRRRR",
+        ".RRRRRRR.", "..RRRRR..", "...RRR...", "....R....",
+    };
+    static final String[] BERRY_MAP = {
+        "....G....", "...GGG...", "..OOOOO..", ".ORRRRRO.", "ORWRRRRRO",
+        "ORRRRRRRO", "ORRRRRRRO", ".ORRRRRO.", "..OOOOO..",
+    };
+    static java.util.Map<Character, Integer> starPal() {
+        java.util.Map<Character, Integer> m = new java.util.HashMap<>();
+        m.put('Y', 0xFFFFD23F); m.put('L', 0xFFFFE97A); return m;
+    }
+    static java.util.Map<Character, Integer> heartPal() {
+        java.util.Map<Character, Integer> m = new java.util.HashMap<>();
+        m.put('R', 0xFFE63946); m.put('W', 0xFFFF9AA5); return m;
+    }
+    static java.util.Map<Character, Integer> berryPal() {
+        java.util.Map<Character, Integer> m = new java.util.HashMap<>();
+        m.put('O', 0xFFFF7A1C); m.put('R', 0xFFE63946); m.put('W', 0xFFFFD9B0); m.put('G', 0xFF46C93C); return m;
+    }
+    /** A power-up hovering over its surface: pulsing glow + bobbing glyph.
+     *  The Heart Capsule wears a silver ring so it reads as a pickup, not a HUD heart. */
+    void drawPower(Canvas cv, Power pw) {
+        float bob = (float) Math.sin(time * 3f + pw.x * 1.3f) * 0.22f;
+        float cy = pw.y - 1.6f + bob;
+        int glowCol = pw.kind == PW_STAR ? 0x55FFD23F : pw.kind == PW_HEART ? 0x55E63946 : 0x55FF7A1C;
+        p.setColor(glowCol); p.setStyle(Paint.Style.FILL);
+        float gr = 1.8f + (float) Math.sin(time * 4f + pw.x) * 0.18f;
+        cv.drawOval(new RectF((pw.x - gr) * C, (cy - gr) * C, (pw.x + gr) * C, (cy + gr) * C), p);
+        String[] map = pw.kind == PW_STAR ? STAR_MAP : pw.kind == PW_HEART ? HEART_MAP : BERRY_MAP;
+        java.util.Map<Character, Integer> pal = pw.kind == PW_STAR ? starPal() : pw.kind == PW_HEART ? heartPal() : berryPal();
+        float u = C * 0.32f;
+        drawMapSprite(cv, map, pw.x * C - map[0].length() * u / 2f, cy * C - map.length * u / 2f, u, false, pal);
+        if (pw.kind == PW_HEART) {
+            p.setColor(0xFFD8DEE8); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(Math.max(2f, C * 0.15f));
+            cv.drawCircle(pw.x * C, cy * C, 1.95f * C, p);
+            p.setStyle(Paint.Style.FILL);
+        }
+        // rising sparkle
+        float tw = (time * 1.6f + pw.x) % 1.6f;
+        if (tw < 0.8f) {
+            float sxp = pw.x - 1.6f, syp = cy + 1.4f - tw * 2.4f;
+            rect(cv, sxp, syp, 0.26f, 0.9f, 0xFFFFFFFF); rect(cv, sxp - 0.32f, syp + 0.32f, 0.9f, 0.26f, 0xFFFFFFFF);
+        }
+    }
+
     void drawCoinAt(Canvas cv, float cx, float cy) {
         float bob = (float) Math.sin(time * 2.6f + cx * 1.3f) * 0.22f;
         float sq = Math.abs((float) Math.sin(time * 3.2f + cx));
         float wdt = 0.45f + sq * 0.75f;
         rect(cv, cx - wdt / 2, cy - 0.75f + bob, wdt, 1.5f, 0xFFFFD23F);
         rect(cv, cx - wdt / 4, cy - 0.5f + bob, wdt / 2, 1f, 0xFFFFE97A);
+        // v0.5 detail: a sparkle glint pops on each coin in turn
+        float tw = (time * 1.3f + cx * 0.37f) % 2.6f;
+        if (tw < 0.45f) {
+            float gx = cx + 0.55f, gy = cy - 0.95f + bob;
+            rect(cv, gx, gy, 0.2f, 0.75f, 0xFFFFFFFF);
+            rect(cv, gx - 0.27f, gy + 0.27f, 0.75f, 0.2f, 0xFFFFFFFF);
+        }
     }
     void drawFlagAt(Canvas cv, float fx, float fy) {
         rect(cv, fx, fy - 11, 0.45f, 11, 0xFFD8DEE8);
         rect(cv, fx - 0.8f, fy - 11.6f, 2f, 1.2f, 0xFFFFD23F);
+        // v0.5 detail: the banner waves in three segments and carries a star emblem
         float wv = (float) Math.sin(time * 5) * 0.3f;
-        rect(cv, fx + 0.45f, fy - 11, 3.6f, 1.1f, 0xFF2EC4B6);
-        rect(cv, fx + 0.45f, fy - 9.9f, 3.2f + wv, 1.1f, 0xFF2EC4B6);
-        rect(cv, fx + 0.45f, fy - 8.8f, 2.6f, 1f, 0xFF2EC4B6);
-        rect(cv, fx + 1.1f, fy - 10.3f, 0.8f, 0.8f, 0xFFFFD23F);
+        float wv2 = (float) Math.sin(time * 5 + 1.1f) * 0.3f;
+        rect(cv, fx + 0.45f, fy - 11 + wv * 0.3f, 3.6f, 1.1f, 0xFF2EC4B6);
+        rect(cv, fx + 0.45f, fy - 9.9f + wv2 * 0.3f, 3.2f + wv, 1.1f, 0xFF2EC4B6);
+        rect(cv, fx + 0.45f, fy - 8.8f + wv * 0.2f, 2.6f, 1f, 0xFF2EC4B6);
+        float eu = C * 0.16f;
+        drawMapSprite(cv, STAR_MAP, (fx + 2.25f) * C - STAR_MAP[0].length() * eu / 2f,
+                (fy - 9.9f) * C - STAR_MAP.length * eu / 2f, eu, false, starPal());
         rect(cv, fx - 1.4f, fy - 1.1f, 3.2f, 1.1f, 0xFF5A6272);
+        rect(cv, fx - 1.4f, fy - 1.1f, 3.2f, 0.3f, 0xFF79839A);
     }
     void drawStartMarker(Canvas cv, float sx, float sy) {
         float bob = (float) Math.sin(time * 2.4f) * 0.18f;
@@ -2799,7 +3575,16 @@ public class GameView extends View {
         rect(cv, b.x + 2.3f, y + 0.25f, 0.45f, 0.45f, 0xFF7A4A12);
         rect(cv, b.x + 0.25f, y + 2.3f, 0.45f, 0.45f, 0xFF7A4A12);
         rect(cv, b.x + 2.3f, y + 2.3f, 0.45f, 0.45f, 0xFF7A4A12);
-        if (!b.used) text(cv, "N", b.x + 1.5f, y + 2.25f, 1.7f, 0xFF7A3400, Paint.Align.CENTER);
+        if (!b.used) {
+            text(cv, "N", b.x + 1.5f, y + 2.25f, 1.7f, 0xFF7A3400, Paint.Align.CENTER);
+            // v0.5 detail: a shine sweep glides across live blocks
+            float sw = ((time * 0.55f + b.x * 0.13f) % 1.6f) - 0.3f;
+            if (sw > 0f && sw < 1f) {
+                float sx = b.x + sw * 2.2f;
+                rect(cv, sx, y + 0.3f, 0.34f, 2.4f, 0x3DFFFFFF);
+                rect(cv, sx + 0.4f, y + 0.3f, 0.16f, 2.4f, 0x26FFFFFF);
+            }
+        }
     }
     void drawIconSpot(Canvas cv, IconSpot s) {
         float bob = (float) Math.sin(time * 2.2f + s.x * 1.7f) * 0.35f;
@@ -2919,10 +3704,26 @@ public class GameView extends View {
 
     // ================= ENEMY DRAWING =================
     void drawEnemy(Canvas cv, Enemy e) {
-        if (e.state == 5) return;
-        float feet = e.feetY(time);
+        if (e.state == 5 || e.state == 7) return;   // gone / carried (hero draws it overhead)
+        float feet = e.feetY(time) + (e.state == 8 ? e.deadDy : 0);
+        if (e.state == 8) {   // v0.5 defeated: upside-down, flipping off the screen
+            cv.save();
+            cv.translate(0, 2f * (feet - 1.9f) * C);
+            cv.scale(1f, -1f);
+            drawEnemyBody(cv, e, feet);
+            cv.restore();
+            return;
+        }
+        drawEnemyBody(cv, e, feet);
+    }
+    void drawEnemyBody(Canvas cv, Enemy e, float feet) {
         if (e.kind == EK_BOT) { drawBot(cv, e, feet); return; }
-        if (e.state == 1 || e.state == 2) { drawTurtle(cv, e.x, e.surfY, e.dir, e.state, e.legPh); return; }
+        if (e.state == 1 || e.state == 2) {
+            // v0.5: a still shell about to wake (last 2s) wobbles as a warning
+            float wx = e.x + (e.state == 1 && e.stateT < 2f ? (float) Math.sin(time * 26) * 0.09f : 0f);
+            drawTurtle(cv, wx, e.surfY, e.dir, e.state, e.legPh);
+            return;
+        }
         // turtle-family body
         float drawFeet = e.kind == EK_HOPPER ? e.hopY : feet;
         drawTurtle(cv, e.x, drawFeet, e.dir, 0, e.legPh);
@@ -3009,7 +3810,7 @@ public class GameView extends View {
         String clk = new SimpleDateFormat("HH:mm", Locale.US).format(new Date());
         text(cv, "TIME", COLS * 0.76f, 2f, 1.15f, 0xFF9FB6D8, Paint.Align.LEFT);
         text(cv, clk, COLS * 0.76f, 4.05f, 1.5f, 0xFFFFFFFF, Paint.Align.LEFT);
-        for (int i = 0; i < 3; i++) drawHeart(cv, COLS - 4.6f + i * 1.55f, 2.6f, i < hearts);
+        for (int i = 0; i < 5; i++) drawHeart(cv, COLS - 8.55f + i * 1.55f, 2.6f, i < hearts);   // v0.5: up to 5 hearts (Heart Capsule)
         // v0.4 progress bar: hero position through the level, flag at the end
         float pbW = W * 0.92f, pbX = W * 0.04f, pbY = C * 5.35f, pbH = C * 0.55f;
         rectPx(cv, pbX - 2, pbY - 2, pbW + 4, pbH + 4, 0xD9101018);
@@ -3073,118 +3874,174 @@ public class GameView extends View {
             case O_FLAG: drawFlagAt(cv, o.x, o.y); break;
             case O_START: drawStartMarker(cv, o.x, o.y); break;
             case O_COIN: drawCoinAt(cv, o.x, o.y); break;
+            case O_STAR: case O_HEART: case O_BERRY: {
+                Power tpw = new Power();
+                tpw.kind = o.type == O_STAR ? PW_STAR : o.type == O_HEART ? PW_HEART : PW_BERRY;
+                tpw.x = 1.6f; tpw.y = 3.2f;
+                drawPower(cv, tpw);
+                break;
+            }
+            case O_GROUND: {
+                rect(cv, 0, 0.6f, o.w, 0.9f, 0xFF46C93C);
+                rect(cv, 0, 1.5f, o.w, 1.3f, 0xFF6B4226);
+                rect(cv, 0, 2.8f, o.w, 0.4f, 0xFF4E2E18);
+                break;
+            }
         }
     }
 
+    /** v0.5 editor draw: the level lives in the viewport (editor camera
+     *  edCamX); the top menu band sits INSIDE the viewport's safe area;
+     *  everything else — minimap, hint, contextual buttons, tray — lives in
+     *  the deck below. Nothing builder-related touches the screen edges or
+     *  the play HUD bar. */
     void drawEditor(Canvas cv) {
+        layoutEditor();
+        if (edPanDir != 0) edCamX = clampEdCam(edCamX + edPanDir * 1.15f);
         trayAnim += ((trayOpen ? 1f : 0f) - trayAnim) * 0.22f;
-        // v0.4: the edited level lives in the same viewport rect as play mode;
-        // the tray/toolbars get the reserved deck space below, never the level.
         cv.save();
         cv.clipRect(0, 0, W, viewH);
         drawScene(cv, true);
-        // half-cell grid overlay
+        // half-cell grid overlay (verticals track the editor camera)
         p.setColor(0x14FFFFFF); p.setStyle(Paint.Style.FILL);
-        for (float gx = 0; gx <= COLS; gx += 2) rectPx(cv, gx * C, 0, 1, viewH, 0x14FFFFFF);
+        for (float gx = (float) Math.floor(edCamX); gx <= edCamX + COLS; gx += 2) rectPx(cv, (gx - edCamX) * C, 0, 1, viewH, 0x14FFFFFF);
         for (float gy = 6; gy <= rows; gy += 2) rectPx(cv, 0, gy * C, W, 1, 0x10FFFFFF);
-        // selection + toolbar
+        // selection outline (world coords, editor camera)
         if (edSel >= 0 && edSel < edObjs.size()) {
             LObj sel = edObjs.get(edSel);
             float[] b = bboxOf(sel);
             float pulse = 0.5f + 0.5f * (float) Math.sin(time * 5);
+            cv.save();
+            cv.translate(-edCamX * C, 0);
             p.setColor(Color.argb(140 + (int) (100 * pulse), 255, 210, 63));
             p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(3.5f);
             cv.drawRect((b[0] - 0.3f) * C, (b[1] - 0.3f) * C, (b[0] + b[2] + 0.3f) * C, (b[1] + b[3] + 0.3f) * C, p);
             p.setStyle(Paint.Style.FILL);
-            drawToolbar(cv, sel, b);
+            cv.restore();
         }
         // drag ghost: snap highlight + the object itself at the snapped position
         if ((dragMode == 1 && dragLib != null && dragMoved) || (dragMode == 3 && dragApp != null && dragMoved)) {
             LObj ghost = dragMode == 3
-                    ? new LObj(O_APP, snap(dragPx / C), snap(dragPy / C))
-                    : objFromLib(dragLib, dragPx / C, dragPy / C);
+                    ? new LObj(O_APP, snap(dragPx / C + edCamX), snap(dragPy / C))
+                    : objFromLib(dragLib, dragPx / C + edCamX, dragPy / C);
             if (dragMode == 3) { ghost.pkg = dragApp.pkg; ghost.cls = dragApp.cls; }
             float[] gb = bboxOf(ghost);
+            cv.save();
+            cv.translate(-edCamX * C, 0);
             rect(cv, gb[0], gb[1], gb[2], gb[3], 0x382EC4B6);
             p.setColor(0xFF2EC4B6); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(3);
             cv.drawRect(gb[0] * C, gb[1] * C, (gb[0] + gb[2]) * C, (gb[1] + gb[3]) * C, p);
             p.setStyle(Paint.Style.FILL);
-            // lift shadow
             p.setColor(0x38000000);
             cv.drawOval(new RectF(gb[0] * C, (gb[1] + gb[3] - 0.3f) * C, (gb[0] + gb[2]) * C, (gb[1] + gb[3] + 0.3f) * C), p);
             drawObjStandalone(cv, ghost);
-        }
-        if (armedLib != null || armedApp != null) {
-            String nm = armedApp != null ? armedApp.label.toUpperCase(Locale.US) : armedLib.name;
-            text(cv, nm + " ARMED - TAP LEVEL TO PLACE, TAP TRAY ITEM TO CANCEL", COLS / 2f, 6.4f, 1.05f, 0xFFFFD23F, Paint.Align.CENTER);
+            cv.restore();
         }
         cv.restore();
-        // reserved builder deck space (tray + handle live here, below the level)
+        drawEditorTopBar(cv);
+        // reserved builder deck space below the level
         rectPx(cv, 0, viewH, W, H - viewH, 0xFF14181F);
         rectPx(cv, 0, viewH, W, 4, 0xFF2EC4B6);
-        drawEditorTopBar(cv);
-        drawTray(cv);
+        drawEditorDeck(cv);
+        if (trayOpen) drawTray(cv);
         if (modal != null) drawModal(cv);
     }
 
-    void drawToolbar(Canvas cv, LObj sel, float[] b) {
-        float bw = C * 4.6f, bh = C * 2.5f, gap = C * 0.55f;
-        int n = resizable(sel) ? 6 : 4;
-        float total = n * bw + (n - 1) * gap;
-        float x0 = Math.max(4, Math.min(W - total - 4, (b[0] + b[2] / 2f) * C - total / 2f));
-        float y0 = Math.max(C * 5.2f, (b[1] - 0.6f) * C - bh);
-        RectF[] rects = {tbDel, tbFlip, tbVar, tbDup, tbWm, tbWp};
-        String[] labels = {"DEL", "FLIP", "VAR", "DUP", "W-", "W+"};
-        int[] cols = {0xFFE63946, 0xFF2EC4B6, 0xFFFF9F1C, 0xFF46C93C, 0xFF79839A, 0xFF79839A};
-        float pop = 1f;
-        for (int i = 0; i < n; i++) {
-            if (i == 2 && !hasVariant(sel)) { rects[i].set(0, 0, 0, 0); continue; }
-            pixelButton(cv, rects[i], x0 + i * (bw + gap), y0, bw, bh * pop, labels[i], cols[i], 0xFFFFFFFF);
-        }
-        if (!resizable(sel)) { tbWm.set(0, 0, 0, 0); tbWp.set(0, 0, 0, 0); }
-    }
-
+    /** v0.5 top band: PREV / level title / NEXT ... UNDO / RESET, all big,
+     *  inside the viewport with a margin from the top edge. */
     void drawEditorTopBar(Canvas cv) {
-        rect(cv, 0, 0, COLS, 4.7f, 0xE6101018);
-        rect(cv, 0, 4.7f, COLS, 0.3f, 0xFF2EC4B6);
-        float bh = C * 3.1f, by = C * 0.8f;
-        pixelButton(cv, edBtnPrev, C * 0.7f, by, C * 3.4f, bh, "<", 0xFF39424C, 0xFFFFFFFF);
+        rectPx(cv, 0, C * 1.5f, W, C * 3.9f, 0xD9101018);
+        rectPx(cv, 0, C * 5.4f, W, 3, 0xFF2EC4B6);
+        pixelButtonAt(cv, edBtnPrev, "<", 0xFF39424C, 0xFFFFFFFF);
         String title = (editLevel + 1) + " " + LEVELS[editLevel].name.toUpperCase(Locale.US) + (customSet.contains(editLevel) ? " *" : "");
         tp.setTextSize(C * 1.28f);
-        textPx(cv, title, C * 4.6f, by + bh * 0.68f, C * 1.28f, 0xFFFFFFFF, Paint.Align.LEFT);
-        pixelButton(cv, edBtnNext, C * 4.6f + tp.measureText(title) + C * 0.7f, by, C * 3.4f, bh, ">", 0xFF39424C, 0xFFFFFFFF);
-        float bw = C * 6.4f;
-        pixelButton(cv, edBtnExit, W - bw - C * 0.6f, by, bw, bh, "EXIT", 0xFF5A6272, 0xFFFFFFFF);
-        pixelButton(cv, edBtnReset, W - bw * 2 - C * 1.2f, by, bw, bh, "RESET", 0xFFE63946, 0xFFFFFFFF);
-        pixelButton(cv, edBtnTest, W - bw * 3 - C * 1.8f, by, bw, bh, "TEST", 0xFF46C93C, 0xFF062A28);
-        pixelButton(cv, edBtnSave, W - bw * 4 - C * 2.4f, by, bw, bh, edDirty ? "SAVE*" : "SAVE", 0xFFFF9F1C, 0xFF331D00);
-        pixelButton(cv, edBtnUndo, W - bw * 5 - C * 3.0f, by, bw, bh, "UNDO", 0xFF2EC4B6, 0xFF062A28);
+        textPx(cv, title, C * 4.6f, edBtnPrev.top + edBtnPrev.height() * 0.68f, C * 1.28f, 0xFFFFFFFF, Paint.Align.LEFT);
+        pixelButtonAt(cv, edBtnNext, ">", 0xFF39424C, 0xFFFFFFFF);
+        pixelButtonAt(cv, edBtnUndo, "UNDO", 0xFF2EC4B6, 0xFF062A28);
+        pixelButtonAt(cv, edBtnReset, "RESET", 0xFFE63946, 0xFFFFFFFF);
     }
 
+    void pixelButtonAt(Canvas cv, RectF r, String label, int bg, int fg) {
+        if (r.width() <= 0) return;
+        pixelButton(cv, new RectF(), r.left, r.top, r.width(), r.height(), label, bg, fg);
+    }
+
+    /** v0.5 deck: pan buttons + minimap, the contextual hint line, then
+     *  either the selection actions, or the main big buttons. */
+    void drawEditorDeck(Canvas cv) {
+        pixelButtonAt(cv, edBtnPanL, "< PAN", 0xFF39424C, 0xFFFFFFFF);
+        pixelButtonAt(cv, edBtnPanR, "PAN >", 0xFF39424C, 0xFFFFFFFF);
+        drawMinimap(cv);
+        textPx(cv, edHint(), W / 2f, viewH + C * 4.6f, C * 1.02f, 0xFFFFD23F, Paint.Align.CENTER);
+        if (trayOpen) return;
+        if (edSel >= 0 && edSel < edObjs.size()) {
+            String[] labels = {"DELETE", "FLIP", "VAR", "DUP", "W-", "W+", "DONE"};
+            int[] cols = {0xFFE63946, 0xFF2EC4B6, 0xFFFF9F1C, 0xFF46C93C, 0xFF79839A, 0xFF79839A, 0xFF2EC4B6};
+            RectF[] tb = {tbDel, tbFlip, tbVar, tbDup, tbWm, tbWp, edBtnDone};
+            for (int i = 0; i < 7; i++) pixelButtonAt(cv, tb[i], labels[i], cols[i], i == 0 || i == 2 ? 0xFFFFFFFF : 0xFF062A28);
+        } else {
+            pixelButtonAt(cv, edBtnSave, edDirty ? "SAVE *" : "SAVE", 0xFFFF9F1C, 0xFF331D00);
+            pixelButtonAt(cv, edBtnExit, "EXIT", 0xFF5A6272, 0xFFFFFFFF);
+        }
+        pixelButtonAt(cv, edBtnLib, "+ LIBRARY", 0xFF2EC4B6, 0xFF062A28);
+        pixelButtonAt(cv, edBtnTest, "TEST", 0xFF46C93C, 0xFF062A28);
+        pixelButtonAt(cv, edBtnWatch, "WATCH", 0xFF7A5AE0, 0xFFFFFFFF);
+    }
+
+    /** Minimap: the whole (possibly 270-cell) level as tiny blocks with a
+     *  bright window showing the editor camera. Tap/drag jumps the camera. */
+    void drawMinimap(Canvas cv) {
+        rectPx(cv, edMini.left, edMini.top, edMini.width(), edMini.height(), 0xFF0B1420);
+        p.setColor(0xFF2EC4B6); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(2);
+        cv.drawRect(edMini.left, edMini.top, edMini.right, edMini.bottom, p);
+        p.setStyle(Paint.Style.FILL);
+        float sx = edMini.width() / Math.max(1f, edWorldW);
+        float gy = edMini.top + edMini.height() * 0.62f, gh = edMini.height() * 0.3f;
+        boolean anyGround = false;
+        for (LObj o : edObjs) if (o.type == O_GROUND) { anyGround = true; break; }
+        if (!anyGround) rectPx(cv, edMini.left + 2, gy, edMini.width() - 4, gh, 0xFF2E7A3A);
+        for (LObj o : edObjs) {
+            float mx = edMini.left + o.x * sx;
+            switch (o.type) {
+                case O_GROUND: rectPx(cv, mx, gy, Math.max(2.5f, o.w * sx), gh, 0xFF46C93C); break;
+                case O_FLAG: rectPx(cv, mx, edMini.top + 3, 3, edMini.height() - 6, 0xFFFFD23F); break;
+                case O_START: rectPx(cv, mx, edMini.top + 3, 3, edMini.height() - 6, 0xFF2EC4B6); break;
+                case O_ENEMY: rectPx(cv, mx, gy - 5, 3, 4, 0xFFE63946); break;
+                case O_PLAT: case O_MOVING: case O_CONVEYOR: case O_STAIRS:
+                    rectPx(cv, mx, edMini.top + edMini.height() * (o.y / Math.max(1f, rows)) - 2, Math.max(2.5f, o.w * sx), 3, 0xFF8A93A6); break;
+                case O_STAR: case O_HEART: case O_BERRY: rectPx(cv, mx, gy - 8, 3, 3, 0xFFFFD23F); break;
+                default: break;
+            }
+        }
+        float vx = edMini.left + edCamX * sx, vw = COLS * sx;
+        p.setColor(0xFFFFD23F); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(3);
+        cv.drawRect(vx, edMini.top + 1, vx + vw, edMini.bottom - 1, p);
+        p.setStyle(Paint.Style.FILL);
+    }
+
+    /** v0.5 tray: tall tabs (selected = bright fill + dark bold label) with a
+     *  big CLOSE button in the header, then the item strip. The tray only
+     *  ever lives inside the deck — never over the level. */
     void drawTray(Canvas cv) {
         float tt = trayTop();
-        float th = trayH();
-        // collapse handle
-        rectPx(cv, 0, tt - C * 1.1f, W, C * 1.1f, 0xD9101018);
-        rectPx(cv, W / 2f - C * 2.2f, tt - C * 0.75f, C * 4.4f, C * 0.38f, 0xFF2EC4B6);
-        textPx(cv, trayOpen ? "OBJECT LIBRARY - DRAG OUT OR TAP TO ARM" : "LIBRARY", C * 0.8f, tt - C * 0.28f, C * 0.92f, 0xFF9FD8FF, Paint.Align.LEFT);
-        textPx(cv, trayOpen ? "HIDE" : "SHOW", W - C * 0.8f, tt - C * 0.28f, C * 0.92f, 0xFF9FD8FF, Paint.Align.RIGHT);
-        if (trayAnim < 0.05f) return;
-        rectPx(cv, 0, tt, W, th, 0xE6101018);
+        rectPx(cv, 0, tt, W, H - tt, 0xF2101018);
         rectPx(cv, 0, tt, W, 3, 0xFF2EC4B6);
-        // tabs
-        float tabW = W / 7f;
+        // tabs share the width left of the CLOSE button
+        float tabArea = edBtnLibClose.left - C * 0.4f;
+        float tabW = tabArea / 7f;
         for (int i = 0; i < 7; i++) {
             boolean on = i == edCat;
-            rectPx(cv, i * tabW + 2, tt + 3, tabW - 4, tabH() - 5, on ? 0xFF2EC4B6 : 0xFF232A3A);
-            textPx(cv, CAT_NAMES[i], i * tabW + tabW / 2f, tt + tabH() * 0.72f, Math.min(C * 1.02f, tabW * 0.16f), on ? 0xFF062A28 : 0xFF9FB6D8, Paint.Align.CENTER);
+            rectPx(cv, i * tabW + 2, tt + 3, tabW - 4, tabH() - 6, on ? 0xFF2EC4B6 : 0xFF232A3A);
+            if (on) rectPx(cv, i * tabW + 2, tt + tabH() - 9, tabW - 4, 3, 0xFFFFD23F);
+            textPx(cv, CAT_NAMES[i], i * tabW + tabW / 2f, tt + tabH() * 0.7f, Math.min(C * 1.05f, tabW * 0.17f), on ? 0xFF062A28 : 0xFF9FB6D8, Paint.Align.CENTER);
         }
+        pixelButtonAt(cv, edBtnLibClose, "CLOSE", 0xFFE63946, 0xFFFFFFFF);
         float stripY = tt + tabH() + C * 0.4f;
         float box = itemBox();
         if (edCat == CAT_APPS) {
-            float cellW = W / 5f, cellH = (th - tabH() - C * 0.6f) / 2f;
+            float cellW = W / 5f, cellH = (H - stripY - C * 0.4f) / 2f;
             cv.save();
-            cv.clipRect(0, stripY, W, tt + th);
+            cv.clipRect(0, stripY, W, H);
             for (int i = 0; i < apps.size(); i++) {
                 int colI = i / 2, rowI = i % 2;
                 float ax = colI * cellW - appTrayScroll, ay = stripY + rowI * cellH;
@@ -3205,7 +4062,7 @@ public class GameView extends View {
         float gap = C * 0.8f;
         float ix = C * 0.7f - trayScroll;
         cv.save();
-        cv.clipRect(0, stripY - C * 0.2f, W, tt + th);
+        cv.clipRect(0, stripY - C * 0.2f, W, H);
         for (int i = 0; i < items.size(); i++) {
             LibItem it = items.get(i);
             if (ix + box >= -4 && ix <= W + 4) {
