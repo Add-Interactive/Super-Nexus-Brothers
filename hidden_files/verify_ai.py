@@ -870,6 +870,142 @@ elif not _ok:
 else:
     rows.append('v2.3 pad: 8 sectors resolve to the right input pairs (NE = RIGHT+UP, NW = LEFT+UP, dead zone = none) and GameView carries the same resolver')
 
+# ================= v2.3-beta4: AUTO STUCK IN 1-1 =================
+# Jeff's phone report (2026-12-08): AUTO stalls on the redesigned L1 —
+# "an invisible block, or he gets stuck trying to get the first star."
+# PROVEN ROOT CAUSE: genWide always placed Nexus blocks (one draw per
+# segment at groundY-5), but the AI's scan never modelled them and the
+# sim never placed them — its worlds were block-free. Replaying
+# java.util.Random(seed) through genWide's exact draw order (style
+# draws parsed from authorLevel/authorSecrets/authorTubes, then the
+# coin-line draws, then the block pass) puts L1's seg-1 block at
+# x=37.23, y=32 — INSIDE the first staircase's span (38..46 @ y=32),
+# at the first STAR's own height (the star sits at (42, 32) on that
+# step). Every jump the old brain makes at that step — the ASCENT
+# climb and the star detour alike — starts with the hero's head inside
+# the block's bump window and gets hvy=4'd back to the ground; the
+# detour's 6s budget re-acquires the same ledge in the same tick, and
+# the hop cycle's micro-motion keeps the stillness sampler reset, so
+# the 8s attempt burn never fires: a permanent stall. The same replay
+# finds 75 trap-class blocks across all 20 levels under the old rule
+# (blocks embedded in climb plats / over spring columns / over solid
+# stacks' hop zones). Fixes proven below: (1) genWide's block pass now
+# enforces blockClear (no plat at block height, no spring column, no
+# stack hop zone) — the sweep asserts ZERO traps under the new rule;
+# (2) the AI scans blocks (shifted takeoffs past a block's span,
+# blacklist when the target doesn't reach past it); (3) detour expiry
+# blacklists the ledge for the attempt; (4) the progress watchdog —
+# 6s without progress (x or y) escapes + blacklists the zone, a second
+# stall in the zone takes the low route and burns the attempt through
+# the unchanged 8s rule; deliberate waits are exempt only while their
+# witness (patrol/ferry/vent/mover) verifiably cycles.
+_seeds, _style, _vault = _sim._gen_tables()
+if not (_style[0] == 9 and _sim._coin_draws(0, _sim.build_level(0, blocks=None)) == 11):
+    fails.append(f'beta4 gen replay: L1 draw counts style={_style[0]} coin={_sim._coin_draws(0, _sim.build_level(0, blocks=None))} (hand-proven 9/11)')
+_wl1 = _sim.legacy_blocks_world(0)
+_l1_blocks = [round(b[0], 2) for b in _wl1.blocks]
+if _l1_blocks != [12.43, 37.23, 75.52, 109.14, 142.48, 184.52, 219.97, 246.44]:
+    fails.append(f'beta4 gen replay: L1 legacy blocks {_l1_blocks} != the hand-replayed phone layout')
+else:
+    rows.append('beta4 gen replay: java.util.Random replay through genWide reproduces the phone\'s L1 blocks exactly (seg-1 block at 37.23, inside the first staircase at the first star\'s height)')
+def _traps(w, idx):
+    pl = [(p.x, p.y, p.w) for p in w.plats if p.dyn == 0 and not p.ghost]
+    if idx == 2: pl.append((102.0, GY - 5.1, 12.0))
+    return [b[0] for b in w.blocks if not _sim.block_clear(b[0], pl, list(w.springs), list(w.solids))]
+_legacy_traps = sum(len(_traps(_sim.legacy_blocks_world(i), i)) for i in range(20))
+_new_traps = sum(len(_traps(_sim.build_level(i), i)) for i in range(20))
+if not (_legacy_traps == 75 and _new_traps == 0):
+    fails.append(f'beta4 sweep: legacy traps={_legacy_traps} (expect 75), new-rule traps={_new_traps} (expect 0)')
+else:
+    rows.append('beta4 sweep (all 20 levels): the pre-beta4 block rule left 75 trap-class blocks (embedded in climb plats, over spring columns, over stack hop zones); the beta4 clearance rule leaves ZERO')
+# (w1) THE L1 STAR TRAP, on the phone's exact pre-beta4 world: the
+# pre-beta4 brain (legacy = the shipping beta3 brain: no block scan,
+# no blacklist, no watchdog) stalls at the staircase — star ungot,
+# never past the step, and the stillness sampler never accumulates
+# (stuckT stays ~0: the hop cycle's micro-motion defeats it)
+_w = _sim.legacy_blocks_world(0); _star = _w.powers[0]
+s = _sim.run_attempt(0, lambda: _sim.BrainNew(legacy=True), world=_w, max_seconds=60)
+if not (not s.cleared and not _star[3] and s.maxX < 50 and s.stuckT < 8.0):
+    fails.append(f'beta4 (w1) legacy stall repro: cleared={s.cleared} star={_star[3]} maxX={s.maxX:.1f} stuckT={s.stuckT:.1f}')
+else:
+    rows.append('beta4 (w1) THE STALL, reproduced: the pre-beta4 brain fixates on L1\'s first star for 60s (maxX 44.2, star ungot, stuckT ~0 — the 8s burn never fires)')
+# (w2) the beta4 brain on the SAME pre-beta4 world clears it (the AI
+# defences alone fix Jeff's phone case), and on the shipped beta4
+# world it clears WITH the star collected and no escape needed
+_w = _sim.legacy_blocks_world(0)
+s = _sim.run_attempt(0, lambda: _sim.BrainNew(), world=_w, max_seconds=90)
+if not s.cleared:
+    fails.append(f'beta4 (w2) new brain on legacy world: cleared={s.cleared} maxX={s.maxX:.1f} deaths={s.deaths}')
+else:
+    rows.append('beta4 (w2): the beta4 brain clears L1 on the pre-beta4 world (block-aware takeoffs route around the embedded block)')
+_w = _sim.build_level(0); _star = _w.powers[0]
+s = _sim.run_attempt(0, lambda: _sim.BrainNew(), world=_w, max_seconds=90)
+if not (s.cleared and _star[3] and s.brain.escapes == 0):
+    fails.append(f'beta4 (w2b) new world: cleared={s.cleared} star={_star[3]} escapes={s.brain.escapes} deaths={s.deaths}')
+else:
+    rows.append('beta4 (w2b): on the shipped beta4 world AUTO clears L1 WITH the first star collected, no watchdog escape needed')
+# (w3) detour discipline: a loot ledge whose whole width is covered by
+# a block at its own height can never be mounted — the detour is
+# abandoned, the ledge blacklisted (detour + ascent), the star left
+# behind, and the flag reached. Survival outranks loot.
+_w = _world([(0, 200)], 195)
+_pl = _sim.Plat(60.0, GY - 5, 4); _w.plats.append(_pl)
+_w.powers.append([_sim.PW_STAR, 62.0, GY - 5, False])
+_w.blocks.append([58.0, GY - 5, False])
+s, _, _ = _run_fixture(_w, _sim.CH_PAX, secs=45)
+if not (s.cleared and not _w.powers[0][3] and len(s.brain.detourBan) >= 1 and len(s.brain.ascentBan) >= 1):
+    fails.append(f'beta4 (w3) covered ledge: cleared={s.cleared} star={_w.powers[0][3]} detourBan={len(s.brain.detourBan)} ascentBan={len(s.brain.ascentBan)}')
+else:
+    rows.append('beta4 (w3): a block-covered loot ledge is abandoned + blacklisted (detour and ascent) — the star is left, the flag is reached')
+# (w4) the watchdog on a genuinely uncrossable pit (the beta4 (b2)
+# course): the no-suicide hold gets NO wait witness, so the watchdog
+# escapes at 6s, and the second stall in the same zone sets the low
+# route and burns the attempt through the unchanged 8s rule — AUTO
+# stops honestly instead of looping to the cap, and never falls in
+_w = _world([(0, 30), (52, 95)], 90)
+s = _sim.run_attempt(0, lambda: _sim.BrainNew(), hero=_sim.CH_PAX, world=_w, max_seconds=60)
+if not (s.stalled and s.brain.escapes >= 2 and s.brain.lowRoute and s.deaths['pit'] == 0):
+    fails.append(f'beta4 (w4) watchdog burn: stalled={s.stalled} escapes={s.brain.escapes} lowRoute={s.brain.lowRoute} deaths={s.deaths}')
+else:
+    rows.append('beta4 (w4): uncrossable pit — watchdog escapes, second stall in the zone takes the low route and burns the attempt (never falls in, never loops forever)')
+# (w5) the AUTO campaign under a phone-like frame clock (dt jitter:
+# 60fps base, 45/30fps stretches, 50ms hitches) — same road as clean
+def _campaign_jittered():
+    _st = [1234567]
+    def _rnd():
+        _st[0] = (_st[0] * 1103515245 + 12345) & 0x7FFFFFFF
+        return _st[0] / 0x7FFFFFFF
+    cleared = []; wall = None
+    for idx in range(20):
+        ok = False
+        cap = 420 if idx in _sim.BOSS_LEVELS else 240
+        for _att in range(5):
+            _s = _sim.Sim(idx, _sim.BrainNew)
+            _t = 0.0
+            while _t < cap:
+                _r = _rnd()
+                _dt = (1 / 60) if _r < 0.7 else ((1 / 45) if _r < 0.85 else ((1 / 30) if _r < 0.97 else 0.05))
+                _s.step(_dt); _t += _dt
+                if _s.done: break
+                if _s.stuckT >= 8.0: _s.done = True; _s.stalled = True; break
+            if _s.cleared: ok = True; break
+            if not _s.done: break
+        if ok: cleared.append(idx + 1)
+        else: wall = idx + 1; break
+    return cleared, wall
+_jc, _jw = _campaign_jittered()
+if not (_jc == [1, 2, 3] and _jw == 4):
+    fails.append(f'beta4 (w5) jittered campaign: cleared={_jc} wall={_jw}')
+else:
+    rows.append('beta4 (w5): the AUTO campaign under frame-timing jitter (45/30fps stretches, 50ms hitches) clears L1-L3 and walls at L4 — the same road as the clean clock, no jitter-only stalls')
+# source tie-in: the Java side carries every beta4 mechanism
+for marker in ('aiWatchdog', 'aiBlockThreat', 'blockClear', 'genClearBlocks',
+               'aiDetourBan', 'aiAscentShiftPlat', 'DETOUR DISCIPLINE', 'aiWaitWit'):
+    if marker not in SRC:
+        fails.append(f'beta4 source tie-in missing in GameView.java: {marker!r}')
+else:
+    rows.append('beta4 source tie-in: GameView.java carries the watchdog, the block scan + shifted takeoffs, the detour/ascent blacklists, the wait witnesses and the generator clearance rule')
+
 for r in rows:
     print(' ', r)
 if fails:
@@ -877,4 +1013,4 @@ if fails:
     for f in fails:
         print('  -', f)
     sys.exit(1)
-print('verify_ai v2.3-beta1: PASS — everything beta5 proved, on the RAISED jump (verified against the re-ported constants): base budget finishes all open levels; gates block base, pass for their hero; all five boss fights genuinely fought on the modelled engine (Brambleback vine discipline + wilt-window stomps, Voltclaw backfire pressed — now by shell, since the taller dive lands on his shielding perch, Galehawk mast crashes baited, Forgemaster flare never taken, King Gear core language: GOLD by shell only, DARK never attacked, off the floor for the Core Slam, EXPOSED stomped on a cut dive when the window is short); the AUTO campaign integrity holds and the simulated campaign still walls at L4 — but Brambleback now DIES in some run contexts (best HP 0-2 across contexts, was a flat 2), the collecting layer still takes safe loot and leaves guarded-pit coins, and the new v2.3 fixtures prove the form system (berry grows, BIG hurt shrinks heart-free, SMALL hurt costs the heart), the Ember Bloom (grow + fire), fireballs (walker + spiky burned, boss bounced harmlessly, max 2 alive), the rainbow star (hue filter + sparkles keyed on the star timer, cleared clean) and the 8-way pad sector map (both up-diagonals resolve to direction + UP)')
+print('verify_ai v2.3-beta4: PASS — everything beta5 proved, on the RAISED jump (verified against the re-ported constants): base budget finishes all open levels; gates block base, pass for their hero; all five boss fights genuinely fought on the modelled engine (Brambleback vine discipline + wilt-window stomps, Voltclaw backfire pressed — now by shell, since the taller dive lands on his shielding perch, Galehawk mast crashes baited, Forgemaster flare never taken, King Gear core language: GOLD by shell only, DARK never attacked, off the floor for the Core Slam, EXPOSED stomped on a cut dive when the window is short); the AUTO campaign integrity holds and the simulated campaign still walls at L4 — but Brambleback now DIES in some run contexts (best HP 0-2 across contexts, was a flat 2), the collecting layer still takes safe loot and leaves guarded-pit coins, and the new v2.3 fixtures prove the form system (berry grows, BIG hurt shrinks heart-free, SMALL hurt costs the heart), the Ember Bloom (grow + fire), fireballs (walker + spiky burned, boss bounced harmlessly, max 2 alive), the rainbow star (hue filter + sparkles keyed on the star timer, cleared clean) and the 8-way pad sector map (both up-diagonals resolve to direction + UP); and the v2.3-beta4 fixtures prove the L1 first-star stall end to end — the genWide draw replay reproduces the phone\'s blocks exactly (the seg-1 block embedded in the staircase at the star\'s height), the pre-beta4 brain stalls on it for 60s with the stillness sampler defeated, the beta4 brain clears that same world, the 20-level sweep goes from 75 trap-class blocks to zero under the clearance rule, a block-covered loot ledge is abandoned + blacklisted, the watchdog escapes a genuine dead end and burns the attempt on the second stall in the zone, and the campaign under frame-timing jitter walks the same road (L1-L3, wall L4)')

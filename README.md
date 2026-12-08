@@ -2166,6 +2166,71 @@ read-only: its only state is view state, and it touches no gameplay
 code path. All nine harnesses pass (gen / ai / migration / enemy
 physics / gear / boot / editor / beatability / help).
 
+## v2.3-beta4 — AUTO NEVER GETS STUCK IN 1-1 AGAIN (2026-12-08)
+
+Jeff watched AUTO play the redesigned Level 1 and caught it frozen:
+*"the auto play gets stuck 1-1 — from an invisible block, or he gets
+stuck trying to get the first star."* He was right on both counts,
+and it was one bug wearing two masks. The level generator has always
+scattered Nexus blocks (the bump-for-a-coin kind) at head height —
+but where they land was pure dice. On the new Level 1 the dice put
+one **inside the first staircase, at exactly the first Star Spark's
+height**. Every jump at that staircase — the climb, and the detour
+up to the star — began with the hero's head inside the block's bump
+zone and got knocked straight back down. The loot brain kept
+re-trying the star forever (its 6-second patience restarted the
+moment it gave up), the constant little hops kept the "is it stuck?"
+clock reset, and the run simply never ended. The block wasn't drawn
+wrong — it was hiding inside the staircase, so all Jeff could see
+was a hero bouncing off thin air.
+
+The sweep said Level 1 wasn't special: replaying the generator's
+dice across all 20 levels found **75 blocks** parked in jump-killing
+spots — embedded in climb platforms, hanging over spring pads (the
+bounce rises into the block and falls back onto the pad, forever),
+or over the hop-off point of a solid staircase. All three classes
+are fixed, in depth:
+
+- **The generator thinks before it places.** A block now has to be
+  *clear*: not overlapping a same-height platform, not over a
+  spring's launch column, not over a solid stack's hop zone.
+  Blocked spots re-roll, then scan, then the segment simply goes
+  without a block. The sweep now finds **zero** traps in 20 levels.
+  (Old saved layouts still retire exactly as before — the old dice
+  are kept behind a flag for the migration checks.)
+- **AUTO can finally see blocks.** Its scan now reads the block
+  layer: when a block covers the jump it is about to make, it shifts
+  its takeoff past the block and rises through the (one-way) step
+  from beneath — or, if the step doesn't reach past the block, it
+  blacklists that step for the attempt and walks on. Same for loot
+  detours: a covered ledge is abandoned and blacklisted, never
+  re-tried. It also no longer bump-hops a block whose fall lands on
+  a spring, and the hop-up-a-stack reflex now works even when it's
+  already pressed against the stack (a bump hop used to be able to
+  park it there, pushing on the wall forever).
+- **A watchdog guarantees it.** AUTO tracks real progress — ground
+  covered, height gained, loot banked. Six seconds with none of
+  those and it escapes: backs out of the spot, blacklists the area,
+  and plays on. Waiting only counts as "not stuck" while the thing
+  it's waiting for is verifiably moving (a patrol, a ferry, a vent's
+  cycle). Get stuck twice in the same area and it drops the fancy
+  play there, takes the low road — and if even that fails, the
+  attempt ends honestly under the same old 8-second rule instead of
+  looping until the 45-minute cap. All the AUTO rules are unchanged:
+  5 attempts, stop — never skip — and it still saves nothing but its
+  best-level stat.
+
+Proven off-device before shipping: the stall reproduces exactly on
+the old brain + old dice (60 seconds frozen at the staircase, star
+untouched); the new brain clears that same old world, and clears
+the new world *with* the star collected and no escape needed. The
+simulated campaign — including a run under phone-like frame jitter
+(45/30 fps stretches, hitches) — walks the same road as before:
+Levels 1–3 down, Brambleback still the wall at Level 4. HELP >
+HOW AUTO PLAYS gained one honest sentence about giving up on a
+spot. Nothing else changed: no physics, no level layouts (beyond
+where the dice may park blocks), no art.
+
 ## v2.3-beta3 — A BACKGROUND PER LEVEL: EVERY ZONE IS A JOURNEY (2026-12-08)
 
 Until now each zone wore one backdrop for all four of its levels.

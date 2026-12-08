@@ -120,7 +120,7 @@ import java.util.Set;
 public class GameView extends View {
     // ---------- screens ----------
     static final int S_LOAD = 0, S_MAP = 1, S_LEVEL = 2, S_EDIT = 3;
-    static final String BUILD_VERSION = "2.3-beta3";   // v2.2: shown in Settings + HELP > ABOUT (build.sh stamps the same string)
+    static final String BUILD_VERSION = "2.3-beta4";   // v2.2: shown in Settings + HELP > ABOUT (build.sh stamps the same string)
     int screen = S_LOAD;
     float loadT = 0f;   // v0.6: start-screen clock (was the load timer; the start screen no longer auto-advances)
     static final String[] TIPS = {
@@ -443,6 +443,18 @@ public class GameView extends View {
     Plat aiDetourPlat = null;         // the ledge AUTO is detouring onto for loot
     Power aiDetourPw = null;          // the power-up that justified the detour (or null)
     float aiDetourT = 0f;             // detour patience (s); expiry abandons the loot
+    // ---------- v2.3-beta4: block awareness, blacklists, progress watchdog ----------
+    final List<Plat> aiDetourBan = new ArrayList<>();   // loot ledges blacklisted for this attempt
+    final List<Plat> aiAscentBan = new ArrayList<>();   // climb targets blacklisted for this attempt
+    Plat aiAscentShiftPlat = null;    // a shifted-takeoff climb in progress (past a block)
+    Block aiAscentShiftBlock = null;  // the block that forced the shift
+    final List<float[]> aiBanZones = new ArrayList<>();   // zones the watchdog escaped from
+    boolean aiLowRoute = false;       // second stall in a zone: fancy play off there
+    float aiProgX = -999f, aiProgY = 0f, aiProgT = 0f;   // watchdog anchor + no-progress timer
+    float aiEscapeT = 0f;             // >0 while an escape manoeuvre runs
+    int aiEscapes = 0;
+    float aiWaitWit = 0f; boolean aiWaitWitSet = false;       // deliberate-wait witness (this tick)
+    float aiWaitWitPrev = 0f; boolean aiWaitWitPrevSet = false;   // (last tick)
     // ---------- v2.2-beta4 SMARTER AUTO PLAY ----------
     // Perception constants for the rewritten aiDecide (mirrored by
     // BrainNew in hidden_files/ai_sim.py; verify_ai.py asserts them and
@@ -1013,6 +1025,7 @@ public class GameView extends View {
     boolean genBossesD = true;         // v1.6: false only while reproducing the v1.5 seeded layout (Phase D arenas off)
     boolean genTubes = true;           // v1.6: false only while reproducing the v1.5 seeded layout (warp tubes off)
     boolean genVert = true;            // v2.3-beta2: false only while reproducing the beta1 seeded layout (pre-vertical redesign)
+    boolean genClearBlocks = true;     // v2.3-beta4: false only while reproducing any pre-beta4 seeded layout (migration) — the old unchecked block pass
     float courseW = 0f;                // the course's own width — par is pinned to it (§3.2)
     final List<LObj> structs = new ArrayList<>();   // stairs/slopes kept for drawing
     static class Particle { float x, y, vx, vy, life, max, size; int color; }
@@ -4356,9 +4369,9 @@ public class GameView extends View {
      *  secrets switched off) as editable objects — used only by the
      *  Phase B migration in loadCustomOrSeeded. */
     List<LObj> v12SeededObjs(int idx) {
-        genSecrets = false; genBosses = false; genBossesD = false; genTubes = false;
+        genSecrets = false; genBosses = false; genBossesD = false; genTubes = false; genClearBlocks = false;
         List<LObj> out = wideSeededObjs(idx);
-        genSecrets = true; genBosses = true; genBossesD = true; genTubes = true;
+        genSecrets = true; genBosses = true; genBossesD = true; genTubes = true; genClearBlocks = true;
         return out;
     }
     boolean isV12SeededEquivalent(int idx, List<LObj> objs) {
@@ -4370,9 +4383,9 @@ public class GameView extends View {
      *  sub-boss arenas off) as editable objects — used only by the Phase C
      *  migration in loadCustomOrSeeded. */
     List<LObj> v13SeededObjs(int idx) {
-        genBosses = false; genBossesD = false; genTubes = false;
+        genBosses = false; genBossesD = false; genTubes = false; genClearBlocks = false;
         List<LObj> out = wideSeededObjs(idx);
-        genBosses = true; genBossesD = true; genTubes = true;
+        genBosses = true; genBossesD = true; genTubes = true; genClearBlocks = true;
         return out;
     }
     boolean isV13SeededEquivalent(int idx, List<LObj> objs) {
@@ -4384,9 +4397,9 @@ public class GameView extends View {
      *  arenas + warp tubes off) as editable objects — used only by the
      *  Phase D migration in loadCustomOrSeeded. */
     List<LObj> v15SeededObjs(int idx) {
-        genBossesD = false; genTubes = false;
+        genBossesD = false; genTubes = false; genClearBlocks = false;
         List<LObj> out = wideSeededObjs(idx);
-        genBossesD = true; genTubes = true;
+        genBossesD = true; genTubes = true; genClearBlocks = true;
         return out;
     }
     boolean isV15SeededEquivalent(int idx, List<LObj> objs) {
@@ -4400,9 +4413,9 @@ public class GameView extends View {
      *  level data, and is untouched by the retirement. */
     List<LObj> v23SeededObjs(int idx) {
         boolean sv = genVert;
-        genVert = false;
+        genVert = false; genClearBlocks = false;
         List<LObj> out = wideSeededObjs(idx);
-        genVert = sv;
+        genVert = sv; genClearBlocks = true;
         return out;
     }
     boolean isV23SeededEquivalent(int idx, List<LObj> objs) {
@@ -4831,6 +4844,7 @@ public class GameView extends View {
     }
     // generation scratch (single-threaded UI generation only)
     List<LObj> dOut; List<float[]> dSegs, dPits; List<LObj> dPlats; Random dR; int dZone;
+    List<Float> dCourseSprings;   // v2.3-beta4: course springs (authorLevel + auto-aid) for blockClear — vault springs excluded so the sim's set matches
     float segX0(int i) { return dSegs.get(i)[0]; }
     float segX1(int i) { return dSegs.get(i)[1]; }
     float pitX0(int i) { return dPits.get(i)[0]; }
@@ -4866,6 +4880,27 @@ public class GameView extends View {
     }
     void dSpring(float x, float surfY) { dAdd(new LObj(O_SPRING, x, surfY)); }
     void dBlock(float x, float surfY) { LObj b = new LObj(O_NEXUS, x, surfY - 5f); b.w = 3; dAdd(b); }
+    /** v2.3-beta4: is a Nexus block at bx clear of the course's own
+     *  jump geometry? The bump span is [bx-1.4, bx+4.4] (the head-bump
+     *  test's reach): it must not overlap a plat at the block's own
+     *  height (a climb target — the bump kills the climb), a course
+     *  spring's launch column (the bounce rises into the block and
+     *  falls back onto the pad, forever), or a ground-reachable solid
+     *  stack's hop zone [sx-7, sx+7] (the hop the stack demands takes
+     *  off inside the span). The sim's block_clear mirrors this. */
+    boolean blockClear(float bx) {
+        float lo = bx - 1.4f, hi = bx + 4.4f, by = groundY - 5f;
+        for (LObj pl : dPlats) {
+            if (Math.abs(pl.y - by) < 1.6f && pl.x < hi && pl.x + pl.w > lo) return false;
+        }
+        if (dCourseSprings != null) for (float sx : dCourseSprings) {
+            if (sx - 0.8f < hi && sx + 3.8f > lo) return false;
+        }
+        for (LObj o : dOut) {
+            if (o.type == O_SOLID && o.y >= groundY - 9f && o.x - 7f < hi && o.x + 7f > lo) return false;
+        }
+        return true;
+    }
     void dSolid(float x, float topY) { LObj s = new LObj(O_SOLID, x, topY); s.w = 3; dAdd(s); }
     void dStack(float x, int n) { for (int i = 0; i < n; i++) dSolid(x, groundY - 3f * (i + 1)); }
     void dMover(float x, float dy, int w, int variant) {
@@ -4949,11 +4984,16 @@ public class GameView extends View {
         // ---- authored features per level ----
         if (genVert) {
             authorLevel(idx);
+            dCourseSprings = new ArrayList<>();   // v2.3-beta4: the course's own springs (blockClear's set)
+            for (LObj o : dOut) if (o.type == O_SPRING) dCourseSprings.add(o.x);
             if (genSecrets) authorSecrets(idx);   // v1.3 Phase B (§3.4/§4.1); flag off = the v1.2 layout (migration)
         } else {   // v2.3-beta2: the frozen beta1 authoring (migration only)
             authorLevelV23(idx);
+            dCourseSprings = new ArrayList<>();
+            for (LObj o : dOut) if (o.type == O_SPRING) dCourseSprings.add(o.x);
             if (genSecrets) authorSecretsV23(idx);
         }
+        int aidMark = dOut.size();   // v2.3-beta4: auto-aid springs join the course set below
         // ---- auto-aids: any remaining 8-12 wide pit gets a deterministic aid ----
         for (int i = 0; i < dPits.size(); i++) {
             float pw = dPits.get(i)[1] - dPits.get(i)[0];
@@ -4965,6 +5005,7 @@ public class GameView extends View {
             if (aid == 0) dChain(i); else if (aid == 1) dFerry(i);
             else if (aid == 2) dSpringAid(i); else dBridge(i);
         }
+        for (int i = aidMark; i < dOut.size(); i++) { LObj o = dOut.get(i); if (o.type == O_SPRING) dCourseSprings.add(o.x); }
         // ---- coin lines on authored route plats (deterministic 55%) ----
         for (LObj pl : dPlats) {
             if (pl.y < groundY - 1f && dR.nextFloat() < 0.55f)
@@ -4993,9 +5034,41 @@ public class GameView extends View {
             }
         }
         // ---- Nexus blocks: two per segment at bump height ----
+        // v2.3-beta4: every candidate must pass blockClear() — a block
+        // embedded in a climb plat at the plat's own height, hung over
+        // a spring's launch column, or parked over a solid stack's hop
+        // zone bump-kills the exact jump the course demands there (the
+        // L1 first-star stall: the seg-1 block sat inside the first
+        // staircase at the star's own height). Rejected candidates
+        // redraw (bounded), then a deterministic scan, then the
+        // segment goes without. genClearBlocks=false reproduces the
+        // pre-beta4 pass byte-for-byte for the migration checks.
         for (int s = 0; s < dSegs.size(); s++) {
-            dBlock(segX0(s) + 5 + dR.nextFloat() * Math.max(2, segX1(s) - segX0(s) - 12), groundY);
-            if (segX1(s) - segX0(s) > 34) dBlock(segX0(s) + (segX1(s) - segX0(s)) * 0.62f, groundY);
+            float a = segX0(s), b = segX1(s), len = b - a;
+            float bx = a + 5 + dR.nextFloat() * Math.max(2, len - 12);
+            if (genClearBlocks) {
+                int tries = 0;
+                while (!blockClear(bx) && tries < 4) { bx = a + 5 + dR.nextFloat() * Math.max(2, len - 12); tries++; }
+                if (!blockClear(bx)) {
+                    bx = -1;
+                    for (float cand = a + 5; cand <= b - 8; cand += 2) if (blockClear(cand)) { bx = cand; break; }
+                }
+                if (bx >= 0) dBlock(bx, groundY);
+            } else {
+                dBlock(bx, groundY);
+            }
+            if (len > 34) {
+                float bx2 = a + len * 0.62f;
+                if (genClearBlocks && !blockClear(bx2)) {
+                    float keep = -1;
+                    for (float off : new float[]{2f, -2f, 4f, -4f}) {
+                        float c = bx2 + off;
+                        if (c >= a + 3 && c <= b - 6 && blockClear(c)) { keep = c; break; }
+                    }
+                    bx2 = keep;
+                }
+                if (bx2 >= 0) dBlock(bx2, groundY);
+            }
         }
         // ---- decor on the runs ----
         for (float[] sg : dSegs) {
@@ -8546,6 +8619,79 @@ public class GameView extends View {
         if (aiThinkT > 0) return;
         aiThinkT = 0.1f;
         aiDecide();
+        if (aiMode == AI_AUTO) aiWatchdog();   // v2.3-beta4: no permanent stalls
+    }
+
+    /** v2.3-beta4: the Nexus block whose bump span covers [x0, x1] at
+     *  the height a jump from the current footing would meet it — the
+     *  AI's first-ever scan of the block layer (genWide always placed
+     *  blocks; aiDecide never modelled them, so a block embedded in a
+     *  climb target was an invisible jump-killer). Mirrors the sim's
+     *  BrainNew.block_threat. */
+    Block aiBlockThreat(float x0, float x1, float refY) {
+        for (Block bl : blocks) {
+            if (Math.abs(bl.y - refY) < 1.6f && bl.x - 1.4f < x1 && bl.x + 4.4f > x0) return bl;
+        }
+        return null;
+    }
+    boolean aiInBanZone(float x) {
+        for (float[] z : aiBanZones) if (x > z[0] - 2f && x < z[1] + 2f) return true;
+        return false;
+    }
+
+    /** v2.3-beta4: NO PERMANENT STALLS. Runs at the 10 Hz think tick
+     *  after aiDecide (AUTO only). Progress = passing the anchor by
+     *  2.5 in x, or a 3+ height change while not losing ground (climbs
+     *  count). A deliberate wait is exempt ONLY while its witness
+     *  verifiably cycles (patrol x, ferry x, vent cycle — set by
+     *  aiDecide; a wait on a static condition gets no witness and the
+     *  timer runs). At 6.0s without progress: ESCAPE — blacklist the
+     *  zone, drop any detour, back out to the anchor's left with a
+     *  full jump. A second stall inside an already-banned zone sets
+     *  aiLowRoute (detours/climbs there are suppressed) and feeds the
+     *  unchanged 8s rule the truth (aiStuckT = 8 burns the attempt):
+     *  a motion loop defeats the stillness sampler by construction,
+     *  so a twice-banned zone ends the attempt instead of looping to
+     *  the 45-minute cap. Boss fights are exempt. Mirrors the sim's
+     *  BrainNew.watchdog. */
+    void aiWatchdog() {
+        if (boss.present && boss.active && !boss.dead) { aiProgX = hx; aiProgY = hy; aiProgT = 0f; return; }
+        if (aiProgX < -900f) { aiProgX = hx; aiProgY = hy; aiProgT = 0f; }
+        if (Math.abs(hx - aiProgX) > 30f || Math.abs(hy - aiProgY) > 30f) {
+            aiProgX = hx; aiProgY = hy; aiProgT = 0f; return;   // respawn teleport: re-anchor
+        }
+        if (aiEscapeT > 0f) {
+            aiEscapeT -= 0.1f;
+            padR = false;
+            padL = hx > aiProgX - 6f;
+            if (aiEscapeT <= 0f) { aiProgX = hx; aiProgY = hy; aiProgT = 0f; }
+            aiWaitWitPrev = aiWaitWit; aiWaitWitPrevSet = aiWaitWitSet;
+            return;
+        }
+        if (hx > aiProgX + 2.5f || (Math.abs(hy - aiProgY) > 3.0f && hx > aiProgX - 1f)) {
+            aiProgX = hx; aiProgY = hy; aiProgT = 0f;
+        } else if (aiWaitWitSet && aiWaitWitPrevSet && Math.abs(aiWaitWit - aiWaitWitPrev) > 0.03f) {
+            aiProgT = 0f;   // the thing waited for is verifiably cycling
+        } else {
+            aiProgT += 0.1f;
+        }
+        aiWaitWitPrev = aiWaitWit; aiWaitWitPrevSet = aiWaitWitSet;
+        if (aiProgT >= 6f) {
+            float zx0 = aiProgX - 6f, zx1 = aiProgX + 10f;
+            for (float[] z : aiBanZones) {
+                if (zx0 < z[1] && zx1 > z[0]) { aiLowRoute = true; aiStuckT = 8f; break; }
+            }
+            aiBanZones.add(new float[]{zx0, zx1});
+            if (aiDetourPlat != null) {
+                if (!aiDetourBan.contains(aiDetourPlat)) aiDetourBan.add(aiDetourPlat);
+                aiDetourPlat = null; aiDetourPw = null;
+            }
+            aiLandX = -1f;
+            aiEscapes++;
+            aiEscapeT = 1.1f;
+            aiProgT = 0f;
+            if (hOnGround) { pressJump(); aiHoldFull = true; }
+        }
     }
 
     float[] segAt(float x) {
@@ -9298,6 +9444,7 @@ public class GameView extends View {
      *  clusters and power-ups via the detour layer, Nexus blocks bumped
      *  on the route — under the same AUTO rules (loot is in-run only). */
     void aiDecide() {
+        aiWaitWitSet = false;   // v2.3-beta4: deliberate-wait witness, set by the waits below
         if (boss.present && boss.active && !boss.dead) { aiBossDrive(); return; }
         boolean goR = true, goL = false, jump = false, full = true, hold = false;
         float front = hx + 1.2f, heroCx = hx + 1.3f;
@@ -9352,6 +9499,7 @@ public class GameView extends View {
                     for (Spring s : springs) if (Math.abs(s.y - groundY) < 0.6f && s.x > gapStart - 7f && s.x < gapStart + 1f) spr = s;
                 }
             }
+            if (spr != null && aiBlockThreat(spr.x - 0.8f, spr.x + 3.8f, groundY - 5f) != null) spr = null;   // v2.3-beta4: a block over the pad kills the bounce mid-rise — treat the pad as absent
             Enemy foe = null; float foeD = 1e9f;
             for (Enemy e : enemies) {
                 if (e.state != 0 && e.state != 6) continue;
@@ -9469,6 +9617,7 @@ public class GameView extends View {
                         jump = true; full = true; aiLandX = foe.x + 9f;   // leap clean over
                     } else if (foeD <= AI_HOLD_D && (approaching || foeD <= 4.2f)) {
                         hold = true; goR = false;                          // wait the patrol out (deliberate wait)
+                        aiWaitWit = foe.x; aiWaitWitSet = true;   // v2.3-beta4: the patrol is the witness
                         if (foeD < AI_SAFE_D) goL = true;
                     }
                 } else if (foeD <= jumpD) {
@@ -9483,7 +9632,10 @@ public class GameView extends View {
                     if (dSp < 4.6f) {
                         if (landingClear(spikes.x + spikes.w + 0.5f, spikes.x + spikes.w + 6.5f)) {
                             if (dSp <= 3.4f) { jump = true; full = spikes.w > 3; aiLandX = spikes.x + spikes.w + 3f; }
-                        } else if (dSp < 3.4f) { hold = true; goR = false; }
+                        } else if (dSp < 3.4f) {
+                            hold = true; goR = false;
+                            if (foe != null) { aiWaitWit = foe.x; aiWaitWitSet = true; }   // v2.3-beta4: waiting on the landing guard
+                        }
                     }
                 }
                 if (vent != null && !jump) {
@@ -9492,6 +9644,7 @@ public class GameView extends View {
                     boolean unsafe = cyc < 1.1f || cyc >= 1.95f;   // flaming, or too late to clear before it flames
                     if (unsafe && vd <= 7.5f) {
                         hold = true; goR = false;                  // wait for the off-window (deliberate wait)
+                        aiWaitWit = cyc; aiWaitWitSet = true;   // v2.3-beta4: the vent cycle always advances
                         if (vd < 3.4f) goL = true;
                     }
                 }
@@ -9500,7 +9653,10 @@ public class GameView extends View {
                     if (sd > 0.5f && sd < 6.5f) {
                         if (landingClear(scx + 3f, scx + 9f)) {
                             if (sd <= 4.6f) { jump = true; full = true; aiLandX = scx + 6f; }
-                        } else if (sd <= 5.0f) { hold = true; goR = false; }
+                        } else if (sd <= 5.0f) {
+                            hold = true; goR = false;
+                            if (foe != null) { aiWaitWit = foe.x; aiWaitWitSet = true; }   // v2.3-beta4
+                        }
                     }
                 }
             }
@@ -9531,10 +9687,16 @@ public class GameView extends View {
                             // speed and he slides off before centring.
                             if (aid.x + aid.w >= gapStart + 5.5f && aid.x <= gapStart + 1.5f) {
                                 // in the window: walk on, drop on
-                            } else if (gapDist < 4.2f) { goR = false; hold = true; }
+                            } else if (gapDist < 4.2f) {
+                                goR = false; hold = true;
+                                aiWaitWit = aid.x; aiWaitWitSet = true;   // v2.3-beta4: the ferry is the witness
+                            }
                         } else if (aid.x <= gapStart + 2.5f) {
                             if (gapDist <= 2.6f) { jump = true; full = true; aiLandX = gapEnd + 1f; }   // hop aboard
-                        } else if (gapDist < 4.2f) { goR = false; hold = true; }      // wait for the ferry
+                        } else if (gapDist < 4.2f) {
+                            goR = false; hold = true;      // wait for the ferry
+                            aiWaitWit = aid.x; aiWaitWitSet = true;   // v2.3-beta4
+                        }
                     }
                 } else if (deck != null) {
                     // a ground-level deck covers the gap start (the pound
@@ -9561,14 +9723,19 @@ public class GameView extends View {
                     // arena exit stairs); single blocks keep the old cut
                     // hop (a full one sails onto whatever the block was
                     // guarding)
-                    if (s.x - front > 0.2f && s.x - front < 4.2f && hy > s.y - 0.4f && hy - 4.4f < s.y + 3f) {
+                    // v2.3-beta4: the window reaches to -1.0 (already
+                    // touching): a bump hop can land him pressed against
+                    // a stack, where the old 0.2 lower bound left the hop
+                    // branch dead and he parked forever, pushing on the
+                    // wall (the L1 seg-4 stack park)
+                    if (s.x - front > -1.0f && s.x - front < 4.2f && hy > s.y - 0.4f && hy - 4.4f < s.y + 3f) {
                         boolean stacked = false;
                         for (Solid s2 : solids) if (s2.x == s.x && Math.abs(s2.y - (s.y - 3f)) < 0.1f) { stacked = true; break; }
                         jump = true; full = stacked; break;
                     }
                 }
                 if (!jump) for (LObj s : structs) {
-                    if (s.type == O_STAIRS && !s.flip && s.x - front > 0.2f && s.x - front < 4.2f && Math.abs(s.y - hy) < 1.2f) { jump = true; full = false; break; }
+                    if (s.type == O_STAIRS && !s.flip && s.x - front > -1.0f && s.x - front < 4.2f && Math.abs(s.y - hy) < 1.2f) { jump = true; full = false; break; }
                 }
             }
             // ---------- ASCENT (v2.3-beta2): climb the step chains ----------
@@ -9584,6 +9751,8 @@ public class GameView extends View {
                 for (Plat pl : plats) {
                     if (pl.ghost || pl.cracked || pl.broken) continue;
                     if (pl == standPlat) continue;
+                    if (aiAscentBan.contains(pl)) continue;   // v2.3-beta4 blacklist
+                    if (aiLowRoute && aiInBanZone(pl.x + pl.w / 2f)) continue;   // v2.3-beta4: low route in escaped zones
                     // a plat hanging over a pit belongs to the GAP
                     // protocol when he is on the ground — sniping it
                     // with a full hop strands him mid-pit (the chain
@@ -9594,9 +9763,40 @@ public class GameView extends View {
                     float d = pl.x - heroCx;
                     if (d >= -1f && d <= 10f && (best == null || pl.x < best.x)) best = pl;
                 }
-                if (best != null && best.x - heroCx <= 2.6f) {
-                    jump = true; full = (hy - best.y) > 3.4f;
-                    if (full) aiLandX = best.x + best.w / 2f;
+                if (best != null && (best.dyn == 1 || best.dyn == 2)) { aiWaitWit = best.x; aiWaitWitSet = true; }   // v2.3-beta4: waiting on a mover is a witnessed wait
+                if (aiAscentShiftPlat != null && !jump) {
+                    // v2.3-beta4: executing a shifted takeoff — walk right
+                    // past the block's span, then jump up through the step
+                    Plat pl = aiAscentShiftPlat; Block bl = aiAscentShiftBlock;
+                    if (standPlat == pl || pl.broken) {
+                        aiAscentShiftPlat = null; aiAscentShiftBlock = null;   // arrived (or the step is gone)
+                    } else if (hx >= bl.x + 4.7f) {
+                        jump = true; full = (hy - pl.y) > 3.4f;
+                        aiLandX = pl.x + pl.w / 2f;
+                        aiAscentShiftPlat = null; aiAscentShiftBlock = null;
+                    } else if (hx > pl.x + pl.w - 1.0f) {
+                        if (!aiAscentBan.contains(pl)) aiAscentBan.add(pl);
+                        aiAscentShiftPlat = null; aiAscentShiftBlock = null;   // walked past the step: it can't be mounted from here
+                    } else {
+                        goR = true; goL = false;   // walk to the shifted takeoff
+                    }
+                }
+                if (best != null && best.x - heroCx <= 2.6f && aiAscentShiftPlat == null) {
+                    // v2.3-beta4: a Nexus block in the rise column kills
+                    // the jump dead (head-bump) — the old brain jumped
+                    // into it forever. Shift the takeoff past the
+                    // block's span when the step reaches past it
+                    // (one-way plats let him rise through from beneath);
+                    // when it doesn't, blacklist the step for the attempt.
+                    Block bl = aiBlockThreat(hx - 0.3f, hx + 2.4f, hy - 5f);
+                    if (bl == null) {
+                        jump = true; full = (hy - best.y) > 3.4f;
+                        if (full) aiLandX = best.x + best.w / 2f;
+                    } else if (best.x + best.w >= bl.x + 4.4f + 2.6f) {
+                        aiAscentShiftPlat = best; aiAscentShiftBlock = bl;
+                    } else {
+                        if (!aiAscentBan.contains(best)) aiAscentBan.add(best);
+                    }
                 }
             }
             // ---------- SPRINGBOARD (v2.3-beta2): ride the course springs ----------
@@ -9612,7 +9812,10 @@ public class GameView extends View {
                             if (pl.ghost || pl.cracked || pl.dyn != 0) continue;
                             if (pl.y >= sp.y - 16.2f && pl.y < sp.y - 6f && pl.x >= sp.x - 4f && pl.x <= sp.x + 21f) { tgt = pl; break; }
                         }
-                        if (tgt != null) { jump = true; full = false; }
+                        if (tgt != null && aiBlockThreat(sp.x - 0.8f, sp.x + 3.8f, groundY - 5f) == null) { jump = true; full = false; }
+                        // v2.3-beta4: a block over the pad kills the bounce
+                        // mid-rise (bump -> fall back onto the pad -> bounce
+                        // -> ...): with one overhead he just walks over it
                         break;
                     }
                 }
@@ -9630,16 +9833,42 @@ public class GameView extends View {
                 if (aiDetourPlat != null) {
                     aiDetourT -= 0.1f;
                     Plat pl = aiDetourPlat;
-                    if (aiDetourT <= 0f || (aiDetourPw != null && aiDetourPw.got)) {
+                    if (aiDetourPw != null && aiDetourPw.got) {
+                        aiDetourPlat = null; aiDetourPw = null;
+                        aiProgX = hx; aiProgY = hy; aiProgT = 0f;   // v2.3-beta4: loot secured = progress
+                    } else if (aiDetourT <= 0f) {
+                        // v2.3-beta4 DETOUR DISCIPLINE: the budget is a
+                        // hard budget — on expiry the ledge is BLACKLISTED
+                        // for the attempt (the pre-beta4 brain re-acquired
+                        // the same ledge in the same tick, forever)
+                        if (!aiDetourBan.contains(pl)) aiDetourBan.add(pl);
                         aiDetourPlat = null; aiDetourPw = null;
                     } else if (standPlat == pl) {
                         goR = true; goL = false;   // cross the ledge; pickups collect by touch
                         if (hx > pl.x + pl.w - 0.5f) { aiDetourPlat = null; aiDetourPw = null; }   // far edge: drop back to the route
                     } else if (standPlat == null && Math.abs(hy - groundY) < 0.6f) {
                         float tgt = pl.x + Math.min(2f, pl.w / 2f);
-                        float d = tgt - heroCx;
-                        if (Math.abs(d) > 1.0f) { goR = d > 0; goL = d < 0; }
-                        if (Math.abs(d) <= 2.2f) { jump = true; full = true; }
+                        // v2.3-beta4: a block in the rise column (the L1
+                        // first-star trap: a block embedded in the step at
+                        // the star's own height) — shift the takeoff past
+                        // the span if the ledge reaches past it, else
+                        // abandon + blacklist. The flag outranks loot.
+                        Block bl = Math.abs(tgt - heroCx) <= 3.4f ? aiBlockThreat(hx - 0.3f, hx + 2.4f, hy - 5f) : null;
+                        boolean abandoned = false;
+                        if (bl != null && bl.x + 6.0f > tgt) {
+                            if (bl.x + 6.0f <= pl.x + pl.w - 1.0f) {
+                                tgt = bl.x + 6.0f;
+                            } else {
+                                if (!aiDetourBan.contains(pl)) aiDetourBan.add(pl);
+                                aiDetourPlat = null; aiDetourPw = null;
+                                abandoned = true;
+                            }
+                        }
+                        if (!abandoned) {
+                            float d = tgt - heroCx;
+                            if (Math.abs(d) > 1.0f) { goR = d > 0; goL = d < 0; }
+                            if (Math.abs(d) <= 2.2f) { jump = true; full = true; }
+                        }
                     } else {
                         aiDetourPlat = null; aiDetourPw = null;   // knocked off course: abandon
                     }
@@ -9648,7 +9877,18 @@ public class GameView extends View {
                     // a Nexus block overhead on the route: a short hop bumps it
                     for (Block bl : blocks) {
                         if (!bl.used && heroCx > bl.x - 0.2f && heroCx < bl.x + 3.2f
-                                && Math.abs(bl.y - (hy - 5f)) < 1.6f) { jump = true; full = false; break; }
+                                && Math.abs(bl.y - (hy - 5f)) < 1.6f) {
+                            // v2.3-beta4: never bump-hop where the fall can
+                            // land on a spring — the bounce rises straight
+                            // back into the (now used, still solid) block,
+                            // forever (the L1 seg-3 spring trap)
+                            boolean springFall = false;
+                            for (Spring sp : springs) {
+                                if (Math.abs(sp.y - groundY) < 0.6f && sp.x - 0.8f < bl.x + 7f && sp.x + 3.8f > bl.x - 4f) { springFall = true; break; }
+                            }
+                            if (springFall) continue;
+                            jump = true; full = false; break;
+                        }
                     }
                 }
                 if (aiDetourPlat == null && !jump && (foe == null || foeD >= 10f)) {
@@ -9665,11 +9905,12 @@ public class GameView extends View {
                         for (Plat p2 : plats) {
                             if (Math.abs(p2.y - pw.y) < 0.8f && pw.x > p2.x - 1f && pw.x < p2.x + p2.w + 1f) { pl = p2; break; }
                         }
-                        if (pl != null && aiDetourSafe(pl) && d < bestD) { bestD = d; bestPlat = pl; bestPw = pw; }
+                        if (pl != null && !aiDetourBan.contains(pl) && !aiInBanZone(pl.x + pl.w / 2f) && aiDetourSafe(pl) && d < bestD) { bestD = d; bestPlat = pl; bestPw = pw; }
                     }
                     if (bestPlat == null) {
                         for (Plat pl : plats) {
                             if (pl.dyn != 0 || pl.ghost || pl.cracked) continue;
+                            if (aiDetourBan.contains(pl) || aiInBanZone(pl.x + pl.w / 2f)) continue;   // v2.3-beta4 blacklist
                             int n = 0;
                             for (CoinP c : coinPs) {
                                 if (!c.got && Math.abs(c.y - (pl.y - 1.4f)) < 0.9f && c.x > pl.x - 1f && c.x < pl.x + pl.w + 1f) n++;
@@ -9778,6 +10019,7 @@ public class GameView extends View {
         testMode = true;
         aiMode = 1; aiFails = 0; aiStuckT = 0f; aiLastX = hx;
         aiDeathPits.clear(); aiHurtSpots.clear();
+        aiDetourBan.clear(); aiAscentBan.clear(); aiBanZones.clear(); aiLowRoute = false; aiAscentShiftPlat = null; aiAscentShiftBlock = null; aiProgX = -999f; aiProgT = 0f; aiEscapeT = 0f;   // v2.3-beta4: per-attempt blacklists + watchdog reset
         screen = S_LEVEL;
         showToast("AUTO-PLAY: WATCHING YOUR LEVEL");
     }
@@ -9792,6 +10034,7 @@ public class GameView extends View {
         demoMode = true;
         aiFails = 0; aiStuckT = 0f;
         aiDeathPits.clear(); aiHurtSpots.clear();
+        aiDetourBan.clear(); aiAscentBan.clear(); aiBanZones.clear(); aiLowRoute = false; aiAscentShiftPlat = null; aiAscentShiftBlock = null; aiProgX = -999f; aiProgT = 0f; aiEscapeT = 0f;   // v2.3-beta4: per-attempt blacklists + watchdog reset
         if (mode == 3) buildSeededRun(idx); else buildForPlay(idx);
         hearts = 3;
         testMode = true;         // no unlocks during a demo
@@ -9809,6 +10052,7 @@ public class GameView extends View {
         int nx = aiMode == 3 ? teaserNext() : (curLevel + 1) % 20;
         aiFails = 0; aiStuckT = 0f;
         aiDeathPits.clear(); aiHurtSpots.clear();
+        aiDetourBan.clear(); aiAscentBan.clear(); aiBanZones.clear(); aiLowRoute = false; aiAscentShiftPlat = null; aiAscentShiftBlock = null; aiProgX = -999f; aiProgT = 0f; aiEscapeT = 0f;   // v2.3-beta4: per-attempt blacklists + watchdog reset
         if (aiMode == 3) { buildSeededRun(nx); teaserVeil = 1f; }
         else buildForPlay(nx);
         hearts = 3;
@@ -9849,6 +10093,7 @@ public class GameView extends View {
         autoAttemptsN++;
         aiFails = 0; aiStuckT = 0f; aiThinkT = 0f; aiSampleT = 0f;
         aiDeathPits.clear(); aiHurtSpots.clear();
+        aiDetourBan.clear(); aiAscentBan.clear(); aiBanZones.clear(); aiLowRoute = false; aiAscentShiftPlat = null; aiAscentShiftBlock = null; aiProgX = -999f; aiProgT = 0f; aiEscapeT = 0f;   // v2.3-beta4: per-attempt blacklists + watchdog reset
         buildSeededRun(idx);
         hearts = 3; testMode = true; demoMode = true;
         aiLastX = hx;
@@ -14603,7 +14848,7 @@ public class GameView extends View {
         "B:The red BUILD button on the map opens the full level editor: every object, stamps, doors with rooms behind them, TEST FROM HERE playtesting, and MB1. level codes to share what you make. Press VERIFY and the game studies your level the way its own AI sees it - THE MAP SAYS whether it can be beaten, and lists what is stranded. Work-in-progress autosaves to a draft, so a dead battery never eats your build.",
         "H:AUTO CAMPAIGN",
         "B:AUTO, on the start screen or the map, plays the whole campaign itself: 20 levels in order, each with its designed hero, all five bosses fought for real. Two rules, printed on its results card: AUTO SAVES NOTHING - your progress is untouched - and AUTO NEVER SKIPS: if a level burns all 5 attempts, the run stops there and the card says THIS ONE NEEDS A HUMAN.",
-        "B:HOW AUTO PLAYS (v2.2-beta5): it watches the level ahead and plays it properly - it jumps pits at the edge, stomps the enemies it can land on, leaps the ones it must never touch (Spiky, a paused Gear-Bot) or waits for their patrol to pass, times fire vents and saws to their off-beat, and rides ferries and spring pads across pits too wide to jump. Each hero uses their own trick: Leo hovers, Vex air-dashes, Nando double-jumps, Nova climbs, Gearbeard pounds through cracked floors. It also COLLECTS as it goes: coin lines and power-ups on ledges it can reach and leave safely, and a bump for every Nexus block on the route - but no coin is worth a life, so loot guarded by an enemy or hanging over a pit is left behind. And it FIGHTS THE BOSSES by their own mechanics: it camps the arena perch and drops on Brambleback only when he wilts, throws a shell into Voltclaw's overcharge to short him out, baits Galehawk into the mast, stays on the brass grates while the Forgemaster burns, and against King Gear it lives by the core - gold takes shells only, flared takes stomps, dark takes nothing, and nobody stands on the floor when the Core Slam falls. If a pit is honestly too wide and there is no ride, AUTO stops at the edge instead of walking off - and waiting patiently never costs it an attempt.",
+        "B:HOW AUTO PLAYS (v2.2-beta5): it watches the level ahead and plays it properly - it jumps pits at the edge, stomps the enemies it can land on, leaps the ones it must never touch (Spiky, a paused Gear-Bot) or waits for their patrol to pass, times fire vents and saws to their off-beat, and rides ferries and spring pads across pits too wide to jump. Each hero uses their own trick: Leo hovers, Vex air-dashes, Nando double-jumps, Nova climbs, Gearbeard pounds through cracked floors. It also COLLECTS as it goes: coin lines and power-ups on ledges it can reach and leave safely, and a bump for every Nexus block on the route - but no coin is worth a life, so loot guarded by an enemy or hanging over a pit is left behind. And it FIGHTS THE BOSSES by their own mechanics: it camps the arena perch and drops on Brambleback only when he wilts, throws a shell into Voltclaw's overcharge to short him out, baits Galehawk into the mast, stays on the brass grates while the Forgemaster burns, and against King Gear it lives by the core - gold takes shells only, flared takes stomps, dark takes nothing, and nobody stands on the floor when the Core Slam falls. If a pit is honestly too wide and there is no ride, AUTO stops at the edge instead of walking off - and waiting patiently never costs it an attempt. And if it ever gets stuck chasing something it cannot reach, it gives up on that spot, backs off, and takes the low road - it never loops forever.",
         "H:UPDATES COLD-BOOT",
         "B:Every update is a cold boot: a new version always opens on the loading screen and waits for your START tap. Only the 'where was I standing' snapshot is discarded - levels, stars, coins, gear and shards are never touched. On the same version there is no load screen: your home stays exactly where you left it.",
         "H:IT IS ALSO YOUR HOME SCREEN",

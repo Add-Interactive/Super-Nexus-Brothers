@@ -8,8 +8,11 @@ Ported from GameView.java (updateLevel hero physics, updateEnemy /
 hopperUpdate / enemyGravity / enemyFloorAt, checkHazards, checkEnemyContacts,
 shell rules, pitFall / heroHurt, genWide + authorLevel + the auto-aid pass).
 Simplifications (documented, all conservative — they can only make the sim
-HARDER or neutral vs the phone): no Nexus blocks (head-bumps only), no coins,
-no doors / tubes / chests / shards (AUTO never uses them), no boss FIGHTS
+HARDER or neutral vs the phone): Nexus blocks ARE placed (v2.3-beta4: the
+genWide draw replay below — java.util.Random through the style/coin/block
+draws, with the beta4 clearance rule; legacy_blocks() replays the pre-beta4
+rule for the stall fixture), no doors / tubes / chests / shards (AUTO never
+uses them), no boss FIGHTS
 (the boss driver aiBossDrive is unchanged by beta4 — a boss level's course
 counts as traversed when the hero reaches the arena gate), groundY fixed at
 37 cells (rows 44; only relative geometry matters), dt = 1/60.
@@ -18,7 +21,7 @@ The NEW brain here is the reference implementation: GameView.aiDecide must
 mirror it (verify_ai asserts the shared constants + branch markers in the
 Java source).
 """
-import math
+import math, os, re
 
 COLS, WW, ROWS, GY = 54, 270.0, 44, 37.0
 CH_PAX, CH_BOLT, CH_NOVA, CH_GEAR, CH_VEX = 0, 1, 2, 3, 4
@@ -121,7 +124,7 @@ class Boss:
     def cx(s): return s.x + s.bodyW / 2.0
 
 # ---------------- level generation (genWide port) ----------------
-def build_level(idx):
+def build_level(idx, blocks='new'):
     """genWide + authorLevel + auto-aid pass, runtime objects only."""
     w = World()
     runs, pits_w = DES_RUNS[idx], DES_PITS[idx]
@@ -452,7 +455,132 @@ def build_level(idx):
                 for sg in segs:
                     if sg[0] > tx: px = sg[0] + 3; break
         w.powers.append([kinds[i], px, py, False])
+    if blocks == 'new': place_blocks(w, idx)          # v2.3-beta4 clearance rule
+    elif blocks == 'legacy': place_blocks(w, idx, legacy=True)
     return w
+
+# ---------------- v2.3-beta4: genWide draw replay (Nexus blocks) ----------------
+# The phone's genWide draws EVERYTHING from one java.util.Random(seed):
+# style picks (authorLevel + authorSecrets + authorTubes), then one
+# nextFloat per coin-line plat, then the block pass. The sim never drew
+# blocks at all before beta4 — its worlds were block-free, which is why
+# the L1 first-star stall (a block embedded in the staircase at the
+# star's own height) could not reproduce here. This replay parses the
+# draw counts out of GameView.java and replays the exact sequence.
+class JavaRandom:
+    _MASK = (1 << 48) - 1; _MULT = 0x5DEECE66D; _ADD = 0xB
+    def __init__(s, seed): s.s = (seed ^ JavaRandom._MULT) & JavaRandom._MASK
+    def _next(s, bits):
+        s.s = (s.s * JavaRandom._MULT + JavaRandom._ADD) & JavaRandom._MASK
+        return s.s >> (48 - bits)
+    def next_int4(s): return (4 * s._next(31)) >> 31   # nextInt(4): (int)((4 * next(31)) >> 31)
+    def next_float(s): return s._next(24) / float(1 << 24)
+
+_GEN = None
+def _gen_tables():
+    """(SEEDS, STYLE_DRAWS, VAULT_SX) parsed from GameView.java. Style
+    draws per level = textual dStyle() in the authorLevel case + dTier
+    x1 + sum of dSteps n + dTower x3 + dSkyRoute x3 + dVault x3
+    (authorSecrets) + dStyle() in the authorTubes case (L3's crack
+    plat). verify_ai re-derives the same numbers independently."""
+    global _GEN
+    if _GEN is not None: return _GEN
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..',
+                        'app', 'src', 'com', 'addinteractive', 'supernexus', 'GameView.java')
+    src = open(path).read()
+    seeds = [int(m.group(1)) for m in re.finditer(r'new LevelDef\("[^"]+",\s*"[^"]+",\s*(\d+)', src)]
+    def cases(body):
+        parts = re.split(r'(?m)^            case (\d+):', body)
+        return {int(parts[i]): parts[i + 1] for i in range(1, len(parts), 2)}
+    al = cases(src[src.index('void authorLevel(int idx)'):src.index('void authorLevelV23')])
+    asec = cases(src[src.index('void authorSecrets(int idx)'):src.index('void authorTubes(int idx)')])
+    atub = cases(src[src.index('void authorTubes(int idx)'):src.index('void dTube')])
+    def clean(t): return '\n'.join(l.split('//')[0] for l in t.split('\n'))
+    style = {}; vault = {}
+    for idx in range(20):
+        txt = clean(al[idx])
+        n = txt.count('dStyle()') + len(re.findall(r'\bdTier\(', txt))
+        for m in re.finditer(r'\bdSteps\(([^)]*)\)', txt):
+            n += int(float(m.group(1).split(',')[3].strip().rstrip('f')))
+        n += len(re.findall(r'\bdTower\(', txt)) * 3 + len(re.findall(r'\bdSkyRoute\(', txt)) * 3
+        sec = clean(asec.get(idx, ''))
+        n += len(re.findall(r'\bdVault\(', sec)) * 3
+        mv = re.search(r'\bdVault\((\d+)', sec)
+        if mv: vault[idx] = int(mv.group(1))
+        n += clean(atub.get(idx, '')).count('dStyle()')
+        style[idx] = n
+    _GEN = (seeds, style, vault)
+    return _GEN
+
+def _coin_draws(idx, w):
+    """One nextFloat per dPlats plat above the ground line: the sim's
+    static non-ghost plats + the secrets plats the sim does not build
+    (3 per cloud vault, 1 for L3's tube-cover plat)."""
+    seeds, style, vault = _gen_tables()
+    n = sum(1 for p in w.plats if p.dyn == 0 and not p.ghost and p.y < GY - 1)
+    if idx in vault: n += 3
+    if idx == 2: n += 1
+    return n
+
+def block_clear(bx, plats, springs, solids=()):
+    """The beta4 clearance rule (GameView.blockClear mirrors it): a
+    block is clear iff its bump span [bx-1.4, bx+4.4] overlaps no plat
+    at the block's own height, no spring's launch column, and no
+    ground-reachable solid stack's hop zone [sx-7, sx+7] — a block
+    hanging over a stack's takeoff column bump-kills the hop the
+    stack demands (the L1 seg-4 park: block span ending at 148.8,
+    the stack's contact column at 148.7)."""
+    lo, hi = bx - 1.4, bx + 4.4
+    for (px, py, pw) in plats:
+        if abs(py - (GY - 5)) < 1.6 and px < hi and px + pw > lo: return False
+    for (sx, sy) in springs:
+        if sx - 0.8 < hi and sx + 3.8 > lo: return False
+    for (sx, sy) in solids:
+        if sy >= GY - 9 and sx - 7 < hi and sx + 7 > lo: return False
+    return True
+
+def place_blocks(w, idx, legacy=False):
+    """Replay genWide's draws and place the segment blocks. legacy=True
+    replays the pre-beta4 rule (first candidate always kept, fixed-x
+    second block unchecked) — the stall fixture's world."""
+    seeds, style, vault = _gen_tables()
+    r = JavaRandom(seeds[idx])
+    for _ in range(style[idx]): r.next_int4()
+    for _ in range(_coin_draws(idx, w)): r.next_float()
+    plats = [(p.x, p.y, p.w) for p in w.plats if p.dyn == 0 and not p.ghost]
+    if idx == 2: plats.append((102.0, GY - 5.1, 12.0))   # authorTubes' crack-cover plat
+    springs = list(w.springs)
+    solids = list(w.solids)
+    out = []
+    for (a, b) in w.segs:
+        ln = b - a
+        if legacy:
+            out.append([a + 5 + r.next_float() * max(2.0, ln - 12), GY - 5, False])
+            if ln > 34: out.append([a + ln * 0.62, GY - 5, False])
+            continue
+        bx = a + 5 + r.next_float() * max(2.0, ln - 12)
+        tries = 0
+        while not block_clear(bx, plats, springs, solids) and tries < 4:
+            bx = a + 5 + r.next_float() * max(2.0, ln - 12); tries += 1
+        if not block_clear(bx, plats, springs, solids):
+            bx = -1.0; cand = a + 5
+            while cand <= b - 8:
+                if block_clear(cand, plats, springs, solids): bx = cand; break
+                cand += 2
+        if bx >= 0: out.append([bx, GY - 5, False])
+        if ln > 34:
+            bx2 = a + ln * 0.62
+            if not block_clear(bx2, plats, springs, solids):
+                bx2 = -1.0
+                for off in (2, -2, 4, -4):
+                    c = a + ln * 0.62 + off
+                    if a + 3 <= c <= b - 6 and block_clear(c, plats, springs, solids): bx2 = c; break
+            if bx2 >= 0: out.append([bx2, GY - 5, False])
+    w.blocks = out
+
+def legacy_blocks_world(idx):
+    """The level as the pre-beta4 phone generated it (old block rule)."""
+    return build_level(idx, blocks='legacy')
 
 def aid_near(w, x0, x1):
     for p in w.plats:
@@ -1647,6 +1775,7 @@ class BrainBase:
         if s.thinkT > 0: return
         s.thinkT = 0.1
         s.decide()
+        if getattr(s, 'watchdog_on', False): s.watchdog()   # v2.3-beta4 (BrainNew only)
     # helpers shared by both brains (GameView helpers, ported)
     def gate_near(s, ahead):
         g = s.g
@@ -1909,7 +2038,7 @@ AI_BUDGET = {           # planning ranges (verify_ai budgets): a gap wider than
 }
 
 class BrainNew(BrainBase):
-    def __init__(s):
+    def __init__(s, legacy=False):
         super().__init__()
         s.landX = None      # planned landing x (gap far edge / past an enemy)
         # v2.2-beta5: boss-brain + collecting state
@@ -1919,10 +2048,99 @@ class BrainNew(BrainBase):
         s.detourPlat = None   # the ledge AUTO is detouring onto for loot
         s.detourPw = None     # the power-up that justified the detour (or None)
         s.detourT = 0.0       # detour patience (s); expiry abandons the loot
+        # v2.3-beta4: block awareness + detour blacklist + progress
+        # watchdog. legacy=True replays the pre-beta4 brain (the stall
+        # fixture's control): no block scan, no blacklist, no watchdog.
+        s.legacy = legacy
+        s.watchdog_on = not legacy
+        s.detourBan = []        # plats blacklisted for this attempt
+        s.ascentBan = []        # climb targets blacklisted for this attempt
+        s.ascentShift = None    # (plat, block): a shifted-takeoff climb in progress
+        s.banZones = []         # (x0, x1) zones the watchdog escaped from
+        s.lowRoute = False      # second stall in a zone: fancy play off there
+        s.progX, s.progY, s.progT = 5.0, GY, 0.0   # watchdog anchor + timer
+        s.escapeT = 0.0
+        s.escapes = 0
+        s.waitWit = None; s.waitWitPrev = None   # deliberate-wait witness value
+
+    def block_threat(s, x0, x1, refY=None):
+        """A Nexus block whose bump span intersects [x0, x1] at the
+        height a jump from the current footing would meet it — the
+        block the old brain could not see at all (genWide places blocks
+        the AI's scan never modelled). None when legacy or clear."""
+        if s.legacy: return None
+        g = s.g
+        ry = (g.hy - 5.0) if refY is None else refY
+        for bl in g.w.blocks:
+            if abs(bl[1] - ry) < 1.6 and bl[0] - 1.4 < x1 and bl[0] + 4.4 > x0:
+                return bl
+        return None
+
+    def in_ban_zone(s, x):
+        return any(b0 - 2 < x < b1 + 2 for (b0, b1) in s.banZones)
+
+    def watchdog(s):
+        """v2.3-beta4: NO PERMANENT STALLS. Runs at the 10 Hz think
+        tick after decide(). Progress = passing the anchor by 2.5 in x,
+        or a 3+ height change while not losing ground (climbs count).
+        A deliberate wait is exempt ONLY while its witness verifiably
+        cycles (patrol x, ferry x, vent cycle). At 6.0s without
+        progress: ESCAPE — blacklist the zone, drop any detour, back
+        out to the anchor's left with a full jump; a second stall
+        inside an already-banned zone sets lowRoute (detours and
+        climbs in the zone are suppressed for the rest of the
+        attempt). Boss fights are exempt (the anchor follows the
+        hero). Escapes never burn attempts — the 8s stillness rule
+        in aiThink is unchanged and still can."""
+        g = s.g
+        if g.boss is not None and g.boss.active and not g.boss.dead:
+            s.progX, s.progY, s.progT = g.hx, g.hy, 0.0
+            return
+        if abs(g.hx - s.progX) > 30 or abs(g.hy - s.progY) > 30:
+            s.progX, s.progY, s.progT = g.hx, g.hy, 0.0   # respawn teleport: re-anchor
+            return
+        if s.escapeT > 0:
+            s.escapeT -= 0.1
+            g.padR = False
+            g.padL = g.hx > s.progX - 6.0
+            if s.escapeT <= 0: s.progX, s.progY, s.progT = g.hx, g.hy, 0.0
+            s.waitWitPrev = s.waitWit
+            return
+        if g.hx > s.progX + 2.5 or (abs(g.hy - s.progY) > 3.0 and g.hx > s.progX - 1.0):
+            s.progX, s.progY, s.progT = g.hx, g.hy, 0.0
+        else:
+            wit = s.waitWit
+            if wit is not None and s.waitWitPrev is not None and abs(wit - s.waitWitPrev) > 0.03:
+                s.progT = 0.0    # the thing waited for is verifiably cycling
+            else:
+                s.progT += 0.1
+        s.waitWitPrev = s.waitWit
+        if s.progT >= 6.0:
+            zx0, zx1 = s.progX - 6.0, s.progX + 10.0
+            if any(zx0 < b1 and zx1 > b0 for (b0, b1) in s.banZones):
+                # second stall in a zone the watchdog already escaped:
+                # fancy play is off here AND the attempt burns through
+                # the unchanged 8s rule — a motion loop in a banned zone
+                # defeats the stillness sampler by construction, so the
+                # watchdog feeds the sampler the truth. AUTO then moves
+                # to its next attempt (and stops after 5, as designed)
+                # instead of looping until the 45-minute cap.
+                s.lowRoute = True
+                g.stuckT = 8.0
+            s.banZones.append((zx0, zx1))
+            if s.detourPlat is not None:
+                if s.detourPlat not in s.detourBan: s.detourBan.append(s.detourPlat)
+                s.detourPlat = None; s.detourPw = None
+            s.landX = None
+            s.escapes += 1
+            s.escapeT = 1.1
+            s.progT = 0.0
+            if g.onGround: g.press_jump(); s.holdFull = True
     def decide(s):
         g = s.g
         if g.boss is not None and g.boss.active and not g.boss.dead:
             s.decide_boss(); return
+        s.waitWit = None    # v2.3-beta4: deliberate-wait witness, set below
         goR, goL, jump, full = True, False, False, True
         hold = False        # deliberate wait: patrol / vent window / ferry
         front = g.hx + 1.2
@@ -1983,6 +2201,8 @@ class BrainNew(BrainBase):
                             deck = pl; break
                     for (sx, sy) in g.w.springs:
                         if abs(sy - GY) < 0.6 and gapStart - 7 < sx < gapStart + 1: spr = (sx, sy)
+                if spr is not None and s.block_threat(spr[0] - 0.8, spr[0] + 3.8, GY - 5.0) is not None:
+                    spr = None   # v2.3-beta4: a block over the pad kills the bounce mid-rise — treat the pad as absent
             # nearest enemy ahead at hero height
             foe = None; foeD = 1e9
             for e in g.w.enemies:
@@ -2105,6 +2325,7 @@ class BrainNew(BrainBase):
                         jump = True; full = True; s.landX = foe.x + 9.0   # leap clean over
                     elif foeD <= AI_HOLD_D and (approaching or foeD <= 4.2):
                         hold = True
+                        s.waitWit = foe.x   # v2.3-beta4: the patrol is the witness
                         goR = False
                         if foeD < AI_SAFE_D: goL = True
                 elif foeD <= jumpD:
@@ -2121,12 +2342,14 @@ class BrainNew(BrainBase):
                                 s.landX = spikes.x + spikes.w + 3.0
                         elif dSp < 3.4:
                             hold = True; goR = False
+                            if foe is not None: s.waitWit = foe.x   # v2.3-beta4: waiting on the landing guard
                 if vent is not None and not jump:
                     vd = (vent.x + 1.0) - heroCx
                     cyc = (g.time + vent.phase) % 2.6
                     unsafe = cyc < 1.1 or cyc >= 1.95    # flaming, or too late to clear before it flames
                     if unsafe and vd <= 7.5:
                         hold = True; goR = False
+                        s.waitWit = cyc   # v2.3-beta4: the vent cycle always advances
                         if vd < 3.4: goL = True
                 if saw is not None and not jump and not hold:
                     scx = g.saw_center_x(saw)
@@ -2136,6 +2359,7 @@ class BrainNew(BrainBase):
                             if sd <= 4.6: jump = True; full = True; s.landX = scx + 6.0
                         elif sd <= 5.0:
                             hold = True; goR = False
+                            if foe is not None: s.waitWit = foe.x   # v2.3-beta4
             # ---------- GAPS: jump at the edge, ride the aid, never walk off ----------
             if gapStart is not None and g.standPlat is None and not hold:
                 gapW = gapEnd - gapStart
@@ -2165,11 +2389,13 @@ class BrainNew(BrainBase):
                                 pass          # in the window: walk on, drop on
                             elif gapDist < 4.2:
                                 goR = False; hold = True
+                                s.waitWit = aid.x   # v2.3-beta4: the ferry is the witness
                         elif aid.x <= gapStart + 2.5:
                             if gapDist <= 2.6:
                                 jump = True; full = True; s.landX = gapEnd + 1.0   # hop aboard
                         elif gapDist < 4.2:
                             goR = False; hold = True      # wait for the ferry
+                            s.waitWit = aid.x   # v2.3-beta4
                 elif deck is not None:
                     pass   # a ground-level deck (the pound gate's crack)
                            # covers the gap start: WALK onto it — jumping
@@ -2185,7 +2411,12 @@ class BrainNew(BrainBase):
             # ---------- SOLID BLOCKS in the way ----------
             if not jump and not hold:
                 for (sx, sy) in g.w.solids:
-                    if 0.2 < sx - front < 4.2 and g.hy > sy - 0.4 and g.hy - 4.4 < sy + 3:
+                    # v2.3-beta4: the window reaches to -1.0 (already
+                    # touching): a bump hop can land him pressed against
+                    # a stack, where the old 0.2 lower bound left the hop
+                    # branch dead and he parked forever, pushing on the
+                    # wall (the L1 seg-4 stack park)
+                    if -1.0 < sx - front < 4.2 and g.hy > sy - 0.4 and g.hy - 4.4 < sy + 3:
                         # v2.3: the hop is FULL only when the column is
                         # a real 2-stack (another box directly on top —
                         # a 6 rise the cut hop's ~3.7 can never mount,
@@ -2207,6 +2438,8 @@ class BrainNew(BrainBase):
                 for pl in g.w.plats:
                     if pl.ghost or pl.cracked or pl.broken: continue
                     if pl is g.standPlat: continue
+                    if pl in s.ascentBan: continue   # v2.3-beta4 blacklist
+                    if s.lowRoute and s.in_ban_zone(pl.x + pl.w / 2): continue   # v2.3-beta4: low route in escaped zones
                     # a plat hanging over a pit belongs to the GAP
                     # protocol when he is on the ground — sniping it
                     # with a full hop strands him mid-pit (the chain
@@ -2219,9 +2452,38 @@ class BrainNew(BrainBase):
                     d = pl.x - heroCx
                     if -1.0 <= d <= 10.0 and (best is None or pl.x < best.x):
                         best = pl
-                if best is not None and best.x - heroCx <= 2.6:
-                    jump = True; full = (g.hy - best.y) > 3.4
-                    if full: s.landX = best.x + best.w / 2
+                if best is not None and best.dyn in (1, 2):
+                    s.waitWit = best.x   # v2.3-beta4: waiting on a mover is a witnessed wait
+                if s.ascentShift is not None and not jump:
+                    # v2.3-beta4: executing a shifted takeoff — walk right
+                    # past the block's span, then jump up through the step
+                    pl, bl = s.ascentShift
+                    if g.standPlat is pl or pl.broken:
+                        s.ascentShift = None   # arrived (or the step is gone)
+                    elif g.hx >= bl[0] + 4.7:
+                        jump = True; full = (g.hy - pl.y) > 3.4
+                        s.landX = pl.x + pl.w / 2
+                        s.ascentShift = None
+                    elif g.hx > pl.x + pl.w - 1.0:
+                        if pl not in s.ascentBan: s.ascentBan.append(pl)
+                        s.ascentShift = None   # walked past the step: it can't be mounted from here
+                    else:
+                        goR = True; goL = False   # walk to the shifted takeoff
+                if best is not None and best.x - heroCx <= 2.6 and s.ascentShift is None:
+                    # v2.3-beta4: a Nexus block in the rise column kills
+                    # the jump dead (head-bump) — the old brain jumped
+                    # into it forever. Shift the takeoff past the
+                    # block's span when the step reaches past it
+                    # (one-way plats let him rise through from beneath);
+                    # when it doesn't, blacklist the step for the attempt.
+                    bl = s.block_threat(g.hx - 0.3, g.hx + 2.4)
+                    if bl is None:
+                        jump = True; full = (g.hy - best.y) > 3.4
+                        if full: s.landX = best.x + best.w / 2
+                    elif best.x + best.w >= bl[0] + 4.4 + 2.6:
+                        s.ascentShift = (best, bl)
+                    else:
+                        if best not in s.ascentBan: s.ascentBan.append(best)
             # ---------- SPRINGBOARD (v2.3-beta2): ride the course springs ----------
             # Standing on a spring with a route plat inside the bounce
             # envelope (6-16 above the pad, up to ~21 ahead): a tap hop
@@ -2235,8 +2497,11 @@ class BrainNew(BrainBase):
                             if pl.ghost or pl.cracked or pl.dyn != 0: continue
                             if sy - 16.2 <= pl.y < sy - 6.0 and sx - 4 <= pl.x <= sx + 21:
                                 tgt = pl; break
-                        if tgt is not None:
+                        if tgt is not None and s.block_threat(sx - 0.8, sx + 3.8, GY - 5.0) is None:
                             jump = True; full = False
+                        # v2.3-beta4: a block over the pad kills the bounce
+                        # mid-rise (bump -> fall back onto the pad -> bounce
+                        # -> ...): with one overhead he just walks over it
                         break
             # ---------- COLLECTING (v2.2-beta5): loot on safe ledges, Nexus blocks ----------
             # Only when nothing above claimed the tick (survival first,
@@ -2248,7 +2513,15 @@ class BrainNew(BrainBase):
                 if s.detourPlat is not None:
                     s.detourT -= 0.1
                     pl = s.detourPlat
-                    if s.detourT <= 0 or (s.detourPw is not None and s.detourPw[3]):
+                    if s.detourPw is not None and s.detourPw[3]:
+                        s.detourPlat = None; s.detourPw = None
+                        s.progX, s.progY, s.progT = g.hx, g.hy, 0.0   # v2.3-beta4: loot secured = progress
+                    elif s.detourT <= 0:
+                        # v2.3-beta4 DETOUR DISCIPLINE: the budget is a
+                        # hard budget — on expiry the ledge is BLACKLISTED
+                        # for the attempt (the pre-beta4 brain re-acquired
+                        # the same ledge in the same tick, forever)
+                        if not s.legacy and pl not in s.detourBan: s.detourBan.append(pl)
                         s.detourPlat = None; s.detourPw = None
                     elif g.standPlat is pl:
                         goR = True; goL = False   # cross the ledge; pickups collect by touch
@@ -2256,9 +2529,23 @@ class BrainNew(BrainBase):
                             s.detourPlat = None; s.detourPw = None   # far edge: drop back to the route
                     elif g.standPlat is None and abs(g.hy - GY) < 0.6:
                         tgt = pl.x + min(2.0, pl.w / 2)
-                        d = tgt - heroCx
-                        if abs(d) > 1.0: goR = d > 0; goL = d < 0
-                        if abs(d) <= 2.2: jump = True; full = True
+                        # v2.3-beta4: a block in the rise column (the L1
+                        # first-star trap: a block embedded in the step at
+                        # the star's own height) — shift the takeoff past
+                        # the span if the ledge reaches past it, else
+                        # abandon + blacklist. The flag outranks loot.
+                        bl = s.block_threat(g.hx - 0.3, g.hx + 2.4) if abs(tgt - heroCx) <= 3.4 else None
+                        if bl is not None and bl[0] + 6.0 > tgt:
+                            if bl[0] + 6.0 <= pl.x + pl.w - 1.0:
+                                tgt = bl[0] + 6.0
+                            else:
+                                if pl not in s.detourBan: s.detourBan.append(pl)
+                                s.detourPlat = None; s.detourPw = None
+                                tgt = None
+                        if tgt is not None:
+                            d = tgt - heroCx
+                            if abs(d) > 1.0: goR = d > 0; goL = d < 0
+                            if abs(d) <= 2.2: jump = True; full = True
                     else:
                         s.detourPlat = None; s.detourPw = None   # knocked off course: abandon
                 if s.detourPlat is None and not jump:
@@ -2266,6 +2553,13 @@ class BrainNew(BrainBase):
                     for bl in g.w.blocks:
                         if not bl[2] and bl[0] - 0.2 < heroCx < bl[0] + 3.2 \
                                 and abs(bl[1] - (g.hy - 5.0)) < 1.6:
+                            # v2.3-beta4: never bump-hop where the fall can
+                            # land on a spring — the bounce rises straight
+                            # back into the (now used, still solid) block,
+                            # forever (the L1 seg-3 spring trap)
+                            if any(abs(sy - GY) < 0.6 and sx - 0.8 < bl[0] + 7 and sx + 3.8 > bl[0] - 4
+                                   for (sx, sy) in g.w.springs):
+                                continue
                             jump = True; full = False; break
                 if s.detourPlat is None and not jump and (foe is None or foeD >= 10.0):
                     # acquire: a power-up on a safe ledge first (a Heart
@@ -2281,11 +2575,14 @@ class BrainNew(BrainBase):
                         for p2 in g.w.plats:
                             if abs(p2.y - pw[2]) < 0.8 and p2.x - 1 < pw[1] < p2.x + p2.w + 1:
                                 pl = p2; break
-                        if pl is not None and s.detour_safe(pl) and (best is None or d < best[0]):
+                        if pl is not None and pl not in s.detourBan \
+                                and not s.in_ban_zone(pl.x + pl.w / 2) \
+                                and s.detour_safe(pl) and (best is None or d < best[0]):
                             best = (d, pl, pw)
                     if best is None:
                         for pl in g.w.plats:
                             if pl.dyn != 0 or pl.ghost or pl.cracked: continue
+                            if pl in s.detourBan or s.in_ban_zone(pl.x + pl.w / 2): continue   # v2.3-beta4 blacklist
                             n = 0
                             for c in g.w.coins:
                                 if not c[2] and abs(c[1] - (pl.y - 1.4)) < 0.9 \

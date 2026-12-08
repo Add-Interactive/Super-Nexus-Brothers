@@ -13,7 +13,7 @@ SHOULDs, asserted by source inspection in the house style:
   MUST-3  level-code import inflation is capped at 2 MB.
   MUST-4  exit instructions exist (HELP > GAME SYSTEMS + onboarding).
   MUST-5  build.sh fails loudly on a missing keystore (SNB_ALLOW_KEYGEN
-          is the only way back), the version stamp is 2.3-beta3/37, and
+          is the only way back), the version stamp is 2.3-beta4/38, and
           the backed-up keystore matches the live one byte for byte.
   MUST-6  the notification disclosure is on the onboarding card and in
           HELP > GAME SYSTEMS.
@@ -113,9 +113,9 @@ check("MUST-5: build.sh fails loudly on a missing keystore",
       "SNB_ALLOW_KEYGEN" in BSH and "exit 1" in BSH and "Refusing to generate a new key" in BSH)
 check("MUST-5: keygen survives ONLY behind the override",
       BSH.find("keytool -genkeypair") > BSH.find('SNB_ALLOW_KEYGEN'))
-check("BETA: build.sh stamps 2.3-beta3 / code 37",
-      "--version-code 37" in BSH and "--version-name 2.3-beta3" in BSH)
-check("BETA: GameView BUILD_VERSION matches", 'BUILD_VERSION = "2.3-beta3"' in GV)
+check("BETA: build.sh stamps 2.3-beta4 / code 38",
+      "--version-code 38" in BSH and "--version-name 2.3-beta4" in BSH)
+check("BETA: GameView BUILD_VERSION matches", 'BUILD_VERSION = "2.3-beta4"' in GV)
 kp = os.path.join(ROOT, "keys", "debug.keystore")
 live = os.path.expanduser("~/android-dev/debug.keystore")
 if os.path.exists(kp) and os.path.exists(live):
@@ -241,4 +241,4 @@ print()
 if fails:
     print("verify_beta: FAIL — " + ", ".join(fails))
     sys.exit(1)
-print("verify_beta v2.3-beta3: PASS — keep-awake scoped to play, init cannot die silently, import capped, exit + disclosure words in place, keystore guarded + backed up, cheap SHOULDs done, wheel icons 2x, usage order surfaced + unstuck, AUTO fights bosses + collects, a background per level with the zone art as fallback")
+print("verify_beta v2.3-beta4: PASS — keep-awake scoped to play, init cannot die silently, import capped, exit + disclosure words in place, keystore guarded + backed up, cheap SHOULDs done, wheel icons 2x, usage order surfaced + unstuck, AUTO fights bosses + collects, a background per level with the zone art as fallback")
