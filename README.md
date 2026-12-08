@@ -2166,6 +2166,68 @@ read-only: its only state is view state, and it touches no gameplay
 code path. All nine harnesses pass (gen / ai / migration / enemy
 physics / gear / boot / editor / beatability / help).
 
+## v2.2-beta4 — SMARTER AUTO PLAY (2026-12-07)
+
+Jeff's report: AUTO "don't make it through just running out right —
+needs to play the levels." He was right: the old brain mostly ran
+right and died — it walked into enemies (17 enemy deaths in 7
+attempts, walled at Level 3 in simulation) and fell in pits. This
+build rewrites the BRAIN. The game did not get easier: physics,
+enemy behaviour, level data and the boss fights are untouched, and
+AUTO's rules are unchanged (5 attempts then STOP — never skip —
+45-minute cap, saves nothing but its best-level stat, ungeared, no
+doors/chests/warps). Version-name **2.2-beta4**, version-code **33**.
+
+**How it plays now.** The driver scans the level ahead — floor
+gaps, enemies, vents, saws, springs, ferries — and plays what it
+sees:
+
+- **Enemies: never walked into.** Every approach jump is full and
+  held, so the rise clears the enemy's top and the fall lands ON it
+  (a stomp) or PAST it. Untouchable enemies — Spiky, a paused
+  Gear-Bot, a dashing Charger — are leapt only when the landing
+  beyond is proven clear (a patrol at a pit edge fails that proof),
+  and otherwise waited out at a safe distance. Point-blank, it backs
+  up a step to reopen the jump window. A shell at hand gets picked
+  up and thrown down the corridor.
+- **Pits: jumped at the edge, ridden across, or honestly refused.**
+  Short pits are jumped at the last safe cell. Pits too wide to fly
+  use the level's own answer: Leo hovers, Vex air-dashes, Nando
+  double-jumps, Nova climbs the far wall — over any pit, not just
+  at the marked gates. Spring pads are hopped onto so the arc
+  *descends* onto them; ferries are waited for, boarded when their
+  deck covers the drop, ridden, and jumped off at the far side. A
+  pit with no honest answer stops him at the edge — he never walks
+  off. Gearbeard's pound gate is played properly: pound onto the
+  lower deck (never straight onto the spring — the pound latch
+  would slam the bounce back down), brake to a stop, then hop onto
+  the pad.
+- **Hazards are timed.** Vents are crossed on their off-beat (Leo
+  still ignores them), saws are jumped or waited out, spike strips
+  are hopped when the far side is clear.
+- **Waiting is free.** Patrol waits, vent waits and ferry waits are
+  deliberate — they never read as a stall, so patience can't burn
+  an attempt. A real stall gets real recovery first: hop to
+  re-scan, back up for a run-up, then charge.
+- **Coins stay on-path only.** AUTO finishes levels; it does not
+  detour into danger for coins.
+
+**Proof.** `hidden_files/ai_sim.py` is a faithful physics port of
+both brains; `verify_ai.py` now runs six scenario fixtures (plain
+pit crossed · wide pit by hover, with a no-suicide hold for a hero
+without the answer · wide pit by ferry · enemy stomped or cleanly
+leapt · untouchable enemy waited out · vent timed · guarded pit
+waited out then run up) plus a full simulated campaign under
+AUTO's exact rules. Simulation result — OLD brain: 2/20 courses,
+17 deaths, walled at Level 3. NEW brain: **20/20 courses reached**
+(15 flags + all 5 boss courses traversed to their arena gates;
+the boss fights themselves run the same unchanged boss driver as
+before), 20 attempts, 3 deaths total (1 pit, 2 enemy). The teaser
+/ demo attract mode shares the brain and inherits the improvement;
+the phase-aware King Gear teaser play is untouched. Honest limit:
+this is simulation — the port is line-for-line, but only a phone
+run proves the campaign end to end.
+
 ## v2.2-beta3 — WHEEL ICONS 2×, AND THE APP ORDER TELLS THE TRUTH (2026-12-07)
 
 Two phone reports from Jeff, one build. Version-name

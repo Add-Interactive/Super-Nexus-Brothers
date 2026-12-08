@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+"""v2.2 BETA CLEANUP verification — the CODE_REVIEW.md MUSTs and the cheap
+SHOULDs, asserted by source inspection in the house style:
+
+  MUST-1  keep-awake is scoped: MainActivity has no unconditional
+          FLAG_KEEP_SCREEN_ON; GameView.syncKeepScreenOn wants the flag
+          ONLY for S_LEVEL with no frozen modal / clear panel / intro
+          card, and onDraw polls it every frame.
+  MUST-2  deferred init cannot die silently: decode() catches Throwable,
+          the init thread body is guarded and the applyDeferredInit post
+          sits AFTER the guard, degraded state is recorded (without
+          arming the Safe-Mode boot key) and surfaced in Settings/About.
+  MUST-3  level-code import inflation is capped at 2 MB.
+  MUST-4  exit instructions exist (HELP > GAME SYSTEMS + onboarding).
+  MUST-5  build.sh fails loudly on a missing keystore (SNB_ALLOW_KEYGEN
+          is the only way back), the version stamp is 2.2-beta4/33, and
+          the backed-up keystore matches the live one byte for byte.
+  MUST-6  the notification disclosure is on the onboarding card and in
+          HELP > GAME SYSTEMS.
+  SHOULD  lerpCol and the vending manifest query are gone; the draft
+          writers have distinct tmp names + a volatile flag; Snd.zone()
+          is synchronized; refreshApps queries off the main thread; the
+          stale README v0.1 line is fixed; the BETA tag is on the title.
+"""
+import hashlib, os, sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SRC_DIR = os.path.join(ROOT, "app/src/com/addinteractive/supernexus")
+GV = open(os.path.join(SRC_DIR, "GameView.java"), encoding="utf-8").read()
+MA = open(os.path.join(SRC_DIR, "MainActivity.java"), encoding="utf-8").read()
+SND = open(os.path.join(SRC_DIR, "Snd.java"), encoding="utf-8").read()
+MAN = open(os.path.join(ROOT, "app/AndroidManifest.xml"), encoding="utf-8").read()
+BSH = open(os.path.join(ROOT, "build.sh"), encoding="utf-8").read()
+RDM = open(os.path.join(ROOT, "README.md"), encoding="utf-8").read()
+
+fails = []
+
+def check(name, ok, detail=""):
+    print(("PASS " if ok else "FAIL ") + name + ((" — " + detail) if detail and not ok else ""))
+    if not ok:
+        fails.append(name)
+
+def body(src, sig):
+    """Brace-matched body of the method whose signature contains sig."""
+    i = src.find(sig)
+    if i < 0:
+        return ""
+    j = src.find("{", i)
+    depth = 0
+    for k in range(j, len(src)):
+        if src[k] == "{":
+            depth += 1
+        elif src[k] == "}":
+            depth -= 1
+            if depth == 0:
+                return src[j:k + 1]
+    return ""
+
+# ---------- MUST-1: keep-awake scoping ----------
+oc = body(MA, "protected void onCreate(")
+check("MUST-1: onCreate sets no keep-screen-on flag",
+      "getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)" not in oc)
+sk = body(MA, "void setKeepScreenOn(")
+check("MUST-1: MainActivity.setKeepScreenOn adds AND clears the flag",
+      "addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)" in sk
+      and "clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)" in sk)
+sync = body(GV, "void syncKeepScreenOn(")
+check("MUST-1: want = S_LEVEL only", "screen == S_LEVEL" in sync)
+check("MUST-1: want excludes frozen modals (pause/menus/AUTO card)", "!modalFrozen()" in sync)
+check("MUST-1: want excludes clear panel + intro card", "!clearPanel" in sync and "!cardActive" in sync)
+check("MUST-1: want excludes Safe Mode", "!safeMode" in sync)
+check("MUST-1: sync pushes to the host only on change",
+      "if (want == keepScreenOn) return;" in sync and "host.setKeepScreenOn(want)" in sync)
+od = body(GV, "protected void onDraw(")
+check("MUST-1: onDraw polls syncKeepScreenOn every frame", "syncKeepScreenOn()" in od)
+
+# ---------- MUST-2: deferred init cannot die silently ----------
+dec = body(GV, "Bitmap decode(")
+check("MUST-2: decode() catches Throwable (OOM is an Error)", "catch (Throwable" in dec and "artDecodeFailed = true" in dec)
+sdi = body(GV, "void startDeferredInit(")
+check("MUST-2: init thread body is guarded", "catch (Throwable" in sdi)
+check("MUST-2: the swap-in post sits AFTER the guard (always reached)",
+      0 < sdi.find("catch (Throwable") < sdi.find("post(() -> applyDeferredInit"))
+check("MUST-2: degraded state computed in the init path", "artDegraded = missing" in sdi)
+adi = body(GV, "void applyDeferredInit(")
+check("MUST-2: applyDeferredInit falls back to loadApps when the query died", "loadApps()" in adi)
+check("MUST-2: applyDeferredInit records degradation", "recordInitDegradation()" in adi)
+rid = body(GV, "void recordInitDegradation(")
+check("MUST-2: degradation leaves a crash-record entry",
+      'putInt("crash_count"' in rid and 'putString("crash_last_class"' in rid and 'putLong("init_degraded_ms"' in rid)
+check("MUST-2: the record does NOT arm the Safe-Mode boot key",
+      'putLong("crash_last_ms"' not in rid and 'putInt("crash_strikes"' not in rid)
+ds = body(GV, "void drawSettings(")
+check("MUST-2: Settings footer shows version + art state",
+      "BUILD_VERSION" in ds and "ART:" in ds and "artDegraded" in ds)
+check("MUST-2: About shows the art state lines", '"ART: FULL' in GV and '"ART: REDUCED' in GV)
+
+# ---------- MUST-3: import cap ----------
+imp = body(GV, "public void onImportCodeText(")
+check("MUST-3: inflation is capped at 2 MB", "inflated > 2L * 1024 * 1024" in imp)
+check("MUST-3: oversize fails with the damaged-code message",
+      'fail = "THE CODE IS DAMAGED' in imp)
+
+# ---------- MUST-4 + MUST-6: the words exist ----------
+check("MUST-4: HELP > GAME SYSTEMS has LEAVING MATA BROS", '"H:LEAVING MATA BROS"' in GV)
+check("MUST-4: the Android path is spelled out", "Default apps, then Home app" in GV)
+check("MUST-4: onboarding card 1 points at the exit help", "GAME SYSTEMS SHOWS HOW" in GV)
+check("MUST-6: HELP carries the notification disclosure", "NOTIFICATION HONESTY" in GV and "ever sent anywhere" in GV)
+check("MUST-6: onboarding card 2 carries the disclosure", "NOTHING IS SENT ANYWHERE" in GV)
+
+# ---------- MUST-5: keystore continuity + version stamp ----------
+check("MUST-5: build.sh fails loudly on a missing keystore",
+      "SNB_ALLOW_KEYGEN" in BSH and "exit 1" in BSH and "Refusing to generate a new key" in BSH)
+check("MUST-5: keygen survives ONLY behind the override",
+      BSH.find("keytool -genkeypair") > BSH.find('SNB_ALLOW_KEYGEN'))
+check("BETA: build.sh stamps 2.2-beta4 / code 33",
+      "--version-code 33" in BSH and "--version-name 2.2-beta4" in BSH)
+check("BETA: GameView BUILD_VERSION matches", 'BUILD_VERSION = "2.2-beta4"' in GV)
+kp = os.path.join(ROOT, "keys", "debug.keystore")
+live = os.path.expanduser("~/android-dev/debug.keystore")
+if os.path.exists(kp) and os.path.exists(live):
+    h = lambda p: hashlib.sha256(open(p, "rb").read()).hexdigest()
+    check("MUST-5: keys/debug.keystore backup is byte-identical to the live keystore", h(kp) == h(live))
+else:
+    check("MUST-5: keys/debug.keystore backup exists", os.path.exists(kp), "backup or live keystore missing")
+
+# ---------- SHOULDs ----------
+check("SHOULD-5: dead lerpCol deleted", "lerpCol" not in GV)
+check("SHOULD-5: unused vending manifest query removed", "com.android.vending" not in MAN)
+check("SHOULD-6: stale README v0.1 'Not yet' line fixed", "Not yet: sound/music" not in RDM)
+check("SHOULD-2: edDraftWriting is volatile", "volatile boolean edDraftWriting" in GV)
+check("SHOULD-2: sync/async draft writers use distinct tmp names",
+      ".draft.now.tmp" in GV and ".draft.bg.tmp" in GV and '".draft.tmp"' not in GV)
+check("SHOULD-4: Snd.zone() is synchronized", "synchronized short[] zone(" in SND)
+ra = body(GV, "void refreshApps(")
+check("SHOULD-3: refreshApps queries on the snb-apps thread", '"snb-apps"' in ra and "applyAppsRefresh(fresh)" in ra)
+aar = body(GV, "void applyAppsRefresh(")
+check("SHOULD-3: the swap half is its own UI-thread method", "apps.clear(); apps.addAll(fresh);" in aar)
+check("BETA: start screen carries the FRIENDS & FAMILY BETA tag", "FRIENDS & FAMILY BETA" in GV)
+
+# ---------- v2.2-beta3: wheel icons 2x + usage order that can't hide ----------
+dw = body(GV, "void drawWheel(")
+check("BETA3: ring radius unchanged (Jeff approved the ring size)",
+      "Math.min(W, H) * 0.34f" in dw)
+check("BETA3: wheel icons draw at the 2x size (3.8 cells)",
+      "float iconC = 3.8f;" in dw)
+check("BETA3: crowded fit steps down toward — never below — the old 1.9 baseline",
+      "Math.max(1.9f, Math.min(3.8f, chordC / 1.24f))" in dw
+      and "2f * rad * (float) Math.sin(Math.PI / n) / C" in dw)
+check("BETA3: the old small-icon shrink rule is gone", "Math.max(1.25f, 19f / n)" not in dw and "n > 10 ?" not in dw)
+check("BETA3: tap target is the tile, capped at half the centre spacing",
+      "float hitH = C * iconC * 0.62f;" in dw
+      and "hitH = Math.min(hitH, rad * (float) Math.sin(Math.PI / n))" in dw
+      and "wheelRects.get(i).set(ix - hitH, iy - hitH, ix + hitH, iy + hitH)" in dw)
+check("BETA3: labels only where the fit leaves room for them", "boolean showLbl = iconC >= 2.6f;" in dw)
+tw = body(GV, "boolean touchWheel(")
+check("BETA3: wheel semantics unchanged (opener release swallowed, icon tap launches, other tap closes)",
+      "if (wheelGuard) { wheelGuard = false; return true; }" in tw
+      and "host.launchApp(a.pkg, a.cls)" in tw and "closeWheel();" in tw)
+
+afl = body(GV, "List<AppEntry> appsForLevel(")
+check("BETA3: the level distribution consumes the usage-ordered pool",
+      "orderedCloudApps()" in afl)
+oca = body(GV, "List<AppEntry> orderedCloudApps(")
+check("BETA3: ordering reads the usage map (foreground time first)",
+      "usageMap.get(a.pkg)" in oca and "ua[0]" in oca)
+check("BETA3: order is a total order (pkg is the final tiebreak — no session reshuffle)",
+      "a.pkg.compareTo(b.pkg)" in oca)
+om = body(GV, "boolean objsMatch(")
+check("BETA3: seeded equivalence ignores app clouds (stale distributions can retire)",
+      "stripAppObjs(seededIn)" in om and "stripAppObjs(objsIn)" in om)
+sao = body(GV, "static List<LObj> stripAppObjs(")
+check("BETA3: stripAppObjs removes exactly the O_APP entries", "o.type != O_APP" in sao)
+check("BETA3: no silent alphabetical fallback — the Settings row says NEEDS USAGE ACCESS",
+      '"NEEDS USAGE ACCESS"' in GV and '"A-Z (GRANT USAGE ACCESS)"' not in GV)
+check("BETA3: the warning row wears warning colours while the grant is missing",
+      "granted ? th().accent : 0xFFC0453E" in GV)
+check("BETA3: the row still taps through to the system Usage Access screen",
+      "Settings.ACTION_USAGE_ACCESS_SETTINGS" in GV)
+check("BETA3: the granted toast no longer overpromises a rebuild",
+      '"APPS ORDERED BY USAGE"' in GV and "LEVELS REBUILT" not in GV)
+
+print()
+if fails:
+    print("verify_beta: FAIL — " + ", ".join(fails))
+    sys.exit(1)
+print("verify_beta v2.2-beta4: PASS — keep-awake scoped to play, init cannot die silently, import capped, exit + disclosure words in place, keystore guarded + backed up, cheap SHOULDs done, wheel icons 2x, usage order surfaced + unstuck")

@@ -120,7 +120,7 @@ import java.util.Set;
 public class GameView extends View {
     // ---------- screens ----------
     static final int S_LOAD = 0, S_MAP = 1, S_LEVEL = 2, S_EDIT = 3;
-    static final String BUILD_VERSION = "2.2-beta3";   // v2.2: shown in Settings + HELP > ABOUT (build.sh stamps the same string)
+    static final String BUILD_VERSION = "2.2-beta4";   // v2.2: shown in Settings + HELP > ABOUT (build.sh stamps the same string)
     int screen = S_LOAD;
     float loadT = 0f;   // v0.6: start-screen clock (was the load timer; the start screen no longer auto-advances)
     static final String[] TIPS = {
@@ -383,6 +383,34 @@ public class GameView extends View {
     int aiCoinsSave = 0;           // coin snapshot taken when a demo session starts
     float aiThinkT = 0f, aiStuckT = 0f, aiLastX = -999f, aiSampleT = 0f;
     boolean aiHoldFull = false;    // current jump should be a full (held) jump
+    // ---------- v2.2-beta4 SMARTER AUTO PLAY ----------
+    // Perception constants for the rewritten aiDecide (mirrored by
+    // BrainNew in hidden_files/ai_sim.py; verify_ai.py asserts them and
+    // runs the port through scenario fixtures + a simulated campaign).
+    static final float AI_SCAN_ENEMY = 13f;   // enemy lookahead (cells, centre distance)
+    static final float AI_SCAN_HAZ = 10f;     // hazard lookahead
+    static final float AI_FOE_JUMP_D = 7.4f;  // start the (full, held) jump at this centre
+                                              // distance: the rise clears the enemy's top
+                                              // band before the boxes overlap, and the fall
+                                              // lands ON it. (The v0.5 short hop rose only
+                                              // ~3.3 cells into a 3.7-tall enemy = a hit.)
+    static final float AI_FOE_JUMP_FAST_D = 8.6f;  // fast closers (speeder / dashing charger)
+    static final float AI_FOE_CLOSE_D = 2.6f; // point blank: back up to reopen the jump window
+    static final float AI_HOLD_D = 9.0f;      // hold position inside this threat distance
+    static final float AI_SAFE_D = 5.6f;      // distance the brain keeps while holding
+    float aiLandX = -1f;                      // planned landing x (gap far edge / past a foe); -1 = none
+    /** Planning range per hero (the verify_ai budgets): the widest gap
+     *  the hero's own kit crosses from flat ground. AI_BUDGET per hero:
+     *  Nando 15.5 (double jump), Leo 24 (hover), Vex 20.5 (air dash),
+     *  Nova / Gearbeard 13.3 (base — their answers are vertical). */
+    float aiBudget() {
+        switch (heroChar) {
+            case CH_PAX: return 15.5f;
+            case CH_BOLT: return 24f;
+            case CH_VEX: return 20.5f;
+            default: return 13.3f;
+        }
+    }
     final List<Float> aiDeathPits = new ArrayList<>();   // pit-start x where the AI fell in
     final List<Float> aiHurtSpots = new ArrayList<>();   // x where the AI took a hit
     long lastTouchMs = System.currentTimeMillis();       // attract idle timer
@@ -7701,6 +7729,25 @@ public class GameView extends View {
         for (Haz hz : hazards) if (hz.kind == 0 && hz.x + hz.w > x0 && hz.x < x1 && hz.y > groundY - 1.5f) return false;
         return true;
     }
+    /** v2.2-beta4: a mover (ferry / riser) overlapping the gap, including
+     *  authored ferries that float BELOW the ground line (groundY + 3.5),
+     *  outside platOverGap's window. */
+    Plat aiFerryOverGap(float g0, float g1) {
+        for (Plat pl : plats) {
+            if ((pl.dyn == 1 || pl.dyn == 2) && pl.x + pl.w > g0 - 1f && pl.x < g1 + 1f && pl.y > groundY - 7f) return pl;
+        }
+        return null;
+    }
+    /** v2.2-beta4: the spring sitting on the hero's below-ground deck
+     *  (the pound gate's lower route), ahead of the hero — or null. The
+     *  deck routine in aiDecide brakes to a stop and hops onto it. */
+    Spring aiDeckSpring() {
+        if (standPlat == null || hy <= groundY + 0.6f) return null;
+        for (Spring s : springs) {
+            if (Math.abs(s.y - hy) < 0.6f && (s.x + 1.5f) - (hx + 1.3f) > 0f) return s;
+        }
+        return null;
+    }
 
     /** The gate zone the hero is approaching or inside (ahead = lookahead). */
     Gate gateNear(float ahead) {
@@ -7852,30 +7899,114 @@ public class GameView extends View {
         padL = goL; padR = goR && !goL; padD = guard;
         if (jump) { pressJump(); aiHoldFull = full; }
     }
+    /** v2.2-beta4 SMARTER AUTO PLAY: a perception + behaviour layer over
+     *  the same driver. aiDecide scans ahead of the hero (gaps, enemies,
+     *  hazards, aids), then PLAYS the level: stomps or leaps enemies —
+     *  never walks into one — times vents and saws, rides ferries and
+     *  springs across pits too wide to jump, walks onto decks, holds at
+     *  edges it honestly cannot cross, and spends each hero's own answer
+     *  (hover / dash / double jump / climb / pound) where the level asks
+     *  for it. Every wait is a deliberate wait: it zeroes the stall
+     *  clock, so patience never burns an AUTO attempt. Physics, enemy
+     *  behaviour, level data, BOSS_CFG and the boss driver are NOT
+     *  touched — only the brain got smarter. Mirrored by BrainNew in
+     *  hidden_files/ai_sim.py; verify_ai.py proves the port on scenario
+     *  fixtures + a simulated campaign against the old brain. */
     void aiDecide() {
         if (boss.present && boss.active && !boss.dead) { aiBossDrive(); return; }
-        boolean goR = true, goL = false, jump = false, full = true;
-        float front = hx + 1.2f;
+        boolean goR = true, goL = false, jump = false, full = true, hold = false;
+        float front = hx + 1.2f, heroCx = hx + 1.3f;
         if (hOnGround) {
             aiHoldFull = false;
-            // ----- v0.9 gate setups (the designed character performs its ability) -----
+            aiLandX = -1f;
+            // ----- gate setups (the designed character performs its ability) -----
             Gate gNow = gateNear(30f);
             if (gNow == null || gNow.kind != GK_HOVER) aiHoverHold = false;
             if (standPlat == null || !standPlat.cracked) aiPoundArm = false;
             if (gNow != null) {
                 if (gNow.kind == GK_HOVER && heroChar == CH_BOLT) aiHoverHold = true;   // keep JUMP held: the jets stay lit
                 if (gNow.kind == GK_POUND && heroChar == CH_GEAR && standPlat != null && standPlat.cracked && !aiPoundArm) {
-                    jump = true; full = false; aiPoundArm = true;   // hop, then ▼ — the pound (set in the airborne branch)
+                    // Pound through onto the lower DECK, left of its exit
+                    // spring — never directly onto the spring: padD stays
+                    // latched at frame rate while the brain thinks at
+                    // 10 Hz, so a spring bounce under a live pound gets
+                    // slammed back down before any think tick can clear
+                    // it. Landing on the deck clears the latch (the gate
+                    // reset above), then the deck routine bounces him
+                    // out. The arming window [spring-8.5, spring-4.5] is
+                    // where he STANDS; the hop's drift carries the drop
+                    // ~2.5 cells right. No spring below: pound at once.
+                    boolean ready = true;
+                    for (Spring s : springs) {
+                        if (s.y > groundY + 1f && s.x >= standPlat.x - 1f && s.x <= standPlat.x + standPlat.w) {
+                            if (hx > s.x - 4.5f) { ready = false; goL = true; goR = false; }   // overshot: walk back
+                            else if (hx < s.x - 8.5f) ready = false;                            // not there yet
+                            break;
+                        }
+                    }
+                    if (ready) { jump = true; full = false; aiPoundArm = true; }   // hop, then ▼ — the pound
                 }
             }
+            // ---------- PERCEPTION: scan the window ahead ----------
             float[] seg = segAt(hx);
-            // ---- on a platform over a pit: get back to solid ground ----
-            if (standPlat != null && !standPlat.ghost && hy < groundY - 0.6f && !overGround(hx)) {
+            float gapStart = -1f, gapEnd = -1f, gapDist = 1e9f;
+            Plat aid = null, deck = null; Spring spr = null;
+            if (seg != null && standPlat == null) {
+                gapStart = seg[1]; gapEnd = nextSegStart(gapStart);
+                if (gapEnd <= gapStart + 0.5f) { gapStart = -1f; gapEnd = -1f; }
+                else {
+                    gapDist = gapStart - hx;
+                    aid = platOverGap(gapStart, gapEnd);
+                    if (aid == null) aid = aiFerryOverGap(gapStart, gapEnd);   // ferries ride below the line
+                    for (Plat pl : plats) {
+                        // a ground-level deck over the gap start (the pound
+                        // gate's crack): platOverGap only sees plats ABOVE
+                        // the ground line, so decks need their own scan
+                        if (Math.abs(pl.y - groundY) <= 0.6f && pl.x <= gapStart + 0.5f && pl.x + pl.w > gapStart + 1f) { deck = pl; break; }
+                    }
+                    for (Spring s : springs) if (Math.abs(s.y - groundY) < 0.6f && s.x > gapStart - 7f && s.x < gapStart + 1f) spr = s;
+                }
+            }
+            Enemy foe = null; float foeD = 1e9f;
+            for (Enemy e : enemies) {
+                if (e.state != 0 && e.state != 6) continue;
+                if (Math.abs(e.feetY(time) - hy) > 3.2f) continue;
+                float d = (e.x + 2.2f) - heroCx;
+                if (d > 0f && d < foeD) { foe = e; foeD = d; }
+            }
+            Enemy shellNear = null;
+            for (Enemy e : enemies) {
+                if (e.state == 1 && Math.abs(e.surfY - hy) < 3.4f && Math.abs((e.x + 2.2f) - hx) < 4.2f) { shellNear = e; break; }
+            }
+            Haz spikes = null, vent = null, saw = null;
+            for (Haz hz : hazards) {
+                if (hz.kind == 0 && Math.abs(hz.y - hy) <= 1.6f && hz.x + hz.w - front > 0f && hz.x + hz.w - front < AI_SCAN_HAZ + hz.w) {
+                    if (spikes == null || hz.x < spikes.x) spikes = hz;
+                } else if (hz.kind == 1 && heroChar != CH_BOLT && (hz.x + 1.0f) - heroCx > 0f && (hz.x + 1.0f) - heroCx < 8.5f) {
+                    if (vent == null || hz.x < vent.x) vent = hz;
+                } else if (hz.kind == 2 && Math.abs((hz.y - 1.45f) - (hy - 2.2f)) < 3.4f) {
+                    float scx = sawCenterX(hz);
+                    if (Math.abs(scx - heroCx) < 7.5f && (saw == null || Math.abs(scx - heroCx) < Math.abs(sawCenterX(saw) - heroCx))) saw = hz;
+                }
+            }
+            // ---------- SHELLS: pick up, then throw down the corridor ----------
+            if (carrying != null) {
+                if (foe != null && foeD < 12f) pressB();   // throw: the shell clears the corridor
+            } else if (shellNear != null && foe != null && foeD < AI_SCAN_ENEMY) {
+                pressB();       // pick it up; the throw comes on later ticks
+            }
+            // ---------- PLATFORM OVER A PIT / STAIR HOPS (v0.5 rules kept) ----------
+            // (beta4: mover decks BELOW the ground line count too — authored
+            // ferries ride at groundY + 3.5 and the v0.5 hy window never saw them)
+            if (standPlat != null && !standPlat.ghost && !overGround(hx)
+                    && (hy < groundY - 0.6f || standPlat.dyn == 1 || standPlat.dyn == 2)) {
                 Plat pl = standPlat;
                 if (pl.dyn == 1 || pl.dyn == 2) {
-                    // ferry: ride until the far segment is within a step, then go
                     float gEnd = nextSegStart(pl.x);
-                    if (pl.x + pl.w >= gEnd - 0.6f) { jump = true; full = true; }
+                    // jump off at the far side — or, on a wide pit the ferry
+                    // (a ±6 sweep) can never reach across, at its right
+                    // extreme, where a full jump covers the rest
+                    if (pl.x + pl.w >= gEnd - 0.6f || (pl.dyn == 1 && pl.x >= pl.baseX + 5f)) { jump = true; full = true; }
                     else { goR = hx < pl.x + pl.w / 2f - 0.5f; goL = hx > pl.x + pl.w / 2f + 1.5f; }
                 } else if (pl.x + pl.w - hx < 3.6f) { jump = true; full = true; }   // chain plat: hop off the end
             }
@@ -7883,67 +8014,196 @@ public class GameView extends View {
             if (standPlat != null && standPlat.ghost && hy > groundY - 3.3f && hy < groundY - 0.2f) {
                 jump = true; full = false;
             }
-            // ---- gap ahead on the ground ----
-            if (seg != null && standPlat == null) {
-                float gapStart = seg[1], gapEnd = nextSegStart(gapStart);
-                float dist = gapStart - hx;
-                if (gapEnd > gapStart + 0.5f && dist < 30f && dist > -2f) {
-                    Plat aid = platOverGap(gapStart, gapEnd);
-                    Spring spr = null;
-                    for (Spring s : springs) if (Math.abs(s.y - groundY) < 0.6f && s.x > gapStart - 7f && s.x < gapStart + 1f) spr = s;
-                    if (spr != null && dist > 3.4f) {
-                        // hop ONTO the spring pad; the bounce does the crossing
-                        if (spr.x + 1.5f - hx < 5.5f && spr.x + 1.5f - hx > 0f) { jump = true; full = false; }
-                    } else if (aid != null && (aid.dyn == 1 || aid.dyn == 2)) {
-                        // ferry: wait at the edge until it comes within boarding range
-                        if (dist < 4.2f && aid.x > gapStart + 1.2f) { goR = false; }
-                    } else if (dist <= (aiDiedAtPit(gapStart) ? 4.4f : 2.1f) && dist > -0.5f) {
-                        jump = true; full = true;   // plain pit or chain/bridge: full-speed jump at the edge
+            // ---------- the below-ground deck routine (aiDeckSpring) ----------
+            // A spring on this deck only fires when FALLEN onto, and a
+            // full-speed hop sails clean over it (the arc is 8-10 cells;
+            // the deck gives him ~5). So: walk to the braking zone, STOP,
+            // then hop from a near-standstill so the arc drops onto the
+            // pad. Too close already: back up into the zone first.
+            Spring dSpr = aiDeckSpring();
+            if (dSpr != null && !jump) {
+                float d = (dSpr.x + 1.5f) - heroCx;
+                if (d > 6.5f) { /* keep walking right */ }
+                else if (d >= 4.0f) {
+                    if (Math.abs(hvx) > 3f) { goR = false; goL = false; }   // brake to a stop
+                    else { jump = true; full = false; aiLandX = dSpr.x + 1.5f; }
+                } else { goL = true; goR = false; }   // too close: back up
+            }
+            // ---------- ENEMIES: stomp, leap, or wait out — never walk in ----------
+            // Every enemy jump is FULL and held: the rise clears the
+            // enemy's top band before the boxes overlap, then the
+            // airborne steering lands the fall ON it (stomp) or PAST it
+            // (untouchable kinds). The v0.5 brain's short hop rose into
+            // the enemy's side — that was the walk-into-enemies bug.
+            if (foe != null && foeD < AI_SCAN_ENEMY && !jump) {
+                float ec = foe.x + 2.2f;
+                boolean risky = foe.kind == EK_SPIKY || (foe.kind == EK_BOT && foe.state == 3) || foe.state == 6 || aiHurtNear(ec);
+                boolean approaching = (ec - heroCx) * foe.dir < 0f;
+                // the leap must land PAST the foe with ground under the
+                // whole overshoot: probe the landing window AND a far
+                // point (a foe patrolling at a pit edge fails the far
+                // probe — leaping there drops him in the pit; he waits)
+                boolean beyond = landingClear(foe.x + 5.2f, foe.x + 11.5f) && overGround(foe.x + 13f);
+                boolean fast = foe.kind == EK_SPEEDER || foe.state == 6;
+                float jumpD = fast ? AI_FOE_JUMP_FAST_D : AI_FOE_JUMP_D;
+                if (foeD <= AI_FOE_CLOSE_D && approaching) {
+                    goL = true; goR = false;   // point blank: reopen the jump window
+                } else if (risky) {
+                    if (beyond && foeD > 3.0f && foeD <= jumpD) {
+                        jump = true; full = true; aiLandX = foe.x + 9f;   // leap clean over
+                    } else if (foeD <= AI_HOLD_D && (approaching || foeD <= 4.2f)) {
+                        hold = true; goR = false;                          // wait the patrol out (deliberate wait)
+                        if (foeD < AI_SAFE_D) goL = true;
+                    }
+                } else if (foeD <= jumpD) {
+                    jump = true; full = true;
+                    aiLandX = (fast && beyond) ? foe.x + 9f : ec;          // stomp target (speeders: fly over)
+                }
+            }
+            // ---------- HAZARDS: time them or route around ----------
+            if (!jump && !hold) {
+                if (spikes != null) {
+                    float dSp = spikes.x - front;
+                    if (dSp < 4.6f) {
+                        if (landingClear(spikes.x + spikes.w + 0.5f, spikes.x + spikes.w + 6.5f)) {
+                            if (dSp <= 3.4f) { jump = true; full = spikes.w > 3; aiLandX = spikes.x + spikes.w + 3f; }
+                        } else if (dSp < 3.4f) { hold = true; goR = false; }
+                    }
+                }
+                if (vent != null && !jump) {
+                    float vd = (vent.x + 1.0f) - heroCx;
+                    float cyc = (time + vent.phase) % 2.6f;
+                    boolean unsafe = cyc < 1.1f || cyc >= 1.95f;   // flaming, or too late to clear before it flames
+                    if (unsafe && vd <= 7.5f) {
+                        hold = true; goR = false;                  // wait for the off-window (deliberate wait)
+                        if (vd < 3.4f) goL = true;
+                    }
+                }
+                if (saw != null && !jump && !hold) {
+                    float scx = sawCenterX(saw), sd = scx - heroCx;
+                    if (sd > 0.5f && sd < 6.5f) {
+                        if (landingClear(scx + 3f, scx + 9f)) {
+                            if (sd <= 4.6f) { jump = true; full = true; aiLandX = scx + 6f; }
+                        } else if (sd <= 5.0f) { hold = true; goR = false; }
                     }
                 }
             }
-            // ---- enemies ahead on our level ----
-            for (Enemy e : enemies) {
-                if (e.state != 0 && e.state != 6) continue;
-                float ef = e.feetY(time);
-                if (Math.abs(ef - hy) > 2.6f) continue;
-                float d = (e.x + 2.2f) - hx;
-                if (d < 0.5f || d > 9.5f) continue;
-                boolean risky = e.kind == EK_SPIKY || (e.kind == EK_BOT && e.state == 3) || aiHurtNear(e.x + 2.2f);
-                if (risky) {
-                    if (d < 6f) { jump = true; full = true; }              // leap clean over it
-                } else if (landingClear(hx + 11f, hx + 17f)) {
-                    if (d < 6f) { jump = true; full = true; }              // safer to fly over
-                } else if (d < 4.4f) {
-                    jump = true; full = false;                             // short hop: stomp it
+            // ---------- GAPS: jump at the edge, ride the aid, never walk off ----------
+            if (gapStart >= 0f && standPlat == null && !hold) {
+                float gapW = gapEnd - gapStart;
+                float trig = aiDiedAtPit(gapStart) ? 4.4f : (Math.abs(hvx) > 12f ? 2.6f : 2.1f);
+                if (spr != null && gapDist > 3.4f && aid == null && gapW > 12.5f) {
+                    // SPRING PROTOCOL (pits too wide to fly): hop so the
+                    // arc DESCENDS onto the pad — takeoff with the pad's
+                    // centre 6.8-10.5 ahead (a cut hop falls back to pad
+                    // height ~10 cells out). Narrower pits ignore the pad
+                    // and take the plain jump below: the v0.5 window (hop
+                    // at < 5.5) rose OVER the pad and dropped him in.
+                    if (spr.x + 1.5f - hx > 6.8f && spr.x + 1.5f - hx < 10.5f) { jump = true; full = false; }
+                } else if (aid != null && (aid.dyn == 1 || aid.dyn == 2) && gapW > 12.5f) {
+                    // FERRY PROTOCOL (pits too wide to fly): board only
+                    // when the ferry sits at the near edge, else wait
+                    // (deliberate wait). Above-line ferries are hopped
+                    // aboard; authored ferries ride BELOW the line
+                    // (groundY + 3.5) — he steps off and drops on deck.
+                    if (gapDist < 7f) {
+                        if (aid.y > groundY) {
+                            // below-line ferry: board only when its deck
+                            // covers the drop zone past the edge (he falls
+                            // ~4.5 cells travelling) — boarding at the
+                            // left extreme drops him on the lip at full
+                            // speed and he slides off before centring.
+                            if (aid.x + aid.w >= gapStart + 5.5f && aid.x <= gapStart + 1.5f) {
+                                // in the window: walk on, drop on
+                            } else if (gapDist < 4.2f) { goR = false; hold = true; }
+                        } else if (aid.x <= gapStart + 2.5f) {
+                            if (gapDist <= 2.6f) { jump = true; full = true; aiLandX = gapEnd + 1f; }   // hop aboard
+                        } else if (gapDist < 4.2f) { goR = false; hold = true; }      // wait for the ferry
+                    }
+                } else if (deck != null) {
+                    // a ground-level deck covers the gap start (the pound
+                    // gate's crack): WALK onto it — jumping here carries
+                    // him across the deck and strands the pound past its
+                    // far edge
+                } else if (!jump) {
+                    Gate g6 = gateNear(6f);
+                    boolean gated = g6 != null && gapStart >= g6.x0 - 2f && gapStart <= g6.x1 + 2f;
+                    boolean tooWide = gapW > aiBudget() + 1f && aid == null && !gated;
+                    if (gapDist <= trig && gapDist > -0.5f) {
+                        jump = true; full = true; aiLandX = gapEnd + 1f;   // jump at the last safe cell
+                    } else if (tooWide && gapDist < 5.0f && gapDist > -0.5f) {
+                        hold = true; goR = false;   // no honest way across: stop at the edge, never walk off
+                    }
                 }
-                break;
             }
             // ---- solid blocks / stairs bases in the way ----
-            for (Solid s : solids) {
-                if (s.x - front > 0.2f && s.x - front < 4.2f && hy > s.y - 0.4f && hy - 4.4f < s.y + 3f) { jump = true; full = false; break; }
+            if (!jump && !hold) {
+                for (Solid s : solids) {
+                    if (s.x - front > 0.2f && s.x - front < 4.2f && hy > s.y - 0.4f && hy - 4.4f < s.y + 3f) { jump = true; full = false; break; }
+                }
+                if (!jump) for (LObj s : structs) {
+                    if (s.type == O_STAIRS && !s.flip && s.x - front > 0.2f && s.x - front < 4.2f && Math.abs(s.y - hy) < 1.2f) { jump = true; full = false; break; }
+                }
             }
-            for (LObj s : structs) {
-                if (s.type == O_STAIRS && !s.flip && s.x - front > 0.2f && s.x - front < 4.2f && Math.abs(s.y - hy) < 1.2f) { jump = true; full = false; break; }
+            // ---------- RECOVERY: real tries before the attempt may burn ----------
+            // hop in place to re-scan, back up for a run-up, then charge
+            // with a full jump — instead of standing still until the
+            // no-progress clock gives up on the level.
+            if (!hold && !jump) {
+                if (aiStuckT > 5.5f) {
+                    goR = true; goL = false;
+                    jump = true; full = true;
+                    if (gapStart >= 0f && gapDist < 7.0f) aiLandX = gapEnd + 1f;
+                } else if (aiStuckT > 3.2f) { goL = true; goR = false; }
+                else if (aiStuckT > 1.6f) { jump = true; full = false; }
             }
-            // ---- stuck recovery: hop, then back up and take a running jump ----
-            if (aiStuckT > 4.5f) { goL = true; goR = false; }
-            else if (aiStuckT > 2.5f) { jump = true; full = true; }
+            if (hold) aiStuckT = 0f;   // a deliberate wait is not a stall
         } else {
-            // ---- airborne: steer to the landing, manage jump height ----
+            // ---- airborne: steer to the landing, spend the hero's answer ----
             goR = true;
-            // ----- v0.9 gate abilities, performed mid-flight -----
+            // the pound ends the moment the crack gives: aiPoundArm must
+            // NOT stay latched through the fall, or ▼ re-engages the
+            // pound on the exit spring's bounce and slams him back in
+            if (aiPoundArm) {
+                for (Plat pl : plats) if (pl.cracked && pl.broken) { aiPoundArm = false; break; }
+            }
             Gate gAir = gateNear(30f);
+            boolean overPit = !overGround(hx) && standPlat == null;
             if (gAir != null && gAir.kind == GK_DASH && heroChar == CH_VEX && !airDashUsed && hvy > 1f) pressB();   // dash across the chasm
+            else if (heroChar == CH_VEX && overPit && !airDashUsed && hvy > 1f && aiLandX > 0f && hx < aiLandX - 6f) pressB();   // falling short of a wide landing: the dash is Vex's answer, over any pit
             if (gAir != null && gAir.kind == GK_DOUBLE && heroChar == CH_PAX && !djUsed && hvy > -3f) {
                 pressJump(); aiHoldFull = true;   // the second jump, right at the apex
+            } else if (heroChar == CH_PAX && overPit && !djUsed && hvy > -2f && aiLandX > 0f && hx < aiLandX - 4.5f) {
+                pressJump(); aiHoldFull = true;   // falling short of the planned landing: the double jump is Nando's answer
             }
-            if (aiHoverHold && heroChar == CH_BOLT) {
-                jumpHeld = true;   // hover: the jets stay lit while falling (release logic skipped)
+            if ((aiHoverHold || (heroChar == CH_BOLT && overPit)) && heroChar == CH_BOLT) {
+                jumpHeld = true;   // jets lit over any pit, not only at the gate (release logic skipped)
             } else if (aiHoldFull) {
                 if (hvy > 3f) releaseJump();          // past the apex: let it fall
             } else if (jumpHeld) {
                 releaseJump();                        // short hops cut early
+            }
+            // Nova: fall toward a climbable face and let the grab happen
+            if (heroChar == CH_NOVA && !climbing) {
+                float[] f = climbFaceAt(1);
+                if (f != null && hy > f[0] + 1.0f) { goR = true; goL = false; }
+            }
+            // steer onto an enemy below (the stomp landing); on a leap
+            // (aiLandX well past the enemy) keep flying — never steer back
+            if (hvy > 0f) {
+                boolean leaping = aiLandX > 0f && aiLandX - (hx + 1.3f) > 3.5f;
+                float tgt = -1f;
+                if (!leaping) {
+                    for (Enemy e : enemies) {
+                        if (e.state != 0 && e.state != 6) continue;
+                        float ef = e.feetY(time);
+                        if (hy < ef && ef <= hy + 6.5f && Math.abs((e.x + 2.2f) - (hx + 1.3f)) < 4.5f) { tgt = e.x + 2.2f; break; }
+                    }
+                }
+                if (tgt > 0f) {
+                    float d = tgt - (hx + 1.3f);
+                    if (Math.abs(d) > 0.9f) { goR = d > 0; goL = d < 0; }
+                } else if (aiLandX > 0f && hx > aiLandX + 2.5f) { goR = false; goL = false; }   // past the target: fall straight
             }
             // overshoot guard: a narrow target platform is already under us
             if (standPlat == null && hvy > 6f) {
@@ -12791,6 +13051,7 @@ public class GameView extends View {
         "B:The red BUILD button on the map opens the full level editor: every object, stamps, doors with rooms behind them, TEST FROM HERE playtesting, and MB1. level codes to share what you make. Press VERIFY and the game studies your level the way its own AI sees it - THE MAP SAYS whether it can be beaten, and lists what is stranded. Work-in-progress autosaves to a draft, so a dead battery never eats your build.",
         "H:AUTO CAMPAIGN",
         "B:AUTO, on the start screen or the map, plays the whole campaign itself: 20 levels in order, each with its designed hero, all five bosses fought for real. Two rules, printed on its results card: AUTO SAVES NOTHING - your progress is untouched - and AUTO NEVER SKIPS: if a level burns all 5 attempts, the run stops there and the card says THIS ONE NEEDS A HUMAN.",
+        "B:HOW AUTO PLAYS (v2.2-beta4): it watches the level ahead and plays it properly - it jumps pits at the edge, stomps the enemies it can land on, leaps the ones it must never touch (Spiky, a paused Gear-Bot) or waits for their patrol to pass, times fire vents and saws to their off-beat, and rides ferries and spring pads across pits too wide to jump. Each hero uses their own trick: Leo hovers, Vex air-dashes, Nando double-jumps, Nova climbs, Gearbeard pounds through cracked floors. If a pit is honestly too wide and there is no ride, AUTO stops at the edge instead of walking off - and waiting patiently never costs it an attempt.",
         "H:UPDATES COLD-BOOT",
         "B:Every update is a cold boot: a new version always opens on the loading screen and waits for your START tap. Only the 'where was I standing' snapshot is discarded - levels, stars, coins, gear and shards are never touched. On the same version there is no load screen: your home stays exactly where you left it.",
         "H:IT IS ALSO YOUR HOME SCREEN",
