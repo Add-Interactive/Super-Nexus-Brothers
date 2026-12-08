@@ -13,7 +13,7 @@ SHOULDs, asserted by source inspection in the house style:
   MUST-3  level-code import inflation is capped at 2 MB.
   MUST-4  exit instructions exist (HELP > GAME SYSTEMS + onboarding).
   MUST-5  build.sh fails loudly on a missing keystore (SNB_ALLOW_KEYGEN
-          is the only way back), the version stamp is 2.3-beta2/36, and
+          is the only way back), the version stamp is 2.3-beta3/37, and
           the backed-up keystore matches the live one byte for byte.
   MUST-6  the notification disclosure is on the onboarding card and in
           HELP > GAME SYSTEMS.
@@ -113,9 +113,9 @@ check("MUST-5: build.sh fails loudly on a missing keystore",
       "SNB_ALLOW_KEYGEN" in BSH and "exit 1" in BSH and "Refusing to generate a new key" in BSH)
 check("MUST-5: keygen survives ONLY behind the override",
       BSH.find("keytool -genkeypair") > BSH.find('SNB_ALLOW_KEYGEN'))
-check("BETA: build.sh stamps 2.3-beta2 / code 36",
-      "--version-code 36" in BSH and "--version-name 2.3-beta2" in BSH)
-check("BETA: GameView BUILD_VERSION matches", 'BUILD_VERSION = "2.3-beta2"' in GV)
+check("BETA: build.sh stamps 2.3-beta3 / code 37",
+      "--version-code 37" in BSH and "--version-name 2.3-beta3" in BSH)
+check("BETA: GameView BUILD_VERSION matches", 'BUILD_VERSION = "2.3-beta3"' in GV)
 kp = os.path.join(ROOT, "keys", "debug.keystore")
 live = os.path.expanduser("~/android-dev/debug.keystore")
 if os.path.exists(kp) and os.path.exists(live):
@@ -180,8 +180,65 @@ check("BETA3: the row still taps through to the system Usage Access screen",
 check("BETA3: the granted toast no longer overpromises a rebuild",
       '"APPS ORDERED BY USAGE"' in GV and "LEVELS REBUILT" not in GV)
 
+# ---------- v2.3-beta3: a background per level ----------
+def jpeg_size(path):
+    """(width, height) from the JPEG SOF marker, or None if not a JPEG."""
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError:
+        return None
+    if len(data) < 4 or data[0] != 0xFF or data[1] != 0xD8:
+        return None
+    i = 2
+    while i + 9 < len(data):
+        if data[i] != 0xFF:
+            i += 1
+            continue
+        marker = data[i + 1]
+        if marker in (0xC0, 0xC1, 0xC2):
+            h = (data[i + 5] << 8) | data[i + 6]
+            w = (data[i + 7] << 8) | data[i + 8]
+            return (w, h)
+        if marker == 0xD9 or marker == 0xDA:
+            break
+        seglen = (data[i + 2] << 8) | data[i + 3]
+        if seglen < 2:
+            break
+        i += 2 + seglen
+    return None
+
+DRAW = os.path.join(ROOT, "app/res/drawable-nodpi")
+lvl_ok, lvl_detail = True, ""
+for n in range(1, 21):
+    p = os.path.join(DRAW, "bg_l%02d.jpg" % n)
+    sz = jpeg_size(p)
+    if sz != (1080, 1920):
+        lvl_ok, lvl_detail = False, "bg_l%02d.jpg -> %r" % (n, sz)
+        break
+check("BETA3-BG: all 20 level backdrops exist as valid 1080x1920 JPEGs", lvl_ok, lvl_detail)
+zone_ok = all(jpeg_size(os.path.join(DRAW, "bg_zone%d.jpg" % z)) == (1080, 1920) for z in range(1, 6))
+check("BETA3-BG: the five zone backdrops (the fallback) are intact", zone_ok)
+import re as _re
+m = _re.search(r"BG_LEVEL_RES\s*=\s*\{(.*?)\};", GV, _re.S)
+res_list = _re.findall(r"R\.drawable\.(bg_l\d\d)", m.group(1)) if m else []
+check("BETA3-BG: BG_LEVEL_RES maps level i to bg_l(i+1), all 20 in order",
+      res_list == ["bg_l%02d" % n for n in range(1, 21)], str(res_list[:4]))
+lb = body(GV, "Bitmap levelBg(")
+check("BETA3-BG: levelBg is lazy + single-resident (recycles the previous level)",
+      "bgLevelBmp.recycle()" in lb and "decode(BG_LEVEL_RES[idx])" in lb)
+check("BETA3-BG: ART: REDUCED never decodes level art (zone art instead)",
+      "artDegraded ? null : decode(BG_LEVEL_RES[idx])" in lb)
+dsn = body(GV, "void drawScene(")
+check("BETA3-BG: drawScene prefers the level backdrop, zone art is the fallback",
+      "levelBg(curLevel)" in dsn and "if (bg == null) bg = bgZone[zone];" in dsn)
+check("BETA3-BG: customs + the editor canvas keep the zone backdrop",
+      "!edit && !curCustom ? levelBg(curLevel) : null" in dsn)
+check("BETA3-BG: the zone five are still decoded at init (fallback is real)",
+      "bgZone[i] = decode(BG_RES[i])" in GV)
+
 print()
 if fails:
     print("verify_beta: FAIL — " + ", ".join(fails))
     sys.exit(1)
-print("verify_beta v2.3-beta2: PASS — keep-awake scoped to play, init cannot die silently, import capped, exit + disclosure words in place, keystore guarded + backed up, cheap SHOULDs done, wheel icons 2x, usage order surfaced + unstuck, AUTO fights bosses + collects")
+print("verify_beta v2.3-beta3: PASS — keep-awake scoped to play, init cannot die silently, import capped, exit + disclosure words in place, keystore guarded + backed up, cheap SHOULDs done, wheel icons 2x, usage order surfaced + unstuck, AUTO fights bosses + collects, a background per level with the zone art as fallback")

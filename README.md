@@ -2166,6 +2166,40 @@ read-only: its only state is view state, and it touches no gameplay
 code path. All nine harnesses pass (gen / ai / migration / enemy
 physics / gear / boot / editor / beatability / help).
 
+## v2.3-beta3 — A BACKGROUND PER LEVEL: EVERY ZONE IS A JOURNEY (2026-12-08)
+
+Until now each zone wore one backdrop for all four of its levels.
+Now **every level has its own painted background**, and a zone's
+four pictures tell one trip — you don't just finish levels, you
+travel somewhere:
+
+- **Pixel Plains** — dawn meadows at the journey's start, midday
+  hills with ancient block ruins, golden late-day fields under long
+  shadows, then dusk at the plains' edge, where a dark cavern mouth
+  waits in the hills ahead.
+- **Circuit Caverns** — the entrance, with daylight still falling
+  in shafts from above; deeper dark lit by glowing circuit veins;
+  the deep dark, where huge machinery sleeps; and the deepest
+  chamber, with one bright opening high overhead.
+- **Sky Circuit** — the lower sky above a sea of clouds, floating
+  isles and copper towers, the bright storm heights, and finally
+  the summit, looking down at the gearworks rooftops far below.
+- **Gearworks Depths** — factory gates and smokestacks, vast gear
+  halls, the molten furnace depths, and the great foundry, where
+  castle spires show through a colossal opening.
+- **Star Nexus Castle** — the starlit approach, the outer walls and
+  courtyard, grand terraces and stair halls, and the throne heights
+  under a cosmic nexus sky.
+
+The backdrops wrap seamlessly as they scroll, exactly like the zone
+art before them, and the time-of-day light still washes over them.
+Under the hood: each level's picture loads when you enter the level
+and is released when you leave (only one is ever in memory), and if
+a picture can't load — or your phone is in reduced-art mode — the
+zone's classic backdrop quietly stands in. The level builder still
+shows the zone backdrop while you build. Nothing else changed: no
+gameplay, physics or AUTO changes in this build.
+
 ## v2.3-beta2 — THE VERTICAL REDESIGN: ALL 20 LEVELS RE-IMAGINED FOR THE SKY (2026-12-08)
 
 beta1 gave you the jump. beta2 gives it somewhere to go. **Every one

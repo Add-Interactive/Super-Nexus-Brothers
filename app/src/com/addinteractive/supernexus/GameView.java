@@ -120,7 +120,7 @@ import java.util.Set;
 public class GameView extends View {
     // ---------- screens ----------
     static final int S_LOAD = 0, S_MAP = 1, S_LEVEL = 2, S_EDIT = 3;
-    static final String BUILD_VERSION = "2.3-beta2";   // v2.2: shown in Settings + HELP > ABOUT (build.sh stamps the same string)
+    static final String BUILD_VERSION = "2.3-beta3";   // v2.2: shown in Settings + HELP > ABOUT (build.sh stamps the same string)
     int screen = S_LOAD;
     float loadT = 0f;   // v0.6: start-screen clock (was the load timer; the start screen no longer auto-advances)
     static final String[] TIPS = {
@@ -2502,6 +2502,36 @@ public class GameView extends View {
     // v0.99: resource tables shared by loadArt() (sync fallback) and the
     // deferred background decode, so both paths decode identical art.
     static final int[] BG_RES = {R.drawable.bg_zone1, R.drawable.bg_zone2, R.drawable.bg_zone3, R.drawable.bg_zone4, R.drawable.bg_zone5};
+    // v2.3-beta3: A BACKGROUND PER LEVEL (Jeff, 2026-12-08) — every level
+    // has its own painted backdrop, and a zone's four read as one journey
+    // (enter → deepen → late → threshold to the next zone). bgZone stays
+    // as the FALLBACK: a failed level decode, or the ART: REDUCED path,
+    // draws the zone art instead — never a blank. Level bitmaps decode
+    // LAZILY, one at a time (see levelBg): the 20 are never resident en
+    // masse the way the five zone bitmaps are.
+    static final int[] BG_LEVEL_RES = {
+        R.drawable.bg_l01, R.drawable.bg_l02, R.drawable.bg_l03, R.drawable.bg_l04,
+        R.drawable.bg_l05, R.drawable.bg_l06, R.drawable.bg_l07, R.drawable.bg_l08,
+        R.drawable.bg_l09, R.drawable.bg_l10, R.drawable.bg_l11, R.drawable.bg_l12,
+        R.drawable.bg_l13, R.drawable.bg_l14, R.drawable.bg_l15, R.drawable.bg_l16,
+        R.drawable.bg_l17, R.drawable.bg_l18, R.drawable.bg_l19, R.drawable.bg_l20
+    };
+    Bitmap bgLevelBmp; int bgLevelIdx = -1;
+    /** v2.3-beta3: the backdrop for level idx, decoded on first use and
+     *  recycled when the level changes — at most ONE level bitmap is ever
+     *  resident. Returns null when the level art is unavailable (ART:
+     *  REDUCED, or a decode that failed); the failed decode is remembered
+     *  for the rest of the level's stay so the draw path never retries it
+     *  frame after frame, and the caller falls back to bgZone. */
+    Bitmap levelBg(int idx) {
+        if (idx < 0 || idx >= BG_LEVEL_RES.length) return null;
+        if (bgLevelIdx != idx) {
+            if (bgLevelBmp != null) { bgLevelBmp.recycle(); bgLevelBmp = null; }
+            bgLevelIdx = idx;
+            bgLevelBmp = artDegraded ? null : decode(BG_LEVEL_RES[idx]);
+        }
+        return bgLevelBmp;
+    }
     static final int[][] HERO_RES = {
         {R.drawable.pax_idle, R.drawable.pax_walk1, R.drawable.pax_walk2, R.drawable.pax_jump},
         {R.drawable.bolt_idle, R.drawable.bolt_walk1, R.drawable.bolt_walk2, R.drawable.bolt_jump},
@@ -15282,7 +15312,12 @@ public class GameView extends View {
         // bossShakeT. World steps are NOT gated (draws never skip, v0.95).
         if (!edit && bossShakeT > 0f)
             cam += (float) (Math.random() - 0.5) * 0.3f * Math.min(1f, bossShakeT / 0.15f);
-        Bitmap bg = bgZone[zone];
+        // v2.3-beta3: the level's own backdrop first — seeded play, the
+        // intro, teaser/demo and AUTO all render through here. The zone
+        // art is the fallback (custom levels, the editor canvas, ART:
+        // REDUCED, a failed decode), so a scene is never blank.
+        Bitmap bg = !edit && !curCustom ? levelBg(curLevel) : null;
+        if (bg == null) bg = bgZone[zone];
         if (bg != null) {
             float m = W * 0.035f;
             float bw = W + 2 * m;
