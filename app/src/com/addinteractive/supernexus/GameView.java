@@ -120,7 +120,7 @@ import java.util.Set;
 public class GameView extends View {
     // ---------- screens ----------
     static final int S_LOAD = 0, S_MAP = 1, S_LEVEL = 2, S_EDIT = 3;
-    static final String BUILD_VERSION = "2.3-beta8";   // v2.2: shown in Settings + HELP > ABOUT (build.sh stamps the same string)
+    static final String BUILD_VERSION = "2.3-beta9";   // v2.2: shown in Settings + HELP > ABOUT (build.sh stamps the same string)
     int screen = S_LOAD;
     float loadT = 0f;   // v0.6: start-screen clock (was the load timer; the start screen no longer auto-advances)
     static final String[] TIPS = {
@@ -17892,7 +17892,14 @@ public class GameView extends View {
             edDraftDueMs = 0;
             writeDraftAsync();
         }
-        cv.save();
+        // v2.3-beta9: the world pass runs under this clip, and the clip
+        // is closed by restoreToCount(edSave) the moment the pass ends
+        // (below, before the zoom cluster). The save-count form is the
+        // discipline: beta8 shipped with the matching restore eaten by
+        // the zoom save, the clip stayed open, and the whole deck —
+        // everything at y >= viewH — was clipped away (buttons live
+        // but invisible). verify_editor's canvas lint guards this.
+        int edSave = cv.save();
         cv.clipRect(0, 0, W, viewH);
         // v1.8 (§3.6): the zoom transform wraps ONLY the world layer. The
         // sky pre-fill covers the corners a zoom-out leaves behind; every
@@ -18007,6 +18014,11 @@ public class GameView extends View {
             cv.restore();
         }
         cv.restore();
+        // v2.3-beta9: the world pass is over — close the clip save
+        // BEFORE any chrome draws, exactly as drawLevel does. Without
+        // this, the (0, 0, W, viewH) clip above stayed open for the
+        // rest of the frame and clipped the deck, tray and modals.
+        cv.restoreToCount(edSave);
         // v1.8 (§3.6): zoom cluster — chrome, drawn OUTSIDE the transform
         pixelButtonAt(cv, edBtnZoomOut, "−", th().pill, 0xFFFFFFFF);
         rectPx(cv, edZoomBox.left, edZoomBox.top, edZoomBox.width(), edZoomBox.height(), th().panel);

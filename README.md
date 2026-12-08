@@ -2166,6 +2166,39 @@ read-only: its only state is view state, and it touches no gameplay
 code path. All nine harnesses pass (gen / ai / migration / enemy
 physics / gear / boot / editor / beatability / help).
 
+## v2.3-beta9 — THE BUILDER'S DECK PAINTS AGAIN (2026-12-08)
+
+One fix, from Jeff's phone — a screenshot this time: open the level
+builder and the whole bottom deck was **black**. No PAN buttons, no
+minimap, no PLACE row, no SAVE, no library — yet the buttons still
+answered taps, because they were never gone. They were being drawn
+and then clipped away before they could reach the screen.
+
+What happened, in plain terms: the builder draws the level first,
+inside an invisible window that keeps the world from spilling into
+the deck. When the world is done, that window is supposed to close
+so the deck can paint below it. A drawing bug left the window open
+for the rest of the frame — so everything the builder tried to draw
+underneath it (the deck background, the teal seam line, every button,
+the library tray, even popups) fell outside the window and never
+appeared. The buttons' tap targets don't depend on drawing at all,
+which is why the black deck still responded to touch.
+
+The window now closes the moment the world pass ends, the way the
+play screen has always done it — the full deck paints again: the
+PAN buttons and minimap, the PLACE / MARQUEE / FILL row, SAVE and
+EXIT, the + LIBRARY button, the library tray when it opens, and the
+builder's popups. Nothing else changed: no gameplay, no layouts, no
+level data — and beta8's library-in-rooms fix is untouched.
+
+The guard this time is a new check in the editor's own test harness:
+it walks every drawing routine in the game, replays its canvas
+save/restore stack, and fails the build if a clip like this is ever
+left open again — or if any screen-space chrome is drawn while a
+world clip is still up. Run against the old build it fails on
+exactly this bug; on this build it passes, alongside all ten
+harnesses.
+
 ## v2.3-beta8 — THE BUILDER'S LIBRARY IS BACK (2026-12-08)
 
 One fix, from Jeff's phone: inside a door room, the level builder

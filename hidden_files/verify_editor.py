@@ -25,6 +25,11 @@ Checks (BUILDER2_DESIGN.md §3, Appendix A P1 column):
     touchEditor (place/delete/dup/flip/var/w/save/test/watch/undo).
   * search + RECENT (§3.10): trayItems filters; ed_recent persists;
     MainActivity mode 3 bridge exists.
+  * canvas discipline (v2.3-beta9): a save-stack simulation of every
+    method that touches the canvas — saves balance restores, no clip's
+    enclosing save is left open at method end, and no screen-space
+    chrome is drawn while a (0, 0, W, viewH) world clip is still open
+    (the beta8 black-deck bug: drawEditor's leaked clip).
 """
 import random
 import re
@@ -309,6 +314,195 @@ ee = body(GV, "void enterEditor(int idx)")
 check("enterEditor resets the library tab to LAND", "edCat = CAT_LAND" in ee)
 check("enterEditor clears the library search query", 'libQuery = ""' in ee)
 check("enterEditor rewinds the tray scroll", "trayScroll = 0" in ee)
+
+print("== canvas discipline (v2.3-beta9): a clip never outlives its world pass ==")
+# Jeff's beta8 phone: the builder's whole deck was black but tappable.
+# drawEditor opened its world pass with save()+clipRect(0,0,W,viewH) and
+# never restored it — the v1.8 zoom rework's inner save ate the restore
+# that used to close the clip — so the deck, the tray and every modal
+# (all at y >= viewH) were clipped away while touch, which hit-tests
+# layoutEditor's rects rather than pixels, kept working. This lint is
+# the guard: it simulates the canvas save stack of every method that
+# touches one and fails if a save (above all one carrying a clip) is
+# still open when the method ends, or if screen-space chrome is drawn
+# while the full-viewport world clip is still open.
+
+
+def sanitize(src):
+    """Blank comments and string/char literals (newlines preserved, so
+    line numbers survive). Verified for this file: no cv.* token lives
+    inside a comment or literal, so token counts are unchanged."""
+    out = []
+    i, n = 0, len(src)
+    state = None   # None | '//' | '/*' | '"' | "'"
+    while i < n:
+        ch = src[i]
+        nx = src[i + 1] if i + 1 < n else ""
+        if state is None:
+            if ch == "/" and nx == "/":
+                state = "//"; out.append("  "); i += 2; continue
+            if ch == "/" and nx == "*":
+                state = "/*"; out.append("  "); i += 2; continue
+            if ch == '"' or ch == "'":
+                state = ch; out.append(" "); i += 1; continue
+            out.append(ch); i += 1; continue
+        if state == "//":
+            if ch == "\n":
+                state = None; out.append("\n")
+            else:
+                out.append(" ")
+            i += 1; continue
+        if state == "/*":
+            if ch == "*" and nx == "/":
+                state = None; out.append("  "); i += 2; continue
+            out.append("\n" if ch == "\n" else " "); i += 1; continue
+        # inside a string/char literal
+        if ch == "\\":
+            out.append("  " if nx != "\n" else " \n"); i += 2; continue
+        if ch == state:
+            state = None; out.append(" "); i += 1; continue
+        out.append("\n" if ch == "\n" else " "); i += 1; continue
+    return "".join(out)
+
+
+SAN = sanitize(GV)
+DECL = re.compile(
+    r"(?:^|\n)([ ]{4,6}(?:(?:public|private|protected|static|final|synchronized|abstract)[ ]+)*"
+    r"[A-Za-z_$][\w$<>\[\],.?]*[ ]+([A-Za-z_$][\w$]*)[ ]*\()")
+NOT_METHODS = {"if", "for", "while", "switch", "catch", "return", "new", "else", "try"}
+
+
+def extract_methods(src):
+    """(name, first_line, text) per method. Works on the whole text:
+    a declaration is a type+name+'(' at class indent (4-6 spaces) whose
+    parameter list closes and opens a '{' within a short span, with no
+    ';' or '=' in between (fields and initializers stay out). Two
+    shapes in this file defeat a naive one-line match and are handled
+    here: drawScene carries code after its '{' on the same line, and
+    drawHeroPose's parameter list wraps onto a second line."""
+    out = []
+    pos = 0
+    while True:
+        m = DECL.search(src, pos)
+        if not m:
+            return out
+        name = m.group(2)
+        brace = src.find("{", m.end())
+        header = src[m.end():brace] if brace >= 0 else ""
+        if (name in NOT_METHODS or brace < 0 or len(header) > 400
+                or ";" in header or "=" in header or "(" in header):
+            pos = m.end()
+            continue
+        depth = 0
+        k = brace
+        while k < len(src):
+            if src[k] == "{":
+                depth += 1
+            elif src[k] == "}":
+                depth -= 1
+                if depth == 0:
+                    break
+            k += 1
+        first_line = src.count("\n", 0, m.start()) + 1
+        out.append((name, first_line, src[m.start():k + 1]))
+        pos = k + 1
+
+
+EV = re.compile(
+    r"(?:int\s+(\w+)\s*=\s*)?cv\.(save|saveLayer)\s*\("
+    r"|cv\.(restore)\s*\(\s*\)"
+    r"|cv\.restoreToCount\s*\(\s*(\w+)\s*\)"
+    r"|cv\.clipRect\s*\(([^)]*)\)"
+    r"|\b(draw\w+)\s*\(\s*cv\b")
+
+# Screen-space chrome per world-pass host: once the world is drawn,
+# these draw at y >= viewH (or full-screen) and must never run while
+# the (0, 0, W, viewH) world clip is still open.
+CHROME = {
+    "drawEditor": {"drawEditorTopBar", "drawEditorDeck", "drawTray", "drawEdSettings",
+                   "drawPicker", "drawVerify", "drawModal"},
+    "drawLevel": {"drawHUD", "drawDeck", "drawBossBar", "drawBossBanner", "drawAutoHud",
+                  "drawCard", "drawClear", "drawPause", "drawGearPanel", "drawAutoCard"},
+    "drawStart": {"drawStartDeckBand", "drawHudStrip"},
+}
+
+METHODS = extract_methods(SAN)
+BY_NAME = {}
+for _nm, _ln, _tx in METHODS:
+    BY_NAME.setdefault(_nm, []).append((_ln, _tx))
+
+# coverage: the extractor must account for every canvas token in the
+# file — a method it cannot see must fail loudly, never pass silently.
+_tok = lambda s: (len(re.findall(r"cv\.(?:save|saveLayer)\s*\(", s)),
+                  len(re.findall(r"cv\.restore\s*\(\s*\)|cv\.restoreToCount\s*\(", s)),
+                  len(re.findall(r"cv\.clipRect\s*\(", s)))
+_file_tot = _tok(SAN)
+_meth_tot = tuple(sum(c) for c in zip(*[_tok(tx) for _, _, tx in METHODS])) if METHODS else (0, 0, 0)
+check("canvas lint coverage: extractor sees every save/restore/clip in the file",
+      _file_tot == _meth_tot, "file=%s extracted=%s" % (_file_tot, _meth_tot))
+check("canvas lint sees both world-pass hosts", "drawEditor" in BY_NAME and "drawLevel" in BY_NAME)
+
+
+def simulate(name, first_line, text):
+    """Walk the method's canvas tokens with a save stack. Returns a list
+    of problems: unbalanced raw counts, a save (esp. one carrying a
+    clip) still open at the end, chrome drawn under the world clip."""
+    problems = []
+    stack = []        # frames: {"var": str|None, "line": int, "clips": [(line, args)]}
+    n_save = n_restore = 0
+    for m in EV.finditer(text):
+        line = first_line + text.count("\n", 0, m.start())
+        if m.group(2):                                   # save / saveLayer
+            n_save += 1
+            stack.append({"var": m.group(1), "line": line, "clips": []})
+        elif m.group(3):                                 # restore()
+            n_restore += 1
+            if stack:
+                stack.pop()
+            else:
+                problems.append("%s:%d restore() with an empty save stack" % (name, line))
+        elif m.group(4):                                 # restoreToCount(var)
+            n_restore += 1
+            var = m.group(4)
+            idx = None
+            for k in range(len(stack) - 1, -1, -1):
+                if stack[k]["var"] == var:
+                    idx = k
+                    break
+            if idx is None:
+                problems.append("%s:%d restoreToCount(%s) names no open save" % (name, line, var))
+            else:
+                del stack[idx:]
+        elif m.group(5) is not None:                     # clipRect
+            if stack:
+                stack[-1]["clips"].append((line, " ".join(m.group(5).split())))
+            else:
+                problems.append("%s:%d clipRect with no enclosing save" % (name, line))
+        elif m.group(6):                                 # a draw call
+            callee = m.group(6)
+            if callee in CHROME.get(name, ()):
+                for fr in stack:
+                    for cl, args in fr["clips"]:
+                        if args == "0, 0, W, viewH":
+                            problems.append(
+                                "%s:%d draws %s while the world clip from line %d is still open"
+                                % (name, line, callee, cl))
+    if n_save != n_restore:
+        problems.append("%s: %d saves vs %d restores" % (name, n_save, n_restore))
+    for fr in stack:
+        for cl, args in fr["clips"]:
+            problems.append("%s: clipRect(%s) at line %d — its save (line %d) is never restored"
+                            % (name, args, cl, fr["line"]))
+        if not fr["clips"]:
+            problems.append("%s: save at line %d is never restored" % (name, fr["line"]))
+    return problems
+
+
+for _nm, _ln, _tx in METHODS:
+    if "cv.save" not in _tx and "cv.clipRect" not in _tx and "cv.restore" not in _tx:
+        continue
+    _probs = simulate(_nm, _ln, _tx)
+    check("canvas discipline: %s (line %d)" % (_nm, _ln), not _probs, "; ".join(_probs))
 
 print()
 if fails:
