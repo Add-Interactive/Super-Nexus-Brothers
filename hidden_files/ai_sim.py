@@ -25,7 +25,7 @@ CH_PAX, CH_BOLT, CH_NOVA, CH_GEAR, CH_VEX = 0, 1, 2, 3, 4
 EK_WALKER, EK_SPEEDER, EK_HOPPER, EK_WINGED, EK_CHARGER, EK_SPIKY, EK_BOT = range(7)
 GK_DOUBLE, GK_HOVER, GK_DASH, GK_CLIMB, GK_POUND = range(5)
 HOVER_MAX = 2.2
-PW_STAR, PW_HEART, PW_BERRY = 0, 1, 2
+PW_STAR, PW_HEART, PW_BERRY, PW_BLOOM = 0, 1, 2, 3   # v2.3: bloom joins the kinds
 
 DES_RUNS = [
     [66, 58, 60, 73], [48, 52, 50, 54, 44], [80, 55, 60, 50], [45, 50, 48, 52, 45],
@@ -39,7 +39,7 @@ DES_PITS = [
     [6, 7, 8, 6], [7, 12, 26, 6], [7, 8, 10, 8], [8, 9, 8, 10],
     [6, 18, 7, 6], [8, 10, 9, 10], [9, 10, 11, 9], [6, 32, 7, 8],
     [8, 10, 9, 11], [9, 10, 11, 10], [8, 19, 9, 10], [10, 11, 10, 11],
-    [7, 23, 9, 8], [10, 11, 12, 11], [11, 12, 11, 12], [10, 12, 12],
+    [7, 25, 9, 8], [10, 11, 12, 11], [11, 12, 11, 12], [10, 12, 12],   # v2.3: L17 gate pit 23 -> 25
 ]
 LV_REQ = [-1, -1, -1, -1, -1, CH_BOLT, -1, -1, CH_NOVA, -1,
           -1, CH_GEAR, -1, -1, CH_VEX, -1, CH_PAX, -1, -1, -1]
@@ -291,8 +291,8 @@ def build_level(idx):
         enemy_seg(0, 0.55, EK_WALKER); enemy_seg(1, 0.45, EK_WALKER); enemy_seg(2, 0.5, EK_CHARGER)
         enemy_seg(3, 0.5, EK_HOPPER); enemy_seg(4, 0.45, EK_WALKER)
     elif idx == 11:
-        plat(PX0(1), GY, 16, cracked=True)
-        plat(PX0(1), GY + 3.5, 15)
+        plat(PX0(1), GY, 14, cracked=True)   # v2.3 gate fix: crack 16 -> 14 (open span 18)
+        plat(PX0(1), GY + 3.5, 14)
         spring(PX0(1) + 12.5, GY + 3.5)
         gate(GK_POUND, PX0(1) - 2, PX1(1) + 2)
         tier(0, 0.4, 5.1, 10); tier(2, 0.4, 5.1, 9)
@@ -345,7 +345,7 @@ def build_level(idx):
         spring(a0 + 59, GY)
         enemy_seg(4, 0.5, EK_WALKER)
     elif idx == 16:
-        plat(PX0(1) + 3, GY - 9.0, 14)
+        plat(PX0(1) + 3, GY - 10.5, 14)   # v2.3: ledge 9 -> 10.5 (see GameView case 16)
         gate(GK_DOUBLE, PX0(1) - 2, PX1(1) + 2)
         tier(0, 0.4, 5.1, 10); tier(2, 0.45, 5.1, 9); tier(3, 0.4, 5.1, 10)
         enemy_seg(0, 0.55, EK_WALKER); enemy_seg(2, 0.5, EK_HOPPER)
@@ -394,7 +394,7 @@ def build_level(idx):
 
     # ---- power-ups: 4-5 per level, kinds cycle STAR/BERRY/HEART/BERRY/STAR ----
     nPw = 4 + (idx % 2)
-    kinds = [PW_STAR, PW_BERRY, PW_HEART, PW_BERRY, PW_STAR]
+    kinds = [PW_STAR, PW_BERRY, PW_HEART, PW_BLOOM, PW_STAR]   # v2.3: slot 4 is the bloom
     for i in range(nPw):
         tx = WW * (0.16 + 0.68 * (0 if nPw == 1 else i / (nPw - 1)))
         px, py, best = tx, GY, 1e9
@@ -473,7 +473,8 @@ class Sim:
         s.pounding = False
         s.dashT = 0.0; s.dashDir = 1; s.dashCdT = 0.0
         s.hFace = True
-        s.invT = 0.0; s.starT = 0.0; s.bigT = 0.0
+        s.invT = 0.0; s.starT = 0.0
+        s.big = False; s.fire = False; s.fireCdT = 0.0; s.fireballs = []   # v2.3 forms + fire (was the timed bigT)
         s.carrying = None
         s.lastSafeX, s.lastSafeY, s.safeClock = 5.0, GY, 0.0
         s.fallVy, s.fallPrevFeet = 0.0, GY
@@ -551,10 +552,57 @@ class Sim:
         s.jumpHeld = False
     def press_b(s):
         if s.try_shell_b(): return True
+        if s.fire and not (s.hero == CH_VEX and not s.onGround):   # v2.3: B shoots while fire-powered (Vex keeps his air dash)
+            s.shoot_fireball(); return True
         if s.hero == CH_VEX:
             s.start_dash(); return True
         s.padBDown = True
         return False
+    # ---------- v2.3 fireballs (GameView updateFireballs port) ----------
+    def shoot_fireball(s):
+        if s.fireCdT > 0: return
+        if sum(1 for fb in s.fireballs if not fb['dead']) >= 2: return
+        s.fireCdT = 0.30
+        s.fireballs.append({'x': s.hx + (1.8 if s.hFace else -1.8), 'y': s.hy - (2.2 if s.big else 1.5),
+                            'vx': 24.0 if s.hFace else -24.0, 'vy': 2.0, 'life': 0.0, 'dead': False})
+    def update_fireballs(s, dt):
+        for fb in s.fireballs:
+            if fb['dead']: continue
+            fb['life'] += dt
+            if fb['life'] > 4.5 or fb['y'] > ROWS + 3: fb['dead'] = True; continue
+            fb['vy'] = min(fb['vy'] + 54.0 * dt, 40.0)
+            fb['x'] += fb['vx'] * dt; fb['y'] += fb['vy'] * dt
+            floor = GY if s.over_ground(fb['x']) else 1e9
+            for pl in s.w.plats:
+                if pl.broken: continue
+                if pl.x - 0.5 < fb['x'] < pl.x + pl.w + 0.5 and pl.y >= fb['y'] - fb['vy'] * dt - 0.6 and pl.y < floor: floor = pl.y
+            if fb['y'] >= floor and fb['vy'] > 0: fb['y'] = floor; fb['vy'] = -13.0
+            walled = False
+            for (sx, sy) in s.w.solids:
+                if sx - 0.4 < fb['x'] < sx + 3.4 and sy - 1 < fb['y'] < sy + 3: walled = True; break
+            if not walled:
+                for r in s.w.climbs:
+                    if r[0] - 0.4 < fb['x'] < r[2] + 0.4 and r[1] - 1 < fb['y'] < r[3]: walled = True; break
+            if walled: fb['dead'] = True; continue
+            b = s.boss
+            if b is not None and b.active and not b.dead and b.st not in (7, 8):
+                if b.x - 0.4 < fb['x'] < b.x + b.bodyW + 0.4 and b.top() + b.yOff < fb['y'] < GY + b.yOff + 0.5:
+                    fb['vx'] = -fb['vx']
+                    fb['x'] = b.x + b.bodyW + 0.8 if fb['vx'] > 0 else b.x - 0.8
+                    fb['vy'] = -8.0
+                    s.events.append('fireball_bounced_boss')
+                    continue
+            for e in s.w.enemies:
+                if e.state in (4, 5, 7, 8): continue
+                eFeet = e.feetY(s.time); eTop = eFeet - 3.7
+                if fb['x'] < e.x - 0.3 or fb['x'] > e.x + 4.7 or fb['y'] < eTop - 0.4 or fb['y'] > eFeet + 0.4: continue
+                fb['dead'] = True
+                if e.state in (1, 2):
+                    s.events.append('fireball_shell_swallow')
+                else:
+                    s.defeat_enemy(e); s.events.append('fireball_kill')
+                break
+        s.fireballs = [fb for fb in s.fireballs if not fb['dead']]
     def start_dash(s):
         if s.dashT > 0 or s.dashCdT > 0: return
         if not s.onGround and s.airDashUsed: return
@@ -605,8 +653,8 @@ class Sim:
         if s.invT > 0 or s.done: return
         if s.starT > 0: return
         s.drop_carried(s.hx, s.hy)
-        if s.bigT > 0:
-            s.bigT = 0.0; s.invT = 1.2
+        if s.big:   # v2.3: BIG form shrinks instead of costing a heart; the fire goes with it
+            s.big = False; s.fire = False; s.invT = 1.2
             s.hvx = -8.0 if s.hx < fromX else 8.0; s.hvy = -11.0; s.onGround = False
             return
         s.hearts -= 1; s.heartsLost += 1; s.deaths[cause] += 1
@@ -1183,8 +1231,9 @@ class Sim:
         if b.st in (7, 8): return
         if b.st == 5 and b.slamPh != 1: return
         bTop = b.top() + b.yOff; bFeet = GY + b.yOff
-        if s.hx + 1.2 < b.x + 0.3 or s.hx - 1.2 > b.x + b.bodyW - 0.3: return
-        if s.hy < bTop - 0.9 or s.hy - 4.4 > bFeet + 0.3: return
+        hw = 1.2 if s.big else 0.95
+        if s.hx + hw < b.x + 0.3 or s.hx - hw > b.x + b.bodyW - 0.3: return
+        if s.hy < bTop - 0.9 or s.hy - (4.4 if s.big else 2.95) > bFeet + 0.3: return   # v2.3 form box
         stomp = s.fallVy > 0.5 and s.fallPrevFeet <= bTop + 1.7
         if s.dashT > 0: return
         if s.starT > 0: return
@@ -1280,10 +1329,10 @@ class Sim:
         elif s.coyoteT > 0: s.coyoteT -= dt
         if s.jumpBufT > 0 and (s.onGround or s.coyoteT > 0):
             s.jumpBufT = 0; s.coyoteT = 0
-            s.hvy = -27.0; s.onGround = False; s.jumpCut = False; s.jumpAge = 0.0
+            s.hvy = -30.0; s.onGround = False; s.jumpCut = False; s.jumpAge = 0.0   # v2.3 jump -27 -> -30
         elif s.jumpBufT > 0 and s.hero == CH_PAX and not s.djUsed and not s.onGround and not s.climbing:
             s.jumpBufT = 0; s.djUsed = True
-            s.hvy = -23.0; s.hvx *= 0.55; s.jumpCut = False; s.jumpAge = 0.0
+            s.hvy = -24.0; s.hvx *= 0.50; s.jumpCut = False; s.jumpAge = 0.0   # v2.3 double jump -23/x0.55 -> -24/x0.50
         if not s.jumpHeld and not s.jumpCut and s.jumpAge > 0.09 and s.hvy < -10:
             s.hvy = -10.0; s.jumpCut = True
         if s.hero == CH_GEAR and s.padD and not s.onGround and not s.climbing: s.pounding = True
@@ -1300,7 +1349,7 @@ class Sim:
         s.prevHy = s.hy
         if s.climbing and s.jumpBufT > 0:
             s.jumpBufT = 0; s.climbing = False
-            s.hvy = -24.0; s.hvx = -s.climbDir * 13.0; s.hFace = s.climbDir < 0
+            s.hvy = -26.0; s.hvx = -s.climbDir * 13.0; s.hFace = s.climbDir < 0   # v2.3 wall jump -24 -> -26
             s.jumpCut = False; s.jumpAge = 0.0
         if s.climbing:
             s.hvy = 0.0
@@ -1350,24 +1399,24 @@ class Sim:
         elif s.hy < floor - 0.05:
             s.onGround = False; s.standPlat = None
         if s.hvy < 0:
-            headY = s.hy - 4.6
+            headY = s.hy - (4.6 if s.big else 3.1)
             for bl in s.w.blocks:   # v2.2-beta5: Nexus blocks (bumpBlock port)
                 if bl[0] - 1.4 < s.hx < bl[0] + 4.4 and headY <= bl[1] + 3.2 and headY > bl[1] - 1.5:
                     if not bl[2]:
                         bl[2] = True; s.coinsGot += 1; s.blocksBumped += 1
-                    s.hvy = 4.0; headY = s.hy - 4.6
+                    s.hvy = 4.0; headY = s.hy - (4.6 if s.big else 3.1)
             for (sx, sy) in s.w.solids:
                 if sx - 1.2 < s.hx < sx + 4.2 and headY <= sy + 3.2 and headY > sy - 1.2: s.hvy = 3.0
             for r in s.w.climbs:
                 if r[0] - 1.2 < s.hx < r[2] + 1.2 and headY <= r[3] and headY > r[3] - 1.5: s.hvy = 3.0
         for (sx, sy) in s.w.solids:
-            if s.hy > sy + 0.4 and s.hy - 4.4 < sy + 3 and sx - 1.3 < s.hx < sx + 4.3:
+            if s.hy > sy + 0.4 and s.hy - (4.4 if s.big else 2.95) < sy + 3 and sx - 1.3 < s.hx < sx + 4.3:
                 pushL = s.hx - (sx - 1.3); pushR = (sx + 4.3) - s.hx
                 if pushL < pushR: s.hx = sx - 1.3; s.hvx = min(0.0, s.hvx)
                 else: s.hx = sx + 4.3; s.hvx = max(0.0, s.hvx)
         if not s.climbing:
             for r in s.w.climbs:
-                if s.hy > r[1] + 0.4 and s.hy - 4.4 < r[3] and r[0] - 1.3 < s.hx < r[2] + 1.3:
+                if s.hy > r[1] + 0.4 and s.hy - (4.4 if s.big else 2.95) < r[3] and r[0] - 1.3 < s.hx < r[2] + 1.3:
                     pushL = s.hx - (r[0] - 1.3); pushR = (r[2] + 1.3) - s.hx
                     if pushL < pushR: s.hx = r[0] - 1.3; s.hvx = min(0.0, s.hvx)
                     else: s.hx = r[2] + 1.3; s.hvx = max(0.0, s.hvx)
@@ -1390,7 +1439,8 @@ class Sim:
         return hz.x + 1.5 + ping01(s.time * 0.22 + hz.phase) * hz.w
     def check_hazards(s):
         if s.invT > 0 or s.done: return
-        hL, hR, hT = s.hx - 1.2, s.hx + 1.2, s.hy - 4.4
+        hw = 1.2 if s.big else 0.95
+        hL, hR, hT = s.hx - hw, s.hx + hw, s.hy - (4.4 if s.big else 2.95)   # v2.3 form box
         for hz in list(s.w.hazards):
             if not s.boss_hz_live(hz): continue   # v1.1: phase-gated arena hazards
             if hz.kind == 0:
@@ -1422,8 +1472,9 @@ class Sim:
             if e.state in (5, 4, 7, 8): continue
             eL, eR = e.x, e.x + 4.4
             eFeet = e.feetY(s.time); eTop = eFeet - 3.7
-            if s.hx + 1.2 < eL + 0.3 or s.hx - 1.2 > eR - 0.3: continue
-            if s.hy < eTop - 0.9 or s.hy - 4.4 > eFeet + 0.3: continue
+            hw = 1.2 if s.big else 0.95
+            if s.hx + hw < eL + 0.3 or s.hx - hw > eR - 0.3: continue
+            if s.hy < eTop - 0.9 or s.hy - (4.4 if s.big else 2.95) > eFeet + 0.3: continue   # v2.3 form box
             stomp = s.fallVy > 0.5 and s.fallPrevFeet <= eTop + 1.7
             if s.starT > 0:
                 if e.state == 1: s.kick_shell(e, 1 if s.hx < e.x + 2.2 else -1)
@@ -1447,7 +1498,7 @@ class Sim:
                 continue
             if e.kind == EK_BOT:
                 if e.state == 3:
-                    if stomp and s.bigT > 0:
+                    if stomp and s.big:
                         s.defeat_enemy(e); s.hvy = -13.0
                     elif stomp: s.hvy = -13.0
                     else: s.contact_hurt(e.x + 2.2, e); return
@@ -1469,7 +1520,7 @@ class Sim:
         s.time += dt
         if s.invT > 0: s.invT -= dt
         if s.starT > 0: s.starT -= dt
-        if s.bigT > 0: s.bigT -= dt
+        if s.fireCdT > 0: s.fireCdT -= dt
         for pl in s.w.plats:
             if pl.dyn in (1, 2):
                 off = (ping01(s.time * 0.14 + pl.phase) - 0.5) * 12.0
@@ -1482,18 +1533,21 @@ class Sim:
         for e in s.w.enemies: s.update_enemy(e, dt)
         s.step_hero(dt)
         if s.done: return
+        s.update_fireballs(dt)
         s.shell_vs_enemies()
         for c in s.w.coins:   # v2.2-beta5: coin pickups (updateLevel port)
             if c[2] or abs(s.hx - c[0]) >= 1.7: continue
             if s.hy > c[1] - 3.4 and s.hy < c[1] + 1.6:
                 c[2] = True; s.coinsGot += 1
         for pw in s.w.powers:
-            if pw[3] or abs(s.hx - pw[1]) > 1.9 or s.hy < pw[2] - 4.6 or s.hy > pw[2] + 1.6: continue
+            if pw[3] or abs(s.hx - pw[1]) > 1.9 or s.hy < pw[2] - (4.6 if s.big else 3.1) or s.hy > pw[2] + 1.6: continue
             pw[3] = True; s.powersGot += 1
             if pw[0] == PW_STAR: s.starT = 8.0
             elif pw[0] == PW_HEART:
                 if s.hearts < 5: s.hearts += 1
-            else: s.bigT = 20.0
+            elif pw[0] == PW_BLOOM: s.big = True; s.fire = True   # v2.3: grow + fire
+            elif not s.big: s.big = True                          # v2.3: berry grows the form
+            else: s.coinsGot += 5                                 # berry while BIG pays coins
         s.check_hazards()
         if s.done: return
         s.check_flare()
@@ -2056,7 +2110,14 @@ class BrainNew(BrainBase):
             if not jump and not hold:
                 for (sx, sy) in g.w.solids:
                     if 0.2 < sx - front < 4.2 and g.hy > sy - 0.4 and g.hy - 4.4 < sy + 3:
-                        jump = True; full = False; break
+                        # v2.3: the hop is FULL only when the column is
+                        # a real 2-stack (another box directly on top —
+                        # a 6 rise the cut hop's ~3.7 can never mount,
+                        # e.g. the arena exit stairs); single blocks keep
+                        # the old cut hop (a full one sails onto whatever
+                        # the block was guarding)
+                        stacked = any(sx2 == sx and abs(sy2 - (sy - 3)) < 0.1 for (sx2, sy2) in g.w.solids)
+                        jump = True; full = stacked; break
             # ---------- COLLECTING (v2.2-beta5): loot on safe ledges, Nexus blocks ----------
             # Only when nothing above claimed the tick (survival first,
             # greed second): AUTO gathers what a player would — coin
@@ -2137,6 +2198,12 @@ class BrainNew(BrainBase):
             # the exit spring's bounce and slams him back into the pit
             if s.poundArm and any(pl.cracked and pl.broken for pl in g.w.plats):
                 s.poundArm = False
+            if g.hvy < -34:
+                # v2.3: a spring launch (hvy -42; no jump beats -34,
+                # soles included) spends the hop's landX — the bounce
+                # flies its own arc, and the fall-straight brake below
+                # must not kill its run just short of the far bank
+                s.landX = None
             gAir = s.gate_near(30.0)
             overPit = not g.over_ground(g.hx) and g.standPlat is None
             if gAir is not None and gAir[0] == GK_DASH and g.hero == CH_VEX and not g.airDashUsed and g.hvy > 1:
@@ -2278,6 +2345,7 @@ class BrainNew(BrainBase):
                 else: tgt = min(tgt, b.x - 4.5)
                 if g.hero == CH_PAX and not g.djUsed and g.hvy > -3:
                     g.press_jump(); s.holdFull = True   # Nando's second jump rides the bounce clear
+            elif s.bossStompX is not None and b.cfg == BOSS_VOLT and b.st == 3: tgt = s.bossStompX   # v2.3: Voltclaw's stun only (see GameView)
             elif coreOpen: tgt = bcx
             elif s.bossStompX is not None: tgt = s.bossStompX
             elif g.hvy > 0:
@@ -2540,9 +2608,35 @@ class BrainNew(BrainBase):
         # ---------- ATTACK: the core is open — stomp it (P2+ King Gear: shell it) ----------
         if not moveSet and coreOpen:
             shell = s.boss_floor_shell(g)
-            if shell is not None and b.cfg == BOSS_KG and g.boss_phase() >= 2 \
+            if b.cfg == BOSS_VOLT and b.st == 3 and shell is None and not aboveBand and b.stT > 1.2:
+                # v2.3: the backfire's press shell is still settling
+                # (sliding / falling): hold the floor for it — the dive
+                # only feeds the shielding perch now (see below)
+                pass
+            elif shell is not None and b.cfg == BOSS_KG and g.boss_phase() >= 2 \
                     and abs(shell.x - b.x) < 13:
                 goR, goL = s.boss_shell_play(g, b, shell)
+            elif shell is not None and b.cfg == BOSS_VOLT and b.st == 3:
+                # v2.3: the backfire press is a SHELL's job — the raised
+                # jump (apex 8.33) lands the old floor dive on the perch
+                # (6.8 high) that shields him, so when the shell the
+                # backfire just dropped is on the floor, kick it in
+                goR, goL = s.boss_shell_play(g, b, shell)
+            elif b.cfg == BOSS_VOLT and b.st == 3 and g.carrying is not None:
+                # v2.3: carrying during the stun — throw it at him NOW
+                # (from the perch the shell drops off the edge and
+                # slides in; the st-0-only throw rule wasted the window)
+                if (bcx > hcx) == g.hFace: g.press_b()
+                else: goR = bcx > hcx; goL = not goR
+            elif b.cfg == BOSS_VOLT and b.st == 3 and g.standPlat is not None:
+                # v2.3: on the perch over him the drop play cannot land
+                # (the perch is wider than the boss) — take the perch's
+                # own stilled shell instead: pick it up, the throw
+                # comes next tick via the branch above
+                for e in g.w.enemies:
+                    if e.state == 1 and abs(e.surfY - g.standPlat.y) < 0.6 \
+                            and g.standPlat.x - 1 < e.x < g.standPlat.x + g.standPlat.w:
+                        g.press_b(); break
             elif aboveBand and g.standPlat is not None:
                 # on a perch over his band: the stomp is a DROP — walk off
                 # the edge whose fall lands on him (not "toward his
@@ -2579,7 +2673,8 @@ class BrainNew(BrainBase):
                 ad = abs(d)
                 if ad > 12.5: goR = d > 0; goL = d < 0
                 elif ad >= 9.8:
-                    if b.stT > 0.9: jump = True; full = True
+                    if b.stT > 1.35: jump = True; full = True
+                    elif b.stT > 0.55: jump = True; full = False   # v2.3: CUT dive — the taller full arc (apex 8.33) lands after a short window closes
                     else: goR = d < 0; goL = d > 0   # too late to land it: step off
                 else: goR = d < 0; goL = d > 0   # too close to dive: back out, survive the wake
             moveSet = True

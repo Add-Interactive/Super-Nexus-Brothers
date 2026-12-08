@@ -2166,6 +2166,75 @@ read-only: its only state is view state, and it touches no gameplay
 code path. All nine harnesses pass (gen / ai / migration / enemy
 physics / gear / boot / editor / beatability / help).
 
+## v2.3-beta1 — VERTICAL MECHANICS: HIGHER JUMP, SIZE FORMS, EMBER BLOOM, RAINBOW STAR, 8-WAY PAD (2026-12-08)
+
+Jeff's direction: the portrait screen has a whole sky the game never
+used — "right now it's a basic run straight, jump a little game."
+This build changes the MECHANICS so courses can go up; the full
+20-level vertical redesign is the next build and is designed against
+these final numbers.
+
+**The jump.** Jump power is raised (velocity −27 → −30, gravity
+unchanged): a running jump now rises **8.33 cells** (was 6.75) and
+carries **~16.5 cells** (was ~14.8). The double jump, wall jump and
+Spring Soles all scale with it, so every hero keeps their edge —
+Nando's double jump still reaches highest (~13.7), Leo's hover still
+goes farthest, Nova is still fastest, Vex's dash still flies level.
+Every hero gate was re-proven against the new numbers; two gates
+needed minimal, flagged repairs (below).
+
+**Size forms.** Heroes now have SMALL and BIG forms with a clear
+size difference (BIG is the familiar full-size hero; SMALL is about
+two-thirds, hitbox to match). A run starts SMALL. A **Power Berry**
+grows you to BIG. Getting hurt while BIG just shrinks you back to
+SMALL — no heart lost. Hurt while SMALL costs a heart, as always.
+Death resets you to SMALL; your form otherwise carries across levels
+within a run.
+
+**Ember Bloom (new power-up).** One blooms in every level now.
+Collecting it makes you BIG *and* fire-powered (from SMALL it does
+both at once). While fire-powered, **B fires fireballs** — at most
+two alive, arcing and bouncing along the ground, burning every
+ordinary enemy they touch, spiky ones included. Fireballs bounce
+harmlessly off bosses. Getting hurt ends the fire (with the shrink).
+Your dive stays on D-pad DOWN in the air while fire-powered, and
+Gearbeard's ground pound is unchanged. A small flame mark by the
+hearts shows the fire is lit.
+
+**Rainbow star.** While a Star Spark burns, the hero's own colours
+now cycle through the rainbow (a hue-rotate shimmer over the sprite)
+with sparkles streaming off him the whole time — and it all switches
+off cleanly the moment the star ends.
+
+**8-way D-pad.** The deck's D-pad is a true 8-way: the diagonals are
+their own touch sectors, so UP+RIGHT or UP+LEFT is a running jump in
+one touch, and DOWN pairs with the diagonals the same way. A pure UP
+tap still offers doors, chests and tubes first, exactly as the old ▲
+did. The pad face now draws diagonal pips so the 8 ways read at a
+glance. A and B work exactly as before (with fire, B shoots — Vex
+keeps his air-dash on B while flying).
+
+**Gate repairs (flagged, minimal).** Two hero gates were honestly
+broken by the bigger jump and got the smallest fix that restores
+them: Level 12's cracked panel narrows (16 → 14 across its 32-wide
+pit, lower deck matched) so the open span (18) again beats every
+jump and the pound route is required; Level 17's pit widens
+(23 → 25) and its ledge rises (9 → 10.5) so only Nando's double jump
+still reaches it — a Spring-Soles jump now gets close, which is why
+the ledge had to move. The other three gates (hover, climb, dash)
+were re-proven untouched.
+
+**AUTO, honestly.** The AUTO brain was re-tuned for the new physics
+where the taller arcs changed its plays (Voltclaw's backfire is now
+pressed by shell — the old floor dive lands on the perch that shields
+him; short boss windows get a cut dive; spring bounces no longer get
+their run braked by a spent landing target; two-high stair stacks get
+a full hop). In simulation the campaign still stops at Level 4's
+boss — but Brambleback now *dies* in some run contexts (best 0–2 HP
+left across contexts, where beta5 never got him below 2). All ten
+verification harnesses pass, including new fixtures for the forms,
+the bloom, the fireballs, the rainbow star and the pad sectors.
+
 ## v2.2-beta5 — AUTO FIGHTS BOSSES + COLLECTS (2026-12-08)
 
 Jeff's phone report, watching beta4's AUTO live: "He can't get

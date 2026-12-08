@@ -120,7 +120,7 @@ import java.util.Set;
 public class GameView extends View {
     // ---------- screens ----------
     static final int S_LOAD = 0, S_MAP = 1, S_LEVEL = 2, S_EDIT = 3;
-    static final String BUILD_VERSION = "2.2-beta5";   // v2.2: shown in Settings + HELP > ABOUT (build.sh stamps the same string)
+    static final String BUILD_VERSION = "2.3-beta1";   // v2.2: shown in Settings + HELP > ABOUT (build.sh stamps the same string)
     int screen = S_LOAD;
     float loadT = 0f;   // v0.6: start-screen clock (was the load timer; the start screen no longer auto-advances)
     static final String[] TIPS = {
@@ -184,7 +184,8 @@ public class GameView extends View {
             // shards and chests (28) live; v1.6 Phase D makes tubes live
             // too (see TubeR); the gear gate is fully live (see gearRects).
             O_DOOR = 24, O_TUBE = 25, O_GEAR_GATE = 26, O_SHARD = 27,
-            O_CHEST = 28;   // v1.3 PHASE B: reward chest (variant: 0 gear / 1 shard / 2 spark / 3 coins; rng = gear idx / shard bit / coin count)
+            O_CHEST = 28,   // v1.3 PHASE B: reward chest (variant: 0 gear / 1 shard / 2 spark / 3 coins; rng = gear idx / shard bit / coin count)
+            O_BLOOM = 29;   // v2.3: EMBER BLOOM pickup (fire power; runtime kind PW_BLOOM)
     // v0.9 playable cast (index = prefs "char" / CAST_NAMES order)
     static final int CH_PAX = 0, CH_BOLT = 1, CH_NOVA = 2, CH_GEAR = 3, CH_VEX = 4;
     static final String[] CAST_ABIL = {
@@ -250,10 +251,15 @@ public class GameView extends View {
         {6, 7, 8, 6}, {7, 12, 26, 6}, {7, 8, 10, 8}, {8, 9, 8, 10},
         {6, 18, 7, 6}, {8, 10, 9, 10}, {9, 10, 11, 9}, {6, 32, 7, 8},
         {8, 10, 9, 11}, {9, 10, 11, 10}, {8, 19, 9, 10}, {10, 11, 10, 11},
-        {7, 23, 9, 8}, {10, 11, 12, 11}, {11, 12, 11, 12}, {10, 12, 12},
+        {7, 25, 9, 8}, {10, 11, 12, 11}, {11, 12, 11, 12}, {10, 12, 12},   // v2.3: L17 gate pit 23 -> 25 (see authorLevel case 16)
     };
-    // Power-up kinds (runtime): 0 star spark, 1 heart capsule, 2 power berry.
-    static final int PW_STAR = 0, PW_HEART = 1, PW_BERRY = 2;
+    // Power-up kinds (runtime): 0 star spark, 1 heart capsule, 2 power berry, 3 ember bloom.
+    static final int PW_STAR = 0, PW_HEART = 1, PW_BERRY = 2, PW_BLOOM = 3;
+    /** Object type -> runtime power kind (bloom is NOT o.type - O_STAR). */
+    static int pwKindOf(int oType) {
+        return oType == O_STAR ? PW_STAR : oType == O_HEART ? PW_HEART
+                : oType == O_BERRY ? PW_BERRY : oType == O_BLOOM ? PW_BLOOM : -1;
+    }
     // Enemy kinds (O_ENEMY variant).
     static final int EK_WALKER = 0, EK_SPEEDER = 1, EK_HOPPER = 2, EK_WINGED = 3,
             EK_CHARGER = 4, EK_SPIKY = 5, EK_BOT = 6;
@@ -332,6 +338,7 @@ public class GameView extends View {
         LIB.add(li(CAT_SPECIAL, O_TUBE, 0, 3, "TUBE"));
         LIB.add(li(CAT_SPECIAL, O_SHARD, 0, 2, "STAR SHARD"));
         LIB.add(li(CAT_SPECIAL, O_CHEST, 0, 3, "CHEST"));
+        LIB.add(li(CAT_SPECIAL, O_BLOOM, 0, 3, "EMBER BLOOM"));   // v2.3
     }
     List<LibItem> libFor(int cat) {
         List<LibItem> out = new ArrayList<>();
@@ -979,7 +986,27 @@ public class GameView extends View {
     int hearts = 3; float invT = 0f, spawnFxT = 0f;
     // ---------- v0.5 hero power / shell state ----------
     float starT = 0f;              // Star Spark: invincibility + speed, seconds left
-    float bigT = 0f;               // Power Berry: big mode, seconds left
+    // v2.3 SIZE FORMS + EMBER BLOOM: heroBig is the persistent form (false =
+    // SMALL, ~2/3 size + hitbox; true = BIG, the full 4.9-cell presence).
+    // NOT a timer and NOT a pref: it lives for the run/session, is set by
+    // the Power Berry / Ember Bloom, is spent (shrink, no heart lost) by
+    // the first hit taken while BIG, and resets on a full death only.
+    boolean heroBig = false;
+    boolean firePower = false;     // Ember Bloom: B shoots fireballs; lost with the shrink
+    float formPopT = 0f;           // grow/shrink scale-pop animation clock
+    float fireCdT = 0f;            // fireball cooldown
+    float starSparkT = 0f;         // rainbow-star sparkle emitter clock
+    void resetForm() { heroBig = false; firePower = false; formPopT = 0f; }
+    float heroHeadH() { return heroBig ? 4.6f : 3.1f; }    // head reach (head bumps, climb faces)
+    float heroTopH() { return heroBig ? 4.4f : 2.95f; }    // body top (solids, enemies, hazards)
+    float heroMidH() { return heroBig ? 2.2f : 1.5f; }     // body centre (saws, fireball origin)
+    float heroHalfW() { return heroBig ? 1.2f : 0.95f; }   // contact half-width
+    static class Fireball { float x, y, vx, vy, life; boolean dead = false; }
+    final List<Fireball> fireballs = new ArrayList<>();
+    // v2.3 rainbow-star hue filter (rebuilt only when the hue step moves)
+    final android.graphics.ColorMatrix rainbowMx = new android.graphics.ColorMatrix();
+    android.graphics.ColorFilter rainbowFilter = null;
+    int rainbowStep = -1;
     Enemy carrying = null;         // still shell currently held overhead (B to throw)
     float fallVy = 0f, fallPrevFeet = 0f;  // impact capture for the stomp test:
                                            // hvy / prevHy sampled BEFORE the floor
@@ -1169,7 +1196,10 @@ public class GameView extends View {
     // B (padB) and the D-pad DOWN arm both fast-fall. SELECT = apps, START = map.
     final RectF padLeft = new RectF(), padRight = new RectF(), padDown = new RectF(), padJump = new RectF();
     final RectF padUp = new RectF(), padB = new RectF();
-    int ptrLeft = -1, ptrRight = -1, ptrDown = -1, ptrJump = -1, ptrUp = -1, ptrB = -1;
+    int ptrPad1 = -1, ptrPad2 = -1, ptrJump = -1, ptrB = -1;   // v2.3: the D-pad is tracked as two sector pointers (8-way)
+    int padSec1 = -1, padSec2 = -1;                            // sector per pad pointer (-1 = none/dead)
+    boolean padClaim1 = false, padClaim2 = false;              // a pure-UP press that claimed a door/chest (no jump follows for that press)
+    boolean padUpActive = false;                               // any pad pointer currently in an UP sector
     boolean padL = false, padR = false, padD = false, padJ = false, padU = false, padBDown = false;
     float dpadCx, dpadCy, dpadArm, dpadThick;      // D-pad cross geometry (px)
     float btnCx, btnCy, btnR, btnSpread;           // action-button diamond geometry (px)
@@ -1216,8 +1246,65 @@ public class GameView extends View {
         btnMap.set(W / 2f + C * 0.55f, py, W / 2f + C * 0.55f + pw, py + ph);
     }
     void clearPad() {
-        ptrLeft = ptrRight = ptrDown = ptrJump = ptrUp = ptrB = -1;
+        ptrPad1 = ptrPad2 = ptrJump = ptrB = -1;
+        padSec1 = padSec2 = -1; padClaim1 = padClaim2 = false; padUpActive = false;
         padL = padR = padD = padJ = padU = padBDown = false; jumpHeld = false;
+    }
+
+    // ---------- v2.3 8-WAY D-PAD ----------
+    /** The pad resolves a touch to one of EIGHT sectors around its centre:
+     *  the four cardinals plus the four diagonals as their own sectors, so
+     *  UP+LEFT and UP+RIGHT are running jumps from a single touch, and
+     *  DOWN pairs with the diagonals the same way. Sector ids run clockwise
+     *  from east in screen space (y down): 0 E, 1 SE, 2 S, 3 SW, 4 W,
+     *  5 NW, 6 N, 7 NE. Inside the dead zone the answer is -1. Pure
+     *  function of the offset — verify_ai ports it 1:1. */
+    static int dpadSector(float dx, float dy, float deadPx) {
+        float len = (float) Math.sqrt(dx * dx + dy * dy);
+        if (len < deadPx) return -1;
+        int s = (int) Math.round(Math.atan2(dy, dx) / (Math.PI / 4.0));
+        return ((s % 8) + 8) % 8;
+    }
+    /** Sector for a deck-space point, or -1 outside the pad disc. */
+    int dpadSectorAt(float x, float y) {
+        float dx = x - dpadCx, dy = y - dpadCy;
+        float len = (float) Math.sqrt(dx * dx + dy * dy);
+        if (len > dpadArm + dpadThick * 0.45f) return -1;
+        return dpadSector(dx, dy, dpadThick * 0.5f);
+    }
+    static boolean secL(int s) { return s == 3 || s == 4 || s == 5; }
+    static boolean secR(int s) { return s == 0 || s == 1 || s == 7; }
+    static boolean secD(int s) { return s == 1 || s == 2 || s == 3; }
+    static boolean secU(int s) { return s == 5 || s == 6 || s == 7; }
+    /** Recompute padL/padR/padD/padU as the UNION of the live pad sectors,
+     *  and release the jump when the last UP sector goes away (unless the
+     *  A button still holds it). */
+    void syncPad() {
+        padL = secL(padSec1) || secL(padSec2);
+        padR = secR(padSec1) || secR(padSec2);
+        padD = secD(padSec1) || secD(padSec2);
+        padU = secU(padSec1) || secU(padSec2);
+        if (padU) padUpActive = true;
+        else if (padUpActive) { padUpActive = false; if (ptrJump == -1) releaseJump(); }
+    }
+    /** Move one pad pointer to a new sector. The rising edge into the UP
+     *  region is the jump press: a PURE UP press offers the claim first
+     *  (the old ▲ behaviour — doors/chests), a diagonal press jumps
+     *  outright and never claims, and a press that already claimed does
+     *  not jump when it slides into a diagonal. */
+    void setPadSector(int slot, int ns) {
+        int os = slot == 1 ? padSec1 : padSec2;
+        if (os == ns) { syncPad(); return; }
+        if (slot == 1) padSec1 = ns; else padSec2 = ns;
+        if (secU(ns) && !secU(os)) {
+            boolean claimed = slot == 1 ? padClaim1 : padClaim2;
+            if (!claimed) {
+                if (ns == 6 && tryClaimUp()) { if (slot == 1) padClaim1 = true; else padClaim2 = true; }
+                else pressJump();
+            }
+        }
+        if (!secU(ns)) { if (slot == 1) padClaim1 = false; else padClaim2 = false; }
+        syncPad();
     }
 
     // ---------- editor state ----------
@@ -1515,7 +1602,7 @@ public class GameView extends View {
                 case O_ENEMY: rectPx(cv, mx, gy - 5, 3, 4, 0xFFE63946); break;
                 case O_PLAT: case O_MOVING: case O_CONVEYOR: case O_STAIRS:
                     rectPx(cv, mx, r.top + r.height() * (o.y / Math.max(1f, rows)) - 2, Math.max(2.5f, o.w * sx), 3, 0xFF8A93A6); break;
-                case O_STAR: case O_HEART: case O_BERRY: rectPx(cv, mx, gy - 8, 3, 3, 0xFFFFD23F); break;
+                case O_STAR: case O_HEART: case O_BERRY: case O_BLOOM: rectPx(cv, mx, gy - 8, 3, 3, 0xFFFFD23F); break;
                 default: break;
             }
         }
@@ -1959,7 +2046,7 @@ public class GameView extends View {
                     if (a < 0 || !reach[a]) out.add(vfind(0, "STRANDED DOOR — THE HERO CAN'T REACH ITS STEP", i, roomId, o.x, o.y));
                     break;
                 }
-                case O_COIN: case O_STAR: case O_HEART: case O_BERRY: {
+                case O_COIN: case O_STAR: case O_HEART: case O_BERRY: case O_BLOOM: {
                     boolean ok = false;
                     for (int si = 0; si < surfs.size() && !ok; si++) {
                         if (!reach[si]) continue;
@@ -4571,9 +4658,11 @@ public class GameView extends View {
         // v0.5 power-ups along the route: 4-5 per level, exactly ONE heart;
         // star/berry alternate around it. Placed on a route platform when one
         // is near the target x, else on the ground run under it.
+        // v2.3: the fourth slot is the EMBER BLOOM — one fire flower per
+        // level, on the same route logic as the berry it rotates with.
         {
             int nPw = 4 + (idx % 2);
-            int[] kinds = {O_STAR, O_BERRY, O_HEART, O_BERRY, O_STAR};
+            int[] kinds = {O_STAR, O_BERRY, O_HEART, O_BLOOM, O_STAR};
             for (int i = 0; i < nPw; i++) {
                 float tx = WW * (0.16f + 0.68f * (nPw == 1 ? 0 : i / (float) (nPw - 1)));
                 float px = tx, py = groundY;
@@ -4601,23 +4690,25 @@ public class GameView extends View {
 
     // ================= v0.9 AUTHORED LEVEL DESIGNS =================
     // Reach math the designs are built on (hero physics, measured from the
-    // code): single jump rises 6.75 cells and carries ~14.8 cells at full
-    // run (16 cells/s); a spring bounce rises 16.3 and carries ~23.
-    //   PAX double jump: second jump at 85% power with a speed trade
-    //     (hvx x 0.55) -> ~11.6 cells HIGH, ~17 cells long. A height tool.
-    //   BOLT hover: fall capped at 6 cells/s for 2.2s -> ~26 cells flat,
-    //     ~31 off a +2 launch step.
-    //   VEX dash: 7 cells at 28 cells/s with gravity suspended -> ~21.8
-    //     total crossing with the jump.
-    //   NOVA climb: any height on a climb surface; run speed x1.12 (~16.6 jump).
+    // code; v2.3 raised the jump): single jump rises 8.33 cells and
+    // carries ~16.5 cells at full run (16 cells/s); a spring bounce rises
+    // 16.3 and carries ~23.
+    //   NANDO double jump: second jump with a speed trade (hvx x 0.50)
+    //     -> ~13.7 cells HIGH, ~17.3 cells long. A height tool.
+    //   LEO hover: fall capped at 6 cells/s for 2.2s -> ~31 cells flat,
+    //     ~36 off a +2 launch step.
+    //   VEX dash: 7.5 cells of dash with gravity suspended -> ~24 total
+    //     crossing with the jump.
+    //   NOVA climb: any height on a climb surface; run speed x1.12 (~18.5 jump).
     //   GEARBEARD pound: breaks CRACKED FLOOR panels; guard blocks enemy contact.
-    // Gate sizes from those numbers: hover pit 26 (dash 22.8 off the step,
-    // double ~17, base ~15.8 all fall short), dash pit 19 (double ~17 and
-    // base ~14.8 fall short; Bolt's hover CAN cross it — noted cheese),
-    // climb wall 15 (double jump 11.6 falls short), double-jump ledge plat
-    // at 9.5 high (single 6.75 falls short, no climb surfaces nearby),
-    // pound pit 32 with the crack over its first 16 (base jump off the
-    // crack's end faces an 18-cell gap: 14.8 falls short — you MUST pound).
+    // Gate sizes from those numbers: hover pit 26 (dash ~25.5 off the
+    // step, double ~17.3, base ~16.5 all fall short), dash pit 19 (double
+    // ~17.3 and base ~16.5 fall short; Leo's hover CAN cross it — noted
+    // cheese), climb wall 15 (double jump 13.7 falls short), double-jump
+    // ledge plat at 10.5 high (single 8.33 falls short, no climb surfaces
+    // nearby), pound pit 32 with the crack over its first 14 (base jump
+    // off the crack's end faces an 18-cell gap: 16.5 falls short — you
+    // MUST pound).
     List<Gate> pendingGates = new ArrayList<>();
     boolean pendingGatesFresh = false;   // set by genWide; consumed by the next buildRuntime
     boolean pendingBoss = false;
@@ -4773,9 +4864,10 @@ public class GameView extends View {
         for (float[] pt : dPits)
             for (int ci = 0; ci < 3; ci++) dAdd(new LObj(O_COIN, (pt[0] + pt[1]) / 2f - 2 + ci * 2, groundY - 3.6f));
         // ---- power-ups: 4-5 per level, exactly ONE heart (v0.5 rule) ----
+        // v2.3: slot four is the EMBER BLOOM (one per level, route-placed).
         {
             int nPw = 4 + (idx % 2);
-            int[] kinds = {O_STAR, O_BERRY, O_HEART, O_BERRY, O_STAR};
+            int[] kinds = {O_STAR, O_BERRY, O_HEART, O_BLOOM, O_STAR};
             for (int i = 0; i < nPw; i++) {
                 float tx = WW * (0.16f + 0.68f * (nPw == 1 ? 0 : i / (float) (nPw - 1)));
                 float px = tx, py = groundY; float best = 1e9f;
@@ -5143,7 +5235,7 @@ public class GameView extends View {
             case 8:   // L9 Cloudstep Climb — NOVA climb gate (wall on seg 1, roof over pit 1)
                 dClimb(segX0(0) + 30, 8);                       // practice wall (coins on top)
                 dCoins(segX0(0) + 31.5f, 9.6f, 3);
-                dClimb(segX0(1) + 42, 15);                      // THE WALL: 15 high, jump is 6.75, double is 11.6
+                dClimb(segX0(1) + 42, 15);                      // THE WALL: 15 high, jump is 8.33, double is 13.67 (v2.3 numbers)
                 dPlatAbs(segX0(1) + 42, groundY - 15f, 32, dStyle());   // its roof, over the 18-pit to seg 2
                 dGate(GK_CLIMB, segX0(1) + 40, pitX1(1) + 2);
                 dTier(0, 0.55f, 5.1f, 9);
@@ -5182,9 +5274,15 @@ public class GameView extends View {
                 break;
             case 11:   // L12 Aurora Airship Deck — GEARBEARD pound gate (pit 1, 32 wide)
                 {
-                    LObj crack = new LObj(O_CRACK, pitX0(1), groundY); crack.w = 16; dAdd(crack);
-                    dPlatAbs(pitX0(1), groundY + 3.5f, 15, dStyle());        // the lower route, UNDER the crack only
-                    dSpring(pitX0(1) + 12.5f, groundY + 3.5f);               // bounce out the far side
+                    // v2.3 GATE FIX (flagged): the raised jump (range ~16.5,
+                    // ~17.7 geared) could fly the old 16-wide open half from
+                    // the crack — the pound route was skippable. The crack
+                    // narrows 16 -> 14 so the open span is 18, past every
+                    // challenger's range; the lower route stays UNDER the
+                    // crack only, its spring at the same effective reach.
+                    LObj crack = new LObj(O_CRACK, pitX0(1), groundY); crack.w = 14; dAdd(crack);
+                    dPlatAbs(pitX0(1), groundY + 3.5f, 14, dStyle());        // the lower route, exactly UNDER the crack (14) — never a cell past it, or the lip would catch a plain drop and bypass the pound
+                    dSpring(pitX0(1) + 12.5f, groundY + 3.5f);               // bounce out the far side (kept at the beta5 offset: the bounce margin is spoken for)
                     dCoinsAbs(pitX0(1) + 7, groundY + 2f, 3);
                     dGate(GK_POUND, pitX0(1) - 2, pitX1(1) + 2);
                 }
@@ -5285,8 +5383,8 @@ public class GameView extends View {
                 }
                 dEnemySeg(4, 0.5f, EK_WALKER);
                 break;
-            case 16:   // L17 Starlight Ramparts — PAX double-jump gate (pit 1, 23 wide, plat at 9 high)
-                dPlat(pitX0(1) + 3, 9f, 14, dStyle());
+            case 16:   // L17 Starlight Ramparts — PAX double-jump gate (pit 1, 25 wide, plat at 9 high; v2.3: widened 23 -> 25 so Vex's raised-jump dash total ~24.0 cannot cross at ground level — Nando's route via the plat is unchanged)
+                dPlat(pitX0(1) + 3, 10.5f, 14, dStyle());   // v2.3: ledge raised 9 -> 10.5 — a Spring-Soles single jump (apex ~9.4) must not reach it; Nando's double jump (~13.7) still does
                 dGate(GK_DOUBLE, pitX0(1) - 2, pitX1(1) + 2);
                 dTier(0, 0.4f, 5.1f, 10);
                 dTier(2, 0.45f, 5.1f, 9);
@@ -5536,7 +5634,7 @@ public class GameView extends View {
             }
             pendingGatesFresh = false; pendingBoss = false;
         } else boss.present = false;
-        carrying = null; starT = 0f; bigT = 0f; fallVy = 0f; fallPrevFeet = startY;
+        carrying = null; starT = 0f; fireballs.clear(); fallVy = 0f; fallPrevFeet = startY;   // v2.3: the FORM is not reset here — it persists across levels within a run; only a full death resets it (heroHurt / pitFall)
         djUsed = false; hoverT = HOVER_MAX; climbing = false; pounding = false;
         dashT = 0f; dashCdT = 0f; airDashUsed = false;
         runPhase = 0f; runIdxPrev = -1; fallT = 0f; flipT = 0f; squashT = 0f; dashHoldT = 0f; hoverActive = false; skidding = false;   // v1.5
@@ -5602,9 +5700,9 @@ public class GameView extends View {
                     hz.x = o.x; hz.y = o.y; hz.w = o.w; hz.phase = (o.x * 0.7f) % 2.6f;
                     hazards.add(hz); break;
                 }
-                case O_STAR: case O_HEART: case O_BERRY: {
+                case O_STAR: case O_HEART: case O_BERRY: case O_BLOOM: {
                     Power pw = new Power();
-                    pw.kind = o.type - O_STAR; pw.x = o.x; pw.y = o.y;
+                    pw.kind = pwKindOf(o.type); pw.x = o.x; pw.y = o.y;
                     powers.add(pw); break;
                 }
                 case O_GROUND: break;   // ground runs arrive via the segs parameter
@@ -5919,8 +6017,8 @@ public class GameView extends View {
                 hz.w = o.variant == 1 ? 12 : 6; hz.phase = o.flip ? 1f : 0f;
                 hazards.add(hz); break;
             }
-            case O_STAR: case O_HEART: case O_BERRY: {
-                Power pw = new Power(); pw.kind = o.type - O_STAR; pw.x = off + o.x; pw.y = o.y; powers.add(pw); break;
+            case O_STAR: case O_HEART: case O_BERRY: case O_BLOOM: {
+                Power pw = new Power(); pw.kind = pwKindOf(o.type); pw.x = off + o.x; pw.y = o.y; powers.add(pw); break;
             }
             case O_ENEMY: enemies.add(makeEnemy(offCopy(o, off), curLevel)); break;
             case O_DECOR: { Prop pr = new Prop(); pr.x = off + o.x; pr.y = o.y; pr.type = o.variant; pr.ph = pr.x * 1.37f; props.add(pr); break; }
@@ -5994,11 +6092,11 @@ public class GameView extends View {
         if (aiMode == 0) {
             for (ShardR s : shardRs) {
                 if (s.got) continue;
-                if (Math.abs((hx + 1.3f) - (s.x + 1f)) < 2.3f && hy > s.y - 6.4f && hy - 4.4f < s.y - 0.2f) collectShard(s);
+                if (Math.abs((hx + 1.3f) - (s.x + 1f)) < 2.3f && hy > s.y - 6.4f && hy - heroTopH() < s.y - 0.2f) collectShard(s);
             }
             if (hvy < -2f) for (ChestR c : chests) {   // bumped from below
                 if (c.opened) continue;
-                float headY = hy - 4.4f;
+                float headY = hy - heroHeadH();
                 if (hx + 2.6f > c.x && hx < c.x + 3.4f && headY < c.y + 0.4f && headY > c.y - 1.8f) openChest(c);
             }
         }
@@ -7023,9 +7121,22 @@ public class GameView extends View {
             // v0.6 polish: the spark trail cycles a rainbow instead of plain gold
             final int[] rainbow = {0xFFFF5252, 0xFFFF9F1C, 0xFFFFD23F, 0xFF46C93C, 0xFF2EC4B6, 0xFF7A5AE0};
             if ((int) (time * 9) % 3 == 0) spawnSpark(hx + (float) (Math.random() - 0.5) * 3f, hy - (float) Math.random() * 4.5f, rainbow[(int) (time * 9) % rainbow.length]);
+            // v2.3 RAINBOW STAR: a dedicated sparkle emitter wraps the hero
+            // for the WHOLE star (the sprite itself hue-cycles in
+            // drawPlayHero). Both are keyed on starT, so both end the exact
+            // frame the star does — no stuck tint, no orphan sparkles.
+            starSparkT -= dt;
+            if (starSparkT <= 0f) {
+                starSparkT = 0.05f;
+                spawnSpark(hx + (float) (Math.random() - 0.5) * 3.4f, hy - (float) Math.random() * heroHeadH(),
+                        rainbow[(int) (time * 7) % rainbow.length]);
+            }
             if (starT <= 0 && carrying == null) showToast("STAR SPARK GONE");
         }
-        if (bigT > 0) bigT -= dt;
+        // v2.3: form + fire clocks (the form itself is NOT timed — see heroBig)
+        if (formPopT > 0) formPopT -= dt;
+        if (fireCdT > 0) fireCdT -= dt;
+        updateFireballs(dt);
         // ----- gamepad-driven run -----
         float want = 0f;
         if (padL) want -= 1f;
@@ -7116,17 +7227,19 @@ public class GameView extends View {
         } else if (coyoteT > 0) coyoteT -= dt;   // v0.4.1: coyote 0.10 -> 0.12
         if (jumpBufT > 0 && (hOnGround || coyoteT > 0)) {
             jumpBufT = 0; coyoteT = 0;
-            hvy = gearOn(G_SOLES) ? -28.6f : -27f;   // v1.2 G1 SPRING SOLES: +6% jump velocity, one number in one place
+            hvy = gearOn(G_SOLES) ? -31.8f : -30f;   // v2.3: jump raised (-27 -> -30: 8.33 cells high, ~16.5 long, was 6.75 / ~14.8); v1.2 G1 SPRING SOLES: +6% jump velocity, one number in one place
             hOnGround = false; jumpCutDone = false; jumpAge = 0f;
             sfx(Snd.JUMP); hintJumpDone = true;   // v0.7
             for (int i = 0; i < 4; i++) spawnDust(hx + (i - 1.5f) * 0.5f, hy);
         } else if (jumpBufT > 0 && heroChar == CH_PAX && !djUsed && !hOnGround && !climbing) {
-            // v0.9 PAX DOUBLE JUMP: 85% power, but the flutter-kick trades
-            // horizontal speed for height (hvx x 0.55) — a height tool:
-            // ~11.6 cells high, ~17 cells long (single jump: 6.75 / ~14.8).
+            // v0.9 PAX DOUBLE JUMP: 80% power, but the flutter-kick trades
+            // horizontal speed for height (hvx x 0.50) — a height tool:
+            // ~13.7 cells high, ~17.3 cells long (single jump: 8.33 / ~16.5).
+            // v2.3: the kick stays a HEIGHT tool on purpose — its total
+            // (13.7) still cannot reach Nova's 15-high climb wall.
             jumpBufT = 0; djUsed = true;
             flipT = 0.28f;   // v1.5: Nando's tuck shows from the kick to the apex (WIRING §3)
-            hvy = -23f; hvx *= 0.55f; jumpCutDone = false; jumpAge = 0f;
+            hvy = -24f; hvx *= 0.50f; jumpCutDone = false; jumpAge = 0f;
             sfx(Snd.JUMP); buzz(25);
             for (int i = 0; i < 6; i++) spawnSpark(hx + (i - 2.5f) * 0.6f, hy - 0.4f, 0xFF7FE9FF);
         }
@@ -7145,7 +7258,7 @@ public class GameView extends View {
         prevHy = hy;
         if (climbing && jumpBufT > 0) {   // wall jump away from the face
             jumpBufT = 0; climbing = false;
-            hvy = -24f; hvx = -climbDir * 13f; hFace = climbDir < 0;
+            hvy = -26f; hvx = -climbDir * 13f; hFace = climbDir < 0;   // v2.3: wall jump raised with the jump (-24 -> -26)
             jumpCutDone = false; jumpAge = 0f;
             sfx(Snd.JUMP);
         }
@@ -7234,9 +7347,9 @@ public class GameView extends View {
         } else if (hy < floor - 0.05f) { hOnGround = false; standPlat = null; }
         // ----- head bumps -----
         if (hvy < 0) {
-            float headY = hy - 4.6f;
+            float headY = hy - heroHeadH();   // v2.3: the head rides at the form's height
             for (Block b : blocks) {
-                if (hx > b.x - 1.4f && hx < b.x + 4.4f && headY <= b.y + 3.2f && headY > b.y - 1.5f) { bumpBlock(b); hvy = 4f; headY = hy - 4.6f; }
+                if (hx > b.x - 1.4f && hx < b.x + 4.4f && headY <= b.y + 3.2f && headY > b.y - 1.5f) { bumpBlock(b); hvy = 4f; headY = hy - heroHeadH(); }
             }
             for (Solid s : solids) {
                 if (hx > s.x - 1.2f && hx < s.x + 4.2f && headY <= s.y + 3.2f && headY > s.y - 1.2f) { hvy = 3f; }
@@ -7251,7 +7364,7 @@ public class GameView extends View {
         }
         // solids side push-out (can't walk through a solid block)
         for (Solid s : solids) {
-            if (hy > s.y + 0.4f && hy - 4.4f < s.y + 3f && hx > s.x - 1.3f && hx < s.x + 4.3f) {
+            if (hy > s.y + 0.4f && hy - heroTopH() < s.y + 3f && hx > s.x - 1.3f && hx < s.x + 4.3f) {
                 float pushL = hx - (s.x - 1.3f), pushR = (s.x + 4.3f) - hx;
                 if (pushL < pushR) { hx = s.x - 1.3f; hvx = Math.min(0, hvx); }
                 else { hx = s.x + 4.3f; hvx = Math.max(0, hvx); }
@@ -7260,7 +7373,7 @@ public class GameView extends View {
         // v0.9: climb-wall columns push out the same way (skipped while
         // climbing — the climber is pinned to the face on purpose)
         if (!climbing) for (float[] r : climbRects) {
-            if (hy > r[1] + 0.4f && hy - 4.4f < r[3] && hx > r[0] - 1.3f && hx < r[2] + 1.3f) {
+            if (hy > r[1] + 0.4f && hy - heroTopH() < r[3] && hx > r[0] - 1.3f && hx < r[2] + 1.3f) {
                 float pushL = hx - (r[0] - 1.3f), pushR = (r[2] + 1.3f) - hx;
                 if (pushL < pushR) { hx = r[0] - 1.3f; hvx = Math.min(0, hvx); }
                 else { hx = r[2] + 1.3f; hvx = Math.max(0, hvx); }
@@ -7271,7 +7384,7 @@ public class GameView extends View {
         // spam. Open gates (owned / TEST / AI) never collide at all.
         if (!climbing) for (float[] r : gearRects) {
             if (!gearGateSolid(r)) continue;
-            if (hy > r[1] + 0.4f && hy - 4.4f < r[3] && hx > r[0] - 1.3f && hx < r[2] + 1.3f) {
+            if (hy > r[1] + 0.4f && hy - heroTopH() < r[3] && hx > r[0] - 1.3f && hx < r[2] + 1.3f) {
                 float pushL = hx - (r[0] - 1.3f), pushR = (r[2] + 1.3f) - hx;
                 if (pushL < pushR) { hx = r[0] - 1.3f; hvx = Math.min(0, hvx); }
                 else { hx = r[2] + 1.3f; hvx = Math.max(0, hvx); }
@@ -7339,7 +7452,7 @@ public class GameView extends View {
         }
         // ----- v0.5 power-up pickups -----
         for (Power pw : powers) {
-            if (pw.got || Math.abs(hx - pw.x) > 1.9f || hy < pw.y - 4.6f || hy > pw.y + 1.6f) continue;
+            if (pw.got || Math.abs(hx - pw.x) > 1.9f || hy < pw.y - heroHeadH() || hy > pw.y + 1.6f) continue;
             pw.got = true;
             hintPowerDone = true;   // v0.7: any pickup retires the TRY IT hint
             if (pw.kind == PW_STAR) {
@@ -7352,10 +7465,23 @@ public class GameView extends View {
                 if (hearts < 5) { hearts++; showToast("+1 HEART!"); }
                 else { addCoins(5); showToast("HEART FULL - +5 COINS"); }
                 for (int i = 0; i < 8; i++) spawnSpark(pw.x, pw.y - 1.6f, 0xFFE63946);
-            } else {
-                bigT = 20f;
+            } else if (pw.kind == PW_BLOOM) {
+                // v2.3 EMBER BLOOM: grows SMALL -> BIG *and* lights the
+                // fire (from BIG it simply lights it). The fire lasts
+                // until a hit spends the form (see heroHurt).
                 sfx(Snd.POWER); buzz(60);
-                showToast("POWER BERRY! BIG NANDO!");
+                heroBig = true; firePower = true; formPopT = 0.28f;
+                showToast("EMBER BLOOM! FIRE POWER!");
+                for (int i = 0; i < 12; i++) spawnSpark(pw.x, pw.y - 1.6f, i % 2 == 0 ? 0xFFFF6B2C : 0xFFFFD23F);
+            } else {
+                // v2.3: the Power Berry grows the FORM now (was a 20s
+                // timer): SMALL -> BIG, and the form holds until a hit
+                // spends it. A berry taken while BIG pays out in coins.
+                sfx(Snd.POWER); buzz(60);
+                if (!heroBig) {
+                    heroBig = true; formPopT = 0.28f;
+                    showToast("POWER BERRY! BIG " + CAST_NAMES[heroChar] + "!");
+                } else { addCoins(5); showToast("ALREADY BIG - +5 COINS"); }
                 for (int i = 0; i < 10; i++) spawnSpark(pw.x, pw.y - 1.6f, 0xFFFF7A1C);
             }
         }
@@ -7434,16 +7560,16 @@ public class GameView extends View {
         float sideX = hx + dir * 1.35f;
         for (float[] r : climbRects) {
             float fx = dir > 0 ? r[0] : r[2];
-            if (Math.abs(sideX - fx) < 0.65f && hy > r[1] + 0.4f && hy - 4.6f < r[3]) return new float[]{r[1], r[3], fx};
+            if (Math.abs(sideX - fx) < 0.65f && hy > r[1] + 0.4f && hy - heroHeadH() < r[3]) return new float[]{r[1], r[3], fx};
         }
         for (Solid s : solids) {
             if (s.noClimb) continue;   // v1.1: the gear-sealed flag wall has no handholds
             float fx = dir > 0 ? s.x : s.x + 3f;
-            if (Math.abs(sideX - fx) < 0.65f && hy > s.y + 0.4f && hy - 4.6f < s.y + 3f) return new float[]{s.y, s.y + 3f, fx};
+            if (Math.abs(sideX - fx) < 0.65f && hy > s.y + 0.4f && hy - heroHeadH() < s.y + 3f) return new float[]{s.y, s.y + 3f, fx};
         }
         for (Block b : blocks) {
             float fx = dir > 0 ? b.x : b.x + 3f;
-            if (Math.abs(sideX - fx) < 0.65f && hy > b.y + 0.4f && hy - 4.6f < b.y + 3f) return new float[]{b.y, b.y + 3f, fx};
+            if (Math.abs(sideX - fx) < 0.65f && hy > b.y + 0.4f && hy - heroHeadH() < b.y + 3f) return new float[]{b.y, b.y + 3f, fx};
         }
         return null;
     }
@@ -7476,12 +7602,109 @@ public class GameView extends View {
     }
     /** The B button, one shared implementation for touch and the AI:
      *  a shell in reach claims the press (pick up / throw); for Vex the
-     *  press is the AIR DASH; for everyone else B is the dive/fast-fall. */
+     *  press is the AIR DASH; for everyone else B is the dive/fast-fall.
+     *  v2.3: while FIRE-POWERED, B shoots instead (the dive moves to
+     *  D-pad DOWN in the air, which fast-falls exactly as B did) —
+     *  except Vex in the air, whose B stays his dash (he fires from
+     *  the ground). Gearbeard's pound is DOWN-in-air too, unchanged. */
     boolean pressB() {
         if (tryShellB()) return true;
+        if (firePower && !(heroChar == CH_VEX && !hOnGround)) { shootFireball(); return true; }
         if (heroChar == CH_VEX) { startDash(); return true; }
         padBDown = true;
         return false;
+    }
+
+    /** v2.3 EMBER BLOOM: loose a fireball from the hero's hands. Max 2
+     *  alive, a short cooldown between shots. Fireballs arc under
+     *  gravity, bounce along the ground, burn normal enemies on contact
+     *  (Spiky and the paused Gear-Bot included — fire is the answer to
+     *  spikes), and bounce OFF bosses and sub-bosses harmlessly. */
+    void shootFireball() {
+        if (fireCdT > 0) return;
+        int alive = 0;
+        for (Fireball fb : fireballs) if (!fb.dead) alive++;
+        if (alive >= 2) return;
+        fireCdT = 0.30f;
+        Fireball fb = new Fireball();
+        fb.x = hx + (hFace ? 1.8f : -1.8f);
+        fb.y = hy - heroMidH();
+        fb.vx = hFace ? 24f : -24f;
+        fb.vy = 2f;
+        fireballs.add(fb);
+        sfx(Snd.WHOOSH); buzz(20);
+        spawnSpark(fb.x, fb.y, 0xFFFF6B2C);
+    }
+
+    void updateFireballs(float dt) {
+        if (fireballs.isEmpty()) return;
+        for (Fireball fb : fireballs) {
+            if (fb.dead) continue;
+            fb.life += dt;
+            if (fb.life > 4.5f || fb.y > rows + 3f || fb.x < camX - 8f || fb.x > camX + COLS + 8f) { fb.dead = true; continue; }
+            fb.vy = Math.min(fb.vy + 54f * dt, 40f);
+            fb.x += fb.vx * dt;
+            fb.y += fb.vy * dt;
+            // floor: ground runs + plat tops (the hero's own floor set, minus springs)
+            float floor = overGround(fb.x) ? groundY : 1e9f;
+            for (Plat pl : plats) {
+                if (pl.broken) continue;
+                if (fb.x > pl.x - 0.5f && fb.x < pl.x + pl.w + 0.5f && pl.y >= fb.y - fb.vy * dt - 0.6f && pl.y < floor) floor = pl.y;
+            }
+            if (fb.y >= floor && fb.vy > 0) {   // bounce along the ground
+                fb.y = floor; fb.vy = -13f;
+                spawnSpark(fb.x, fb.y, 0xFFFF9F1C);
+            }
+            // walls: solids and climb/gear columns kill the ball
+            boolean walled = false;
+            for (Solid s : solids) if (fb.x > s.x - 0.4f && fb.x < s.x + 3.4f && fb.y < s.y + 3f && fb.y > s.y - 1f) { walled = true; break; }
+            if (!walled) for (float[] r : climbRects) if (fb.x > r[0] - 0.4f && fb.x < r[2] + 0.4f && fb.y < r[3] && fb.y > r[1] - 1f) { walled = true; break; }
+            if (walled) {
+                fb.dead = true;
+                for (int i = 0; i < 4; i++) spawnSpark(fb.x, fb.y, 0xFFFF6B2C);
+                continue;
+            }
+            // bosses: bounce OFF, harmlessly — the core language is not fire's to speak
+            if (boss.present && boss.active && !boss.dead && boss.st != 7 && boss.st != 8) {
+                float bTop = boss.top() + boss.yOff;
+                if (fb.x > boss.x - 0.4f && fb.x < boss.x + boss.bodyW + 0.4f && fb.y > bTop && fb.y < groundY + boss.yOff + 0.5f) {
+                    fb.vx = -fb.vx;
+                    fb.x = fb.vx > 0 ? boss.x + boss.bodyW + 0.8f : boss.x - 0.8f;
+                    fb.vy = -8f;
+                    sfx(Snd.BUMP);
+                    for (int i = 0; i < 5; i++) spawnSpark(fb.x, fb.y, 0xFFFFD23F);
+                    continue;
+                }
+            }
+            // enemies: fire burns what stomps cannot — except shells, which just eat it
+            for (Enemy e : enemies) {
+                if (e.state == 4 || e.state == 5 || e.state == 7 || e.state == 8) continue;
+                float eFeet = e.feetY(time), eTop = eFeet - 3.7f;
+                if (fb.x < e.x - 0.3f || fb.x > e.x + 4.7f || fb.y < eTop - 0.4f || fb.y > eFeet + 0.4f) continue;
+                fb.dead = true;
+                if (e.state == 1 || e.state == 2) {   // a shell (still or sliding) swallows the flame
+                    sfx(Snd.BUMP);
+                    for (int i = 0; i < 4; i++) spawnSpark(fb.x, fb.y, 0xFFB8C4D8);
+                } else {
+                    defeatEnemy(e);
+                    sfx(Snd.KILL0); buzz(30);
+                    for (int i = 0; i < 6; i++) spawnSpark(fb.x, fb.y, 0xFFFF6B2C);
+                }
+                break;
+            }
+        }
+        for (int i = fireballs.size() - 1; i >= 0; i--) if (fireballs.get(i).dead) fireballs.remove(i);
+    }
+
+    /** v2.3: fireballs in world space — a flickering orange orb with a hot core. */
+    void drawFireballs(Canvas cv) {
+        for (Fireball fb : fireballs) {
+            if (fb.dead || !onCam(camX, fb.x, 3)) continue;
+            float fl = 0.55f + (float) Math.sin(time * 31f + fb.x * 2f) * 0.09f;
+            circlePx(cv, fb.x * C, fb.y * C, fl * C, 0xFFFF6B2C);
+            circlePx(cv, fb.x * C, fb.y * C, fl * 0.55f * C, 0xFFFFD23F);
+            circlePx(cv, fb.x * C, fb.y * C, fl * 0.25f * C, 0xFFFFF3C4);
+        }
     }
     /** Enemy CONTACT damage with Gearbeard's SHELL GUARD applied: holding
      *  ▼ on the ground blocks it outright (hazards and pits still hurt —
@@ -7540,6 +7763,7 @@ public class GameView extends View {
         }
         for (int i = 0; i < 8; i++) spawnSpark(lastSafeX, lastSafeY - 2.4f, 0xFFE63946);
         if (hearts <= 0) {
+            resetForm();   // v2.3: death by pit resets the form too
             showToast("DOWN THE PIT! TRY AGAIN");
             hearts = runStartHearts();   // v1.2 G3 (gearOn keeps AI/test at 3)
             if (aiMode == AI_AUTO) { autoAttemptFail(); return; }                        // v2.0 (§4.3): a wipeout burns the attempt
@@ -7598,20 +7822,21 @@ public class GameView extends View {
         if (invT > 0 || levelDone) return;
         if (starT > 0) return;                       // Star Spark: untouchable
         dropCarriedShell(hx, hy);                    // damage drops a carried shell
-        if (bigT > 0) {                              // Power Berry: shrink, no heart lost
-            bigT = 0f;
+        if (heroBig) {                              // v2.3: BIG form shrinks, no heart lost — and the fire goes with it
+            boolean hadFire = firePower;
+            heroBig = false; firePower = false; formPopT = 0.28f;
             sfx(Snd.HURT); buzz(80);                 // v0.7 (a shrink is not a lost heart: no heartsLost++)
             invT = 1.2f;
             hvx = hx < fromX ? -8f : 8f;
             hvy = -11f; hOnGround = false;
-            showToast("SHRUNK! BERRY GONE");
+            showToast(hadFire ? "FIRE LOST! SHRUNK!" : "SHRUNK!");
             for (int i = 0; i < 8; i++) spawnSpark(hx, hy - 2.4f, 0xFFFF7A1C);
             return;
         }
         // v1.2 G4 AEGIS PLATING: the first HAZARD-class hit of the run is
         // absorbed — no heart lost, no star damage (heartsLost untouched).
         // Contact damage NEVER routes through this branch: contactHurt
-        // calls heroHurt with hurtHazClass == false. bigT shrink above
+        // calls heroHurt with hurtHazClass == false. The form shrink above
         // still wins first (berry before plate).
         if (hurtHazClass && gearOn(G_AEGIS) && aegisArmed) {
             aegisArmed = false;
@@ -7634,6 +7859,7 @@ public class GameView extends View {
         hvy = -13f; hOnGround = false;
         for (int i = 0; i < 8; i++) spawnSpark(hx, hy - 2.4f, 0xFFE63946);
         if (hearts <= 0) {
+            resetForm();   // v2.3: a full death resets the form to SMALL (the respawns below rebuild the level)
             if (aiMode != 0) aiFails++;
             if (aiMode == AI_AUTO) { autoAttemptFail(); return; }   // v2.0 (§4.3): a wipeout burns the attempt
             showToast("OUCH! TRY AGAIN");
@@ -7885,7 +8111,8 @@ public class GameView extends View {
                 if (heroChar == CH_PAX && !djUsed && hvy > -3f) {
                     pressJump(); aiHoldFull = true;   // Nando's second jump rides the bounce clear
                 }
-            } else if (coreOpen) tgt = bcx;
+            } else if (aiBossStompX > -999f && boss.cfg == BOSS_VOLT && boss.st == 3) tgt = aiBossStompX;   // v2.3: during Voltclaw's backfire stun only, a foe stomp already committed outranks the core target — steering to the core mid-stomp stranded the fall on the perch that shields him, and the window died
+            else if (coreOpen) tgt = bcx;
             else if (aiBossStompX > -999f) tgt = aiBossStompX;
             else if (hvy > 0f) {
                 // a foe directly in the fall path: land ON it, not beside it
@@ -8022,7 +8249,7 @@ public class GameView extends View {
                     // (or the perch targeted as charge shelter): clear
                     // it first — but ONLY from near its own level: a
                     // floor jump's feet never reach its stomp band
-                    // (apex groundY-6.75 vs band top feetY-1.7), so
+                    // (apex groundY-8.33 vs band top feetY-1.7), so
                     // jumping at it from the floor is a trap, not a stomp
                     if (hy < ef + 1.5f) {
                         aiBossStompX = e.x + 2.2f;
@@ -8190,10 +8417,35 @@ public class GameView extends View {
         // ---------- ATTACK: the core is open — stomp it (P2+ King Gear: shell it) ----------
         if (!moveSet && coreOpen) {
             Enemy shell = aiBossFloorShell();
-            if (shell != null && boss.cfg == BOSS_KG && bossPhase() >= 2
+            if (boss.cfg == BOSS_VOLT && boss.st == 3 && shell == null && !aboveBand && boss.stT > 1.2f) {
+                // v2.3: the backfire's press shell is still settling
+                // (sliding / falling): hold the floor for it — the dive
+                // only feeds the shielding perch now (see below)
+            } else if (shell != null && boss.cfg == BOSS_KG && bossPhase() >= 2
                     && Math.abs(shell.x - boss.x) < 13f) {
                 int dir = aiBossShellPlay(shell);
                 goR = dir > 0; goL = dir < 0;
+            } else if (shell != null && boss.cfg == BOSS_VOLT && boss.st == 3) {
+                // v2.3: the backfire press is a SHELL's job — the raised
+                // jump (apex 8.33) lands the old floor dive on the perch
+                // (6.8 high) that shields him, so when the shell the
+                // backfire just dropped is on the floor, kick it in
+                int dir = aiBossShellPlay(shell);
+                goR = dir > 0; goL = dir < 0;
+            } else if (boss.cfg == BOSS_VOLT && boss.st == 3 && carrying != null) {
+                // v2.3: carrying during the stun — throw it at him NOW
+                // (from the perch the shell drops off the edge and
+                // slides in; the st-0-only throw rule wasted the window)
+                if ((bcx > hcx) == hFace) pressB();
+                else { goR = bcx > hcx; goL = !goR; }
+            } else if (boss.cfg == BOSS_VOLT && boss.st == 3 && standPlat != null) {
+                // v2.3: on the perch over him the drop play cannot land
+                // (the perch is wider than the boss) — take the perch's
+                // own stilled shell instead: pick it up, the throw
+                // comes next tick via the branch above
+                for (Enemy e : enemies) {
+                    if (e.state == 1 && Math.abs(e.surfY - standPlat.y) < 0.6f && e.x > standPlat.x - 1 && e.x < standPlat.x + standPlat.w) { pressB(); break; }
+                }
             } else if (aboveBand && standPlat != null) {
                 // on a perch over his band: the stomp is a DROP — walk
                 // off the edge whose fall lands on him (not "toward his
@@ -8232,7 +8484,8 @@ public class GameView extends View {
                 float ad = Math.abs(d);
                 if (ad > 12.5f) { goR = d > 0; goL = d < 0; }
                 else if (ad >= 9.8f) {
-                    if (boss.stT > 0.9f) { jump = true; full = true; }
+                    if (boss.stT > 1.35f) { jump = true; full = true; }
+                    else if (boss.stT > 0.55f) { jump = true; full = false; }   // v2.3: CUT dive — the taller full arc (apex 8.33) lands after a short window closes
                     else { goR = d < 0; goL = d > 0; }   // too late to land it: step off
                 } else { goR = d < 0; goL = d > 0; }   // too close to dive: back out, survive the wake
             }
@@ -8649,7 +8902,17 @@ public class GameView extends View {
             // ---- solid blocks / stairs bases in the way ----
             if (!jump && !hold) {
                 for (Solid s : solids) {
-                    if (s.x - front > 0.2f && s.x - front < 4.2f && hy > s.y - 0.4f && hy - 4.4f < s.y + 3f) { jump = true; full = false; break; }
+                    // v2.3: the hop is FULL only when the column is a
+                    // real 2-stack (another box directly on top — a 6
+                    // rise the cut hop's ~3.7 can never mount, e.g. the
+                    // arena exit stairs); single blocks keep the old cut
+                    // hop (a full one sails onto whatever the block was
+                    // guarding)
+                    if (s.x - front > 0.2f && s.x - front < 4.2f && hy > s.y - 0.4f && hy - 4.4f < s.y + 3f) {
+                        boolean stacked = false;
+                        for (Solid s2 : solids) if (s2.x == s.x && Math.abs(s2.y - (s.y - 3f)) < 0.1f) { stacked = true; break; }
+                        jump = true; full = stacked; break;
+                    }
                 }
                 if (!jump) for (LObj s : structs) {
                     if (s.type == O_STAIRS && !s.flip && s.x - front > 0.2f && s.x - front < 4.2f && Math.abs(s.y - hy) < 1.2f) { jump = true; full = false; break; }
@@ -8742,6 +9005,13 @@ public class GameView extends View {
             if (aiPoundArm) {
                 for (Plat pl : plats) if (pl.cracked && pl.broken) { aiPoundArm = false; break; }
             }
+            // v2.3: a spring launch (hvy -42; no jump beats -34, soles
+            // included) spends the hop's aiLandX — the bounce flies its
+            // own arc, and the fall-straight brake below must not kill
+            // its run just short of the far bank (the L12 regression:
+            // the narrower deck moved the whole route 2 cells left and
+            // the brake stopped him 0.9 short)
+            if (hvy < -34f) aiLandX = -1f;
             Gate gAir = gateNear(30f);
             boolean overPit = !overGround(hx) && standPlat == null;
             if (gAir != null && gAir.kind == GK_DASH && heroChar == CH_VEX && !airDashUsed && hvy > 1f) pressB();   // dash across the chasm
@@ -8859,6 +9129,7 @@ public class GameView extends View {
     void startAuto(int from) {
         autoFrom = from;
         if (introActive) stopIntro();   // §4.2: from the start screen, AUTO replaces the cinematic cleanly
+        resetForm();   // v2.3: a campaign starts SMALL like any fresh run (forms then persist level to level; a wipeout resets)
         aiCoinsSave = coins;
         aiMode = AI_AUTO; demoMode = true; testMode = true;
         autoAttempt = 1; autoClearedN = 0; autoDeathsN = 0; autoAttemptsN = 0; autoFlawlessN = 0;
@@ -9052,7 +9323,7 @@ public class GameView extends View {
 
     void checkHazards() {
         if (invT > 0 || levelDone) return;
-        float hL = hx - 1.2f, hR = hx + 1.2f, hT = hy - 4.4f;
+        float hL = hx - heroHalfW(), hR = hx + heroHalfW(), hT = hy - heroTopH();   // v2.3: hazard box follows the form
         List<Haz> snapshot = new ArrayList<>(hazards);   // heroHurt may rebuild the level mid-check
         for (Haz hz : snapshot) {
             if (!bossHzLive(hz)) continue;   // v1.1: phase-gated arena hazards can't hurt before their phase
@@ -9064,7 +9335,7 @@ public class GameView extends View {
                 if (heroChar != CH_BOLT && !gearOn(G_CHARM) && ventFlaming(hz) && hR > hz.x + 0.15f && hL < hz.x + 1.85f && hy > hz.y - 4.7f && hT < hz.y) { heroHurtHaz(hz.x + 1f); return; }
             } else if (hz.kind == 2) {    // saw
                 float sx = sawCenterX(hz), sy = hz.y - 1.45f;
-                float dx = hx - sx, dy = (hy - 2.2f) - sy;
+                float dx = hx - sx, dy = (hy - heroMidH()) - sy;
                 if (dx * dx + dy * dy < 2.7f * 2.7f) { heroHurtHaz(sx); return; }
             } else if (hz.kind == 4) {    // v1.4 vine column (§2.1): live only in
                                           // its hold window — the warning sprout is harmless
@@ -9124,8 +9395,8 @@ public class GameView extends View {
         for (Enemy e : snapshot) {
             if (e.state == 5 || e.state == 4 || e.state == 7 || e.state == 8) continue;   // gone/downed/carried/flipping
             float eL = e.x, eR = e.x + 4.4f, eFeet = e.feetY(time), eTop = eFeet - 3.7f;
-            if (hx + 1.2f < eL + 0.3f || hx - 1.2f > eR - 0.3f) continue;
-            if (hy < eTop - 0.9f || hy - 4.4f > eFeet + 0.3f) continue;
+            if (hx + heroHalfW() < eL + 0.3f || hx - heroHalfW() > eR - 0.3f) continue;
+            if (hy < eTop - 0.9f || hy - heroTopH() > eFeet + 0.3f) continue;
             boolean stomp = fallVy > 0.5f && fallPrevFeet <= eTop + 1.7f;
             // ----- Star Spark: touch defeats (still shells get kicked instead) -----
             if (starT > 0) {
@@ -9154,7 +9425,7 @@ public class GameView extends View {
             }
             if (e.kind == EK_BOT) {
                 if (e.state == 3) {                                    // paused, spikes out
-                    if (stomp && bigT > 0) { defeatEnemy(e); hvy = -13f; sfx(Snd.STOMP); buzz(30); hintStompDone = true; }        // BIG stomp crushes it anyway
+                    if (stomp && heroBig) { defeatEnemy(e); hvy = -13f; sfx(Snd.STOMP); buzz(30); hintStompDone = true; }        // BIG form stomp crushes it anyway
                     else if (stomp) { hvy = -13f; e.bubble = "CLANG!"; e.bubbleT = 0.8f; sfx(Snd.BUMP); }
                     else { contactHurt(e.x + 2.2f, e); return; }
                 } else if (stomp) {                                    // moving bot: stomp powers it down
@@ -9801,8 +10072,8 @@ public class GameView extends View {
         if (boss.st == 7 || boss.st == 8) return;   // §2/§6.3: roaring or dying — contact is OFF both ways
         if (boss.st == 5 && boss.slamPh != 1) return;   // mid-leap (rise/fall): only the HANG is interactive
         float bTop = boss.top() + boss.yOff, bFeet = groundY + boss.yOff;
-        if (hx + 1.2f < boss.x + 0.3f || hx - 1.2f > boss.x + boss.bodyW - 0.3f) return;
-        if (hy < bTop - 0.9f || hy - 4.4f > bFeet + 0.3f) return;
+        if (hx + heroHalfW() < boss.x + 0.3f || hx - heroHalfW() > boss.x + boss.bodyW - 0.3f) return;
+        if (hy < bTop - 0.9f || hy - heroTopH() > bFeet + 0.3f) return;
         boolean stomp = fallVy > 0.5f && fallPrevFeet <= bTop + 1.7f;
         if (dashT > 0) return;                        // §4: Vex's dash is passage only — never damage, never stagger
         if (starT > 0) return;                        // untouchable — but a star alone doesn't hurt HIM
@@ -10298,13 +10569,17 @@ public class GameView extends View {
                     if (hudBattRect.contains(x, y)) { openBatterySettings(); hudSwipePtr = id; hudSwipeDone = true; downT = 0; return true; }
                     hudSwipePtr = id; hudSwipeX = x; hudSwipeY = y; hudSwipeDone = false;
                 }
-                // directions first: the grown arm rects overlap slightly at the
-                // cross's inner corners, and a corner tap should run, not jump
-                if (padLeft.contains(x, y)) { ptrLeft = id; padL = true; return true; }
-                if (padRight.contains(x, y)) { ptrRight = id; padR = true; return true; }
-                if (padDown.contains(x, y)) { ptrDown = id; padD = true; return true; }
+                // v2.3: the D-pad is ONE 8-way disc now — angle-sector the
+                // press (cardinals + diagonals) and claim a pad slot. It is
+                // still checked before A/B: a corner press runs/jumps
+                // diagonally, it never falls through to a button.
+                int psec = dpadSectorAt(x, y);
+                if (psec >= 0 && (ptrPad1 == -1 || ptrPad2 == -1)) {
+                    if (ptrPad1 == -1) { ptrPad1 = id; setPadSector(1, psec); }
+                    else { ptrPad2 = id; setPadSector(2, psec); }
+                    return true;
+                }
                 if (padJump.contains(x, y)) { ptrJump = id; padJ = true; pressJump(); return true; }
-                if (padUp.contains(x, y)) { ptrUp = id; padU = true; if (!tryClaimUp()) pressJump(); return true; }   // v1.3: ▲ claims a door/chest first (§3.1)
                 if (padB.contains(x, y)) {
                     // v0.5: B picks up / throws a shell when one is in reach;
                     // v0.9: for Vex the press is the AIR DASH; otherwise dive.
@@ -10360,16 +10635,14 @@ public class GameView extends View {
                     dockDownIdx = -1; dockPtr = -1;
                     if (act == MotionEvent.ACTION_POINTER_UP) return true;
                 }
-                if (id == ptrJump || id == -99) { ptrJump = -1; padJ = false; if (ptrUp == -1) releaseJump(); }
-                if (id == ptrUp || id == -99) { ptrUp = -1; padU = false; if (ptrJump == -1) releaseJump(); }
+                if (id == ptrJump || id == -99) { ptrJump = -1; padJ = false; if (!padUpActive) releaseJump(); }
+                if (id == ptrPad1 || id == -99) { ptrPad1 = -1; setPadSector(1, -1); }
+                if (id == ptrPad2 || id == -99) { ptrPad2 = -1; setPadSector(2, -1); }
                 if (id == ptrB || id == -99) { ptrB = -1; padBDown = false; }
-                if (id == ptrLeft || id == -99) { ptrLeft = -1; padL = false; }
-                if (id == ptrRight || id == -99) { ptrRight = -1; padR = false; }
-                if (id == ptrDown || id == -99) { ptrDown = -1; padD = false; }
                 if (act == MotionEvent.ACTION_UP && !dragged && System.currentTimeMillis() - downT < 400) {
                     float x = e.getX(idx), y = e.getY(idx);
                     boolean onPad = padJump.contains(x, y) || padLeft.contains(x, y) || padRight.contains(x, y)
-                            || padDown.contains(x, y) || padUp.contains(x, y) || padB.contains(x, y);
+                            || padDown.contains(x, y) || padUp.contains(x, y) || padB.contains(x, y) || dpadSectorAt(x, y) >= 0;
                     // deck pills (btnMap / btnAppsLvl) are NOT pad buttons: tapPlayWorld checks them by px first
                     if (!onPad || btnMap.contains(x, y) || btnAppsLvl.contains(x, y))
                         tapPlayWorld(x / C + camX, y / C, x, y);
@@ -10381,27 +10654,26 @@ public class GameView extends View {
         return true;
     }
 
-    /** v0.4.1: a finger resting on any D-pad arm can SLIDE to another arm —
-     *  ◀<->▶ switches run direction (as in v0.3), ▼ joins/leaves fast-fall, and
-     *  sliding onto the ▲ arm presses JUMP (sliding off it releases the jump,
-     *  unless the A button is also held). */
+    /** v2.3: a finger on the pad SLIDES between sectors — the sector is
+     *  recomputed from the finger's angle every move, so rolling the thumb
+     *  from ▶ through NE to ▲ bends a run into a jump without lifting.
+     *  The dead zone holds the last direction (no flicker at the centre);
+     *  sliding well past the disc's rim releases the direction. Sliding
+     *  into the UP region presses JUMP through setPadSector (a pure-UP
+     *  slide can still claim a door, exactly like a fresh ▲ press). */
     void dpadSlide(int id, float x, float y) {
-        int cur = id == ptrLeft ? 0 : id == ptrRight ? 1 : id == ptrDown ? 2 : id == ptrUp ? 3 : -1;
-        if (cur < 0) return;
-        RectF[] arms = {padLeft, padRight, padDown, padUp};
-        if (arms[cur].contains(x, y)) return;               // still on the same arm
-        for (int n = 0; n < 4; n++) {
-            if (n == cur || !arms[n].contains(x, y)) continue;
-            if (cur == 0) { ptrLeft = -1; padL = false; }
-            else if (cur == 1) { ptrRight = -1; padR = false; }
-            else if (cur == 2) { ptrDown = -1; padD = false; }
-            else { ptrUp = -1; padU = false; if (ptrJump == -1) releaseJump(); }
-            if (n == 0) { ptrLeft = id; padL = true; }
-            else if (n == 1) { ptrRight = id; padR = true; }
-            else if (n == 2) { ptrDown = id; padD = true; }
-            else { ptrUp = id; padU = true; if (!tryClaimUp()) pressJump(); }   // v1.3: sliding onto ▲ claims too (§3.1)
-            return;
+        int slot = id == ptrPad1 ? 1 : id == ptrPad2 ? 2 : -1;
+        if (slot < 0) return;
+        float dx = x - dpadCx, dy = y - dpadCy;
+        float len = (float) Math.sqrt(dx * dx + dy * dy);
+        float rim = dpadArm + dpadThick * 0.45f;
+        int ns;
+        if (len > rim * 1.3f) ns = -1;                                  // off the pad entirely: release
+        else {
+            ns = dpadSector(dx, dy, dpadThick * 0.5f);
+            if (ns < 0) ns = slot == 1 ? padSec1 : padSec2;             // dead zone: hold the last sector
         }
+        setPadSector(slot, ns);
     }
 
     /** Tap interactions that remain in play mode (tap-to-walk is GONE in v0.3). */
@@ -11734,7 +12006,7 @@ public class GameView extends View {
             case O_COIN: return new float[]{o.x - 1.1f, o.y - 1.1f, 2.2f, 2.2f};
             case O_FLAG: return new float[]{o.x - 1f, o.y - 11.8f, 5.4f, 11.8f};
             case O_START: return new float[]{o.x - 1.6f, o.y - 5f, 3.2f, 5f};
-            case O_STAR: case O_HEART: case O_BERRY: return new float[]{o.x - 1.6f, o.y - 3.6f, 3.2f, 3.6f};
+            case O_STAR: case O_HEART: case O_BERRY: case O_BLOOM: return new float[]{o.x - 1.6f, o.y - 3.6f, 3.2f, 3.6f};
             case O_GROUND: return new float[]{o.x, o.y - 1.4f, o.w, 2.8f};
             case O_CLIMB: return new float[]{o.x, o.y, o.w, o.variant};
             case O_CRACK: return new float[]{o.x, o.y - 1.2f, o.w, 1.2f};
@@ -11757,7 +12029,7 @@ public class GameView extends View {
             case O_FLAG: return new float[]{1, 0};
             case O_START: return new float[]{0, 0};
             case O_ENEMY: return new float[]{2.2f, 0};
-            case O_STAR: case O_HEART: case O_BERRY: return new float[]{0, 0};
+            case O_STAR: case O_HEART: case O_BERRY: case O_BLOOM: return new float[]{0, 0};
             case O_GROUND: return new float[]{o.w / 2f, 0};
             default: return new float[]{o.w / 2f, 0};
         }
@@ -13561,10 +13833,10 @@ public class GameView extends View {
     };
     static final String[] HELP_CONTROLS = {
         "H:THE PAD",
-        "B:D-PAD LEFT / RIGHT - hold to run. Smooth acceleration; release and friction stops you.",
-        "B:A - JUMP. Tap for a hop, hold for the full jump. Jumps forgive: a moment of coyote time after an edge, and a press just before landing still counts.",
-        "B:DOWN on the pad - in the air, a fast-fall dive. On the ground, it is Gearbeard's shell guard. The pad's UP arm jumps too.",
-        "B:B - shells first: next to a still shell, B picks it up; B again throws it. Otherwise B is your hero's move - Vex's air dash. (Nova climbs by pressing INTO a wall, Leo hovers by HOLDING A while falling, Nando double-jumps by pressing A again mid-air.)",
+        "B:D-PAD - a true 8-WAY pad: the four directions PLUS the four diagonals, each its own touch sector (watch the diagonal pips on the pad face). Hold LEFT / RIGHT to run; UP+LEFT and UP+RIGHT are running jumps from a single touch, and DOWN pairs with the diagonals too. Rolling your thumb between sectors bends a run into a jump without lifting. Smooth acceleration; release and friction stops you.",
+        "B:A - JUMP. Tap for a hop, hold for the full jump. Jumps forgive: a moment of coyote time after an edge, and a press just before landing still counts. The pad's UP sector jumps too - but a straight-UP press in front of a door or chest uses it instead (diagonals always jump).",
+        "B:DOWN on the pad - in the air, a fast-fall dive. On the ground, it is Gearbeard's shell guard.",
+        "B:B - shells first: next to a still shell, B picks it up; B again throws it. Otherwise B is your hero's move - Vex's air dash. WHILE FIRE-POWERED, B shoots a fireball instead (two in the air at once) and the dive moves to DOWN in the air; Vex still dashes with B in the air and fires from the ground. (Nova climbs by pressing INTO a wall, Leo hovers by HOLDING A while falling, Nando double-jumps by pressing A again mid-air.)",
         "B:SELECT - opens ALL APPS. START - in a level it is PAUSE; the start screen's START button begins the game.",
         "H:DOORS, TUBES, AND THE WORLD",
         "B:DOORS + WARP TUBES - stand in front of one, on the ground, and press UP on the pad. An UP ENTER plaque shows when you are in range. A always jumps, so a door can never trap you.",
@@ -13576,8 +13848,8 @@ public class GameView extends View {
     };
     static final String[] HELP_HEROES = {
         "H:NANDO - DOUBLE JUMP",
-        "B:Press A again mid-air for a second jump at 85% power. It is a height tool: it slows your sideways speed, so jump straight up, then drift.",
-        "G:REQUIRED: Level 17, Starlight Ramparts - a floating plat 9 high over a 23-wide pit. Only the double jump reaches it.",
+        "B:Press A again mid-air for a second jump at 80% power. It is a height tool: it slows your sideways speed, so jump straight up, then drift.",
+        "G:REQUIRED: Level 17, Starlight Ramparts - a floating plat 10.5 high over a 25-wide pit. Only the double jump reaches it.",
         "H:LEO - HOVER JETS",
         "B:Hold A while falling: the jets cap your fall for up to 2.2 seconds, and the meter refills when you land. Leo's metal body cannot be burned by fire vents - spikes and lava still hurt.",
         "G:REQUIRED: Level 6, Copper Wire Deep - the 26-wide hover gap. No other hero's numbers reach across it.",
@@ -13624,8 +13896,10 @@ public class GameView extends View {
         "B:You start with 3 hearts (4 with the Heart Tank; the 10-shard tier can add one more, up to 5). Hazards and enemy sides cost one heart, with knockback and a blink of mercy invincibility. A pit fall costs one and respawns you at the last safe ground. At zero hearts the level restarts - coins are kept.",
         "H:SHELLS 101",
         "B:Stomp a turtle and it leaves a STILL shell. Walk into a still shell to kick it sliding; press B next to one to pick it up, B again to throw. A sliding shell defeats everything it touches - even Spiky and a paused Gear-Bot - bounces off walls, and hurts YOU from the side: stomp it to stop it dead. A still shell wakes after about 12 seconds, wobbling for the last 2 as a warning.",
+        "H:SIZE FORMS",
+        "B:Every run starts SMALL - about two-thirds size, with a hitbox to match. A POWER BERRY grows you BIG: full size, and BIG stomps crush even a paused Gear-Bot. The form is NOT timed: it lasts across levels until a hit spends it - a hit while BIG shrinks you back to SMALL instead of costing a heart (a hit while SMALL costs the heart, as always). Dying resets you to SMALL. A berry eaten while already BIG pays +5 coins.",
         "H:POWER-UPS",
-        "B:STAR SPARK - 8 seconds invincible and faster (12 seconds once you hold 15 shards); enemies you touch flip away. HEART CAPSULE - +1 heart, or +5 coins when your hearts are full. POWER BERRY - grow about 30% for 20 seconds: one-stomp defeats, and the first hit shrinks you instead of costing a heart.",
+        "B:STAR SPARK - 8 seconds invincible and faster (12 seconds once you hold 15 shards); enemies you touch flip away - and while it lasts your colours cycle RAINBOW with sparkles trailing off you, the classic invincibility shimmer. HEART CAPSULE - +1 heart, or +5 coins when your hearts are full. POWER BERRY - see SIZE FORMS above. EMBER BLOOM - the orange fire-flower (one hides in every level): it grows you BIG if you are small AND lights your fire. While the flame mark shows by your hearts, B shoots bouncing fireballs - they burn any walking enemy, even Spiky - but they bounce off bosses and sub-bosses harmlessly, and shells swallow them. One hit spends the form and the fire together.",
         "H:THE BUILDER",
         "B:The red BUILD button on the map opens the full level editor: every object, stamps, doors with rooms behind them, TEST FROM HERE playtesting, and MB1. level codes to share what you make. Press VERIFY and the game studies your level the way its own AI sees it - THE MAP SAYS whether it can be beaten, and lists what is stranded. Work-in-progress autosaves to a draft, so a dead battery never eats your build.",
         "H:AUTO CAMPAIGN",
@@ -13730,7 +14004,7 @@ public class GameView extends View {
         "Vertical movers and stacked tiers, with spring shortcuts that skip whole climbs.\nThe door room is an ENEMY ARENA, two waves: clear them and its chests spawn - a shard and a Star Spark. Until you take the chest, the arena re-arms on every run.",
         "VEX's dash chasm is 19 wide with nothing to land on: press B with no shell in reach and fly it. Leo's hover can also cross - the intro card still asks for Vex, and the dash is the honest line.\nThe far landing past the gate holds tube W1, the link back to Level 6. The cloud vault hides a shard.",
         "Gear-bot patrols (stomp them only while they move), conveyor loops, hard mixed pits. At the end: THE FORGEMASTER, 7 HP. Watch the heat gauge under his health bar - when it pulses red, be standing on a brass grate, a perch, or in the air.\nHe drops the FURNACE CHARM. The nook shard sits on the arena's right perch.",
-        "NANDO's gate: the landing plat floats 9 high across a 23-wide pit. The dash covers about 22.3 and stays level - only the double jump's arc gets up there.\nThe cloud vault hides a shard, and like every vault, plain springs and jumps reach it: vaults never ask for a specific hero.",
+        "NANDO's gate: the landing plat floats 10.5 high across a 25-wide pit. The dash covers about 24 and stays level - only the double jump's arc gets up there.\nThe cloud vault hides a shard, and like every vault, plain springs and jumps reach it: vaults never ask for a specific hero.",
         "Every aid type, dense patrols, no free rides - then the best room in the game. The door opens an ENEMY ARENA of three waves; clearing it pays the SECOND-STAR ANCHOR (one free pit rescue per run) plus a shard.\nTube W2 from Level 9 lands inside this room, if you have found it.",
         "Wide pits, saws, chargers and thin tiers - the hardest road in the game. An in-level tube pair skips the mid-tier gauntlet.\nThe cloud vault hides Zone 5's last vault shard. Leo's hover earns its keep on the wide pits.",
         "The gauntlet first, then the gate slams on KING GEAR: 9 HP, three phases. One telegraph mark means one charge; two marks mean the double charge, and only the SECOND wall stuns - the first is a scrape. Shell the gold core, stomp the flared one, wait out the dark. In Meltdown, jump the Core Slam's shockwaves and punish the EXPOSED core.\nThe cracked deck mid-arena hides a reserve shell - pound it open. Zone 5's nook shard rides his sky bridge. Die in the arena and you restart at its door: a Heart Capsule appears after your second death, a Power Berry after your third. Your Furnace Charm answers his phase-3 vents; the Anchor is banned in his arena - the fight is honest.",
@@ -14504,6 +14778,7 @@ public class GameView extends View {
         for (Block b : blocks) { if (onCam(cam, b.x, 3)) drawBlock(cv, b); }
         for (CoinP cp : coinPs) if (!cp.got && onCam(cam, cp.x, 1)) drawCoinAt(cv, cp.x, cp.y);
         for (Power pw : powers) if (!pw.got && onCam(cam, pw.x, 3)) drawPower(cv, pw);
+        if (!edit) drawFireballs(cv);   // v2.3: live fireballs ride the world pass (camera already applied by the caller)
         // v0.98: in play, icon clouds draw in their parallax layers (above).
         // The editor keeps them here at nominal world positions (WYSIWYG).
         if (edit) for (IconSpot s : spots) { if (onCam(cam, s.x - 4, 9)) drawIconSpot(cv, s); }
@@ -14687,10 +14962,36 @@ public class GameView extends View {
         }
         cv.save();
         cv.translate(-camX * C, 0);
-        if (bigT > 0) {   // v0.5 Power Berry: Pax drawn ~30% bigger, feet planted
+        // v2.3 SIZE FORMS: the whole hero (sprite, carried shell, aura)
+        // draws at the form's scale around the feet anchor — BIG = 1.0
+        // (the full 4.9-cell presence), SMALL = 0.67 — with a quick
+        // scale-pop on every grow/shrink (formPopT). Feet stay planted.
+        {
+            float formS = heroBig ? 1f : 0.67f;
+            if (formPopT > 0f) {
+                float prog = 1f - Math.max(0f, formPopT) / 0.28f;
+                formS *= 1f + 0.25f * (float) Math.sin(Math.PI * prog);
+            }
             cv.translate(hx * C, hy * C);
-            cv.scale(1.3f, 1.3f);
+            cv.scale(formS, formS);
             cv.translate(-hx * C, -hy * C);
+        }
+        // v2.3 RAINBOW STAR: while the Star Spark burns, the hero's own
+        // colours hue-cycle (the classic invincibility shimmer) — a
+        // hue-rotate filter on the sprite paint, quantised to 24 steps
+        // so the filter is only rebuilt when the hue actually moves.
+        // The filter is applied for exactly this draw and cleared right
+        // after: when starT ends, the next frame draws unfiltered.
+        if (starT > 0) {
+            int step = (int) (time * 10) % 24;
+            if (step != rainbowStep) {
+                rainbowStep = step;
+                rainbowMx.setRotate(0, step * 15f);
+                rainbowMx.setRotate(1, step * 15f);
+                rainbowMx.setRotate(2, step * 15f);
+                rainbowFilter = new android.graphics.ColorMatrixColorFilter(rainbowMx);
+            }
+            bmpPaint.setColorFilter(rainbowFilter);
         }
         // v1.2 G2 GLOW LANTERN (cosmetic half of the hook): at night, dawn
         // and dusk the lantern throws a warm pool of light around the
@@ -14702,6 +15003,7 @@ public class GameView extends View {
         }
         if (pose != null) drawHeroPose(cv, hx, hy, hFace, pose, poseH, poseDrop, tilt, squashK(), jetsInSprite);   // v1.5
         else drawHero(cv, hx, hy, hFace, frame);   // v0.96 fallback: ALL heroes render through drawHero (rendered cast)
+        if (starT > 0) bmpPaint.setColorFilter(null);   // v2.3: the rainbow never leaks into another bitmap draw
         // v0.5: a carried shell rides overhead, above the cap
         if (carrying != null) drawTurtle(cv, hx - 2.2f, hy - 4.55f, 1, 1, 0f);
         // v0.9: dash streaks trail Vex mid-dash
@@ -14980,6 +15282,15 @@ public class GameView extends View {
         rectPx(cv, cx + a - t * 0.56f, cy - t * 0.16f, t * 0.34f, t * 0.32f, tick);
         rectPx(cv, cx - t * 0.16f, cy - a + t * 0.22f, t * 0.32f, t * 0.34f, tick);
         rectPx(cv, cx - t * 0.16f, cy + a - t * 0.56f, t * 0.32f, t * 0.34f, tick);
+        // v2.3: diagonal pips at the four 45-degree points — the 8-way
+        // reads at a glance, and a live diagonal lights its pip.
+        float pipR = a * 0.74f, pipS = t * 0.30f;
+        boolean dgNE = padR && padU, dgNW = padL && padU, dgSE = padR && padD, dgSW = padL && padD;
+        float dgc = 0.7071f;
+        circlePx(cv, cx + pipR * dgc, cy - pipR * dgc, pipS, dgNE ? 0xFFFFD23F : 0xFF6E6E78);
+        circlePx(cv, cx - pipR * dgc, cy - pipR * dgc, pipS, dgNW ? 0xFFFFD23F : 0xFF6E6E78);
+        circlePx(cv, cx + pipR * dgc, cy + pipR * dgc, pipS, dgSE ? 0xFFFFD23F : 0xFF6E6E78);
+        circlePx(cv, cx - pipR * dgc, cy + pipR * dgc, pipS, dgSW ? 0xFFFFD23F : 0xFF6E6E78);
         // ---- action diamond (themed; CLASSIC keeps the US SNES purples) ----
         drawActionBtn(cv, btnXX, btnXY, btnR, false, th().btnX, setTheme == 0 ? 0xFF8F7CC9 : th().deckInk, "X", setTheme != 0);
         drawActionBtn(cv, btnYX, btnYY, btnR, false, th().btnY, setTheme == 0 ? 0xFF8F7CC9 : th().deckInk, "Y", setTheme != 0);
@@ -15314,6 +15625,11 @@ public class GameView extends View {
         "....G....", "...GGG...", "..OOOOO..", ".ORRRRRO.", "ORWRRRRRO",
         "ORRRRRRRO", "ORRRRRRRO", ".ORRRRRO.", "..OOOOO..",
     };
+    // v2.3: the EMBER BLOOM — an orange fire-flower with a hot heart.
+    static final String[] BLOOM_MAP = {
+        "..O...O..", ".OYO.OYO.", ".OYYFYYO.", "..OYFYO..", "OYFFDFFYO",
+        "..OYFYO..", ".OYYFYYO.", ".OYO.OYO.", "..O.G.O..", "....G....",
+    };
     static java.util.Map<Character, Integer> starPal() {
         java.util.Map<Character, Integer> m = new java.util.HashMap<>();
         m.put('Y', 0xFFFFD23F); m.put('L', 0xFFFFE97A); return m;
@@ -15326,17 +15642,21 @@ public class GameView extends View {
         java.util.Map<Character, Integer> m = new java.util.HashMap<>();
         m.put('O', 0xFFFF7A1C); m.put('R', 0xFFE63946); m.put('W', 0xFFFFD9B0); m.put('G', 0xFF46C93C); return m;
     }
+    static java.util.Map<Character, Integer> bloomPal() {
+        java.util.Map<Character, Integer> m = new java.util.HashMap<>();
+        m.put('O', 0xFFFF6B2C); m.put('Y', 0xFFFFB03A); m.put('F', 0xFFFFD23F); m.put('D', 0xFFFFF3C4); m.put('G', 0xFF46C93C); return m;
+    }
     /** A power-up hovering over its surface: pulsing glow + bobbing glyph.
      *  The Heart Capsule wears a silver ring so it reads as a pickup, not a HUD heart. */
     void drawPower(Canvas cv, Power pw) {
         float bob = (float) Math.sin(time * 3f + pw.x * 1.3f) * 0.22f;
         float cy = pw.y - 1.6f + bob;
-        int glowCol = pw.kind == PW_STAR ? 0x55FFD23F : pw.kind == PW_HEART ? 0x55E63946 : 0x55FF7A1C;
+        int glowCol = pw.kind == PW_STAR ? 0x55FFD23F : pw.kind == PW_HEART ? 0x55E63946 : pw.kind == PW_BLOOM ? 0x55FF6B2C : 0x55FF7A1C;
         p.setColor(glowCol); p.setStyle(Paint.Style.FILL);
         float gr = 1.8f + (float) Math.sin(time * 4f + pw.x) * 0.18f;
         tmpRf.set((pw.x - gr) * C, (cy - gr) * C, (pw.x + gr) * C, (cy + gr) * C); cv.drawOval(tmpRf, p);   // v0.99 audit: scratch rect
-        String[] map = pw.kind == PW_STAR ? STAR_MAP : pw.kind == PW_HEART ? HEART_MAP : BERRY_MAP;
-        java.util.Map<Character, Integer> pal = pw.kind == PW_STAR ? starPal() : pw.kind == PW_HEART ? heartPal() : berryPal();
+        String[] map = pw.kind == PW_STAR ? STAR_MAP : pw.kind == PW_HEART ? HEART_MAP : pw.kind == PW_BLOOM ? BLOOM_MAP : BERRY_MAP;
+        java.util.Map<Character, Integer> pal = pw.kind == PW_STAR ? starPal() : pw.kind == PW_HEART ? heartPal() : pw.kind == PW_BLOOM ? bloomPal() : berryPal();
         float u = C * 0.32f;
         drawMapSprite(cv, map, pw.x * C - map[0].length() * u / 2f, cy * C - map.length * u / 2f, u, false, pal);
         if (pw.kind == PW_HEART) {
@@ -15820,6 +16140,13 @@ public class GameView extends View {
             if (gearOwned[G_ANCHOR])
                 drawStarShape(cv, (pipX + 0.55f) * C, 2.35f * C, C * 0.58f, anchorUsed ? 0xFF3A4356 : 0xFFB388FF);
         }
+        // v2.3: the FIRE mark — a small bloom glyph rides the left end of
+        // the hearts row while the Ember Bloom burns (any mode: AUTO's
+        // fire state is worth seeing too).
+        if (firePower) {
+            float fu = C * 0.30f;
+            drawMapSprite(cv, BLOOM_MAP, (COLS - 12.9f) * C, 1.15f * C, fu, false, bloomPal());
+        }
         // v0.4 progress bar: hero position through the level, flag at the end
         float pbW = W * 0.92f, pbX = W * 0.04f, pbY = C * 5.35f, pbH = C * 0.55f;
         float pbFr = Math.max(1f, C * 0.1f);   // v0.99 size audit: progress-bar frame/ticks were raw 2px/1px
@@ -15935,9 +16262,9 @@ public class GameView extends View {
             case O_FLAG: drawFlagAt(cv, o.x, o.y); break;
             case O_START: drawStartMarker(cv, o.x, o.y); break;
             case O_COIN: drawCoinAt(cv, o.x, o.y); break;
-            case O_STAR: case O_HEART: case O_BERRY: {
+            case O_STAR: case O_HEART: case O_BERRY: case O_BLOOM: {
                 Power tpw = new Power();
-                tpw.kind = o.type == O_STAR ? PW_STAR : o.type == O_HEART ? PW_HEART : PW_BERRY;
+                tpw.kind = pwKindOf(o.type);
                 tpw.x = 1.6f; tpw.y = 3.2f;
                 drawPower(cv, tpw);
                 break;
@@ -16256,7 +16583,7 @@ public class GameView extends View {
                 case O_ENEMY: rectPx(cv, mx, gy - 5, 3, 4, 0xFFE63946); break;
                 case O_PLAT: case O_MOVING: case O_CONVEYOR: case O_STAIRS:
                     rectPx(cv, mx, edMini.top + edMini.height() * (o.y / Math.max(1f, rows)) - 2, Math.max(2.5f, o.w * sx), 3, 0xFF8A93A6); break;
-                case O_STAR: case O_HEART: case O_BERRY: rectPx(cv, mx, gy - 8, 3, 3, 0xFFFFD23F); break;
+                case O_STAR: case O_HEART: case O_BERRY: case O_BLOOM: rectPx(cv, mx, gy - 8, 3, 3, 0xFFFFD23F); break;
                 default: break;
             }
         }
