@@ -81,9 +81,9 @@ class Enemy:
     def turtle(s): return (EK_WALKER <= s.kind <= EK_WINGED) or s.kind == EK_CHARGER
 
 class Haz:
-    __slots__ = ('kind', 'x', 'y', 'w', 'phase')
-    def __init__(s, kind, x, y, w, phase=0.0):
-        s.kind, s.x, s.y, s.w, s.phase = kind, x, y, w, phase
+    __slots__ = ('kind', 'x', 'y', 'w', 'phase', 'bossHz')
+    def __init__(s, kind, x, y, w, phase=0.0, bossHz=0):
+        s.kind, s.x, s.y, s.w, s.phase, s.bossHz = kind, x, y, w, phase, bossHz
 
 class World:
     def __init__(s):
@@ -91,8 +91,34 @@ class World:
         s.hazards = []; s.enemies = []; s.climbs = []              # climbs: [x0, top, x1, bot]
         s.gates = []                                               # (kind, x0, x1)
         s.powers = []                                              # [kind, x, y, got]
+        s.coins = []                                               # [x, y, got] (v2.2-beta5)
+        s.blocks = []                                              # [x, y, used] Nexus blocks (v2.2-beta5)
+        s.boss = None                                              # boss spec dict (v2.2-beta5)
         s.bossGateX = None
         s.flagX = WW - 5.5
+
+# ---------------- bosses (v2.2-beta5: updateBoss port) ----------------
+# BOSS_CFG rows mirror GameView exactly: maxHp, bodyW, bodyH, drawH,
+# walk, charge, telegraph, stun. Row 0 is King Gear — his live numbers
+# come from the phase helpers (boss_phase), never from the row.
+BOSS_CFG = [
+    [9, 8,   7,   7.9, 3.4, 24, 0.7,  3.0],   # 0 KING GEAR
+    [5, 5.5, 5.3, 5.3, 3.0, 20, 0.8,  3.2],   # 1 BRAMBLEBACK
+    [6, 5.5, 5.3, 5.3, 4.4, 24, 0.7,  2.8],   # 2 VOLTCLAW
+    [6, 5.5, 5.3, 5.3, 5.5, 24, 0.8,  3.0],   # 3 GALEHAWK
+    [7, 5.5, 5.3, 5.3, 3.8, 26, 0.65, 2.6],   # 4 FORGEMASTER
+]
+BOSS_KG, BOSS_BRAMBLE, BOSS_VOLT, BOSS_GALE, BOSS_FORGE = range(5)
+
+class Boss:
+    __slots__ = ('present', 'active', 'dead', 'cfg', 'maxHp', 'hp', 'bodyW', 'bodyH',
+                 'x', 'vy', 'yOff', 'dir', 'st', 'stT', 'invulnT', 'cycles', 'teleN',
+                 'chargesLeft', 'tossT', 'tossN', 'tossRelT', 'slamPh', 'slamTgtX',
+                 'minionT', 'ocT', 'vineT', 'galeCycles', 'gustT', 'windForce',
+                 'windWarn', 'mastX', 'heatT', 'flareT', 'flareHit',
+                 'arenaX0', 'arenaX1', 'gateX', 'wallX')
+    def top(s): return GY - s.bodyH
+    def cx(s): return s.x + s.bodyW / 2.0
 
 # ---------------- level generation (genWide port) ----------------
 def build_level(idx):
@@ -115,6 +141,16 @@ def build_level(idx):
     SX0 = lambda i: segs[i][0]; SX1 = lambda i: segs[i][1]
     PX0 = lambda i: pits[i][0]; PX1 = lambda i: pits[i][1]
     plats = []   # (Plat, authored?) for the power-up pass (dPlats)
+    # v2.2-beta5: DETERMINISTIC coin placement (dCoins / dCoinsAbs ports +
+    # the pit-arc pass). The 55%-random plat coin lines and the random
+    # Nexus block spots ride Java's seeded Random and are NOT ported —
+    # the phone has a few more coins than the sim; documented, and it can
+    # only make the sim's collecting numbers conservative.
+    def dcoins(cx, y, n):
+        for i in range(n):
+            w.coins.append([cx + (i - (n - 1) / 2.0) * 2.0, y, False])
+    for (p0, p1) in pits:
+        dcoins((p0 + p1) / 2.0, GY - 3.6, 3)   # coin arcs over pits (genWide pass)
 
     def plat(x, y, wd, dyn=0, variant=0, cracked=False, ghost=False, authored=True):
         p = Plat(x, y, wd, dyn, variant, cracked, ghost)
@@ -166,6 +202,10 @@ def build_level(idx):
         bx = SX0(seg) + off
         plat(bx, GY - 5.5, 8); spring(bx + 2.5, GY - 5.5)
         plat(bx + 8, GY - 15.5, 10); plat(bx + 20, GY - 15.5, 9)
+        dcoins(bx + 13, GY - 16.9, 3); dcoins(bx + 24.5, GY - 16.9, 3)
+    def boss_spec(cfg, gate, ax0, ax1, home, wall, mast=-999.0):
+        w.boss = {'cfg': cfg, 'gate': gate, 'ax0': ax0, 'ax1': ax1,
+                  'home': home, 'wall': wall, 'mast': mast}
     def climb(x, h): w.climbs.append([x, GY - h, x + 3, GY])
     def gate(kind, x0, x1): w.gates.append((kind, x0, x1))
     def boss_arena(gateX, wallX):
@@ -192,6 +232,8 @@ def build_level(idx):
         enemy_seg(2, 0.3, EK_HOPPER); enemy_seg(3, 0.55, EK_CHARGER)
         a0 = SX0(3)
         boss_arena(a0 + 46, a0 + 90)
+        boss_spec(1, a0 + 46, a0 + 52, a0 + 76, a0 + 70, a0 + 90)   # BRAMBLEBACK
+        dcoins(a0 + 56.5, GY - 8.8, 3); dcoins(a0 + 73.5, GY - 8.8, 3)
         plat(a0 + 51, GY, 10); solid(a0 + 48, GY - 3); solid(a0 + 50, GY - 3); solid(a0 + 50, GY - 6)
         plat(a0 + 53, GY - 6.8, 7); solid(a0 + 86, GY - 3); solid(a0 + 83, GY - 3); solid(a0 + 83, GY - 6)
         plat(a0 + 70, GY - 6.8, 7)
@@ -202,6 +244,7 @@ def build_level(idx):
         enemy_seg(0, 0.55, EK_WALKER); enemy_seg(1, 0.75, EK_WALKER); enemy_seg(2, 0.5, EK_HOPPER)
         enemy_seg(3, 0.5, EK_BOT); enemy_seg(4, 0.4, EK_WALKER)
     elif idx == 5:
+        dcoins((PX0(2) + PX1(2)) / 2.0, GY - 6.5, 5)   # the hover line of coins
         ferry(1); haz(9, SX0(1) + 12, GY, 2); haz(9, SX0(1) + 26, GY, 2)
         plat(SX1(2) - 5, GY - 2.0, 5)
         gate(GK_HOVER, PX0(2) - 4, PX1(2) + 2)
@@ -221,10 +264,13 @@ def build_level(idx):
         enemy_seg(2, 0.5, EK_WALKER); enemy_seg(3, 0.55, EK_SPIKY)
         a0 = SX0(3)
         boss_arena(a0 + 46, a0 + 90)
+        boss_spec(2, a0 + 46, a0 + 52, a0 + 76, a0 + 70, a0 + 90)   # VOLTCLAW
+        dcoins(a0 + 56.5, GY - 8.8, 3); dcoins(a0 + 73.5, GY - 8.8, 3)
         plat(a0 + 49, GY, 12); solid(a0 + 48, GY - 3); solid(a0 + 50, GY - 3); solid(a0 + 50, GY - 6)
         plat(a0 + 53, GY - 6.8, 7); solid(a0 + 86, GY - 3); solid(a0 + 83, GY - 3); solid(a0 + 83, GY - 6)
         plat(a0 + 70, GY - 6.8, 7)
     elif idx == 8:
+        dcoins(SX0(0) + 31.5, GY - 9.6, 3)
         climb(SX0(0) + 30, 8); climb(SX0(1) + 42, 15)
         plat(SX0(1) + 42, GY - 15.0, 32)
         gate(GK_CLIMB, SX0(1) + 40, PX1(1) + 2)
@@ -252,8 +298,11 @@ def build_level(idx):
         tier(0, 0.4, 5.1, 10); tier(2, 0.4, 5.1, 9)
         haz(9, SX0(2) + 22, GY, 2)
         enemy_seg(0, 0.55, EK_WALKER); enemy_seg(2, 0.6, EK_WALKER)
+        dcoins(PX0(1) + 7, GY + 2.0, 3)
         a0 = SX0(3)
         boss_arena(a0 + 4, a0 + 48)
+        boss_spec(3, a0 + 4, a0 + 10, a0 + 34, a0 + 28, a0 + 48, mast=a0 + 23)   # GALEHAWK
+        dcoins(a0 + 16.5, GY - 8.8, 3); dcoins(a0 + 33.5, GY - 8.8, 3)
         solid(a0 + 23, GY - 3); solid(a0 + 23, GY - 6)
         solid(a0 + 8, GY - 3); solid(a0 + 10, GY - 3); solid(a0 + 10, GY - 6)
         solid(a0 + 46, GY - 3); solid(a0 + 43, GY - 3); solid(a0 + 43, GY - 6)
@@ -268,12 +317,14 @@ def build_level(idx):
         enemy_seg(0, 0.55, EK_WALKER); enemy_seg(1, 0.8, EK_WALKER); enemy_seg(2, 0.5, EK_BOT)
         enemy_seg(3, 0.55, EK_CHARGER); enemy_seg(4, 0.5, EK_WALKER)
     elif idx == 13:
+        dcoins(SX1(2) - 15.5, GY - 16.9, 3)
         mover(SX0(1) + 12, 8.0, 7, 1); mover(SX0(3) + 20, 8.0, 7, 1)
         tier(0, 0.4, 5.1, 9); tier(2, 0.3, 5.1, 10); tier(2, 0.62, 10.2, 8)
         spring(SX1(2) - 10, GY); plat(SX1(2) - 20, GY - 15.5, 9)
         enemy_seg(0, 0.55, EK_WALKER); enemy_seg(1, 0.5, EK_HOPPER); enemy_seg(2, 0.45, EK_WALKER)
         enemy_seg(3, 0.5, EK_BOT); enemy_seg(4, 0.5, EK_SPEEDER)
     elif idx == 14:
+        dcoins((PX0(1) + PX1(1)) / 2.0, GY - 3.0, 4)
         gate(GK_DASH, PX0(1) - 2, PX1(1) + 2)
         enemy((PX0(1) + PX1(1)) / 2 - 2.2, GY - 6.5, EK_WINGED, 5)
         tier(0, 0.4, 5.1, 10); tier(3, 0.4, 5.1, 9)
@@ -286,6 +337,8 @@ def build_level(idx):
         enemy_seg(0, 0.55, EK_BOT); enemy_seg(1, 0.5, EK_WALKER); enemy_seg(2, 0.55, EK_BOT)
         a0 = SX0(3)
         boss_arena(a0 + 4, a0 + 43)
+        boss_spec(4, a0 + 4, a0 + 10, a0 + 34, a0 + 28, a0 + 43)   # THE FORGEMASTER
+        dcoins(a0 + 14.5, GY - 8.8, 3); dcoins(a0 + 31.5, GY - 8.8, 3)
         solid(a0 + 6, GY - 3); solid(a0 + 8, GY - 3); solid(a0 + 8, GY - 6)
         solid(a0 + 37, GY - 3); solid(a0 + 40, GY - 3); solid(a0 + 37, GY - 6)
         plat(a0 + 11, GY - 6.8, 7); plat(a0 + 28, GY - 6.8, 7)
@@ -315,6 +368,9 @@ def build_level(idx):
         enemy_seg(0, 0.6, EK_CHARGER); enemy_seg(1, 0.5, EK_SPIKY); enemy_seg(2, 0.55, EK_BOT)
         a0 = SX0(3)
         boss_arena(a0 + 54, a0 + 104)
+        boss_spec(0, a0 + 54, a0 + 60, a0 + 94, a0 + 88, a0 + 104)   # KING GEAR
+        dcoins(a0 + 64.5, GY - 10.5, 3); dcoins(a0 + 89.5, GY - 10.5, 3)
+        dcoins(a0 + 77, GY - 15.0, 3); dcoins(a0 + 30, GY - 5.1, 4)
         solid(a0 + 56, GY - 3); solid(a0 + 58, GY - 3); solid(a0 + 58, GY - 6)
         plat(a0 + 61, GY - 8.5, 8)
         solid(a0 + 100, GY - 3); solid(a0 + 97, GY - 3); solid(a0 + 97, GY - 6)
@@ -425,6 +481,54 @@ class Sim:
         s.deaths = {'pit': 0, 'enemy': 0, 'hazard': 0}
         s.kills = 0
         s.maxX = s.hx
+        # v2.2-beta5: collecting + boss-fight bookkeeping
+        s.coinsGot = 0; s.blocksBumped = 0; s.powersGot = 0
+        s.events = []            # boss-fight event log for the fixtures
+        s.vineHits = 0; s.flareHits = 0; s.bossContactHits = 0; s.waveHits = 0
+        s.boss = None; s.bossShots = []; s.bossWaves = []
+        s.aiFails = 0; s.deathPits = []; s.hurtSpots = []; s.stuckT = 0.0
+        if s.w.boss is not None:
+            s._init_boss()
+
+    # ---------- boss setup (buildRuntime port) ----------
+    def _boss_shell(s, x, y, state):
+        e = make_enemy(x, y, EK_WALKER, 0.0, LV_SPEED[s.idx], s.w)
+        e.state = state; e.stateT = 12.0
+        s.w.enemies.append(e)
+        return e
+
+    def _init_boss(s):
+        spec = s.w.boss
+        b = Boss()
+        b.present = True; b.active = False; b.dead = False
+        b.cfg = spec['cfg']
+        row = BOSS_CFG[b.cfg]
+        b.maxHp = b.hp = int(row[0]); b.bodyW = row[1]; b.bodyH = row[2]
+        b.x = spec['home']; b.gateX = spec['gate']; b.wallX = spec['wall']
+        b.arenaX0 = spec['ax0']; b.arenaX1 = spec['ax1']; b.mastX = spec['mast']
+        b.dir = -1; b.yOff = 0.0; b.vy = 0.0; b.invulnT = 0.0
+        b.st = 0; b.stT = 0.0; b.cycles = 0; b.teleN = 0; b.chargesLeft = 0
+        b.tossT = 1.5; b.tossN = 0; b.tossRelT = 0.0
+        b.slamPh = 0; b.slamTgtX = 0.0; b.minionT = 0.0
+        b.ocT = 14.0; b.vineT = 6.0
+        b.galeCycles = 0; b.gustT = 0.0; b.windForce = 0.0; b.windWarn = False
+        b.heatT = 0.0; b.flareT = 0.0; b.flareHit = False
+        s.boss = b
+        if b.cfg == BOSS_KG:
+            a0 = b.gateX - 54.0
+            s._boss_shell(a0 + 89.5, GY - 8.5, 1)   # right-perch shell
+            s._boss_shell(a0 + 78.0, GY, 1)         # reserve nook shell
+            s.w.hazards.append(Haz(2, a0 + 68, GY - 4, 8, 0.0, bossHz=2))
+            s.w.hazards.append(Haz(2, a0 + 82, GY - 4, 8, 0.5, bossHz=2))
+            s.w.hazards.append(Haz(1, a0 + 70, GY, 2, 0.0, bossHz=3))
+            s.w.hazards.append(Haz(1, a0 + 88, GY, 2, 1.3, bossHz=3))
+        else:
+            s._boss_shell(b.arenaX1 - 2.5, GY - 6.8, 1)   # right-perch shell
+            if b.cfg == BOSS_VOLT:
+                s._boss_shell(b.arenaX0 + 4.5, GY - 6.8, 1)   # left-perch shell
+                b.tossT = 2.0
+            if b.cfg == BOSS_GALE:
+                s._boss_shell(b.arenaX0 + 6.0, GY, 0)   # the deck turtle walks the lane
         # brain-visible mirrors of the Java fields
         s.aiFails = 0; s.deathPits = []; s.hurtSpots = []
         s.stuckT = 0.0
@@ -512,8 +616,12 @@ class Sim:
         if s.hearts <= 0:
             s.aiFails += 1; s.wiped = True; s.done = True
     def contact_hurt(s, fromX, e):
-        # Gearbeard's shell guard: holding DOWN on the ground (AI never guards
-        # in this port — aiDecide never sets padD grounded except pound arming)
+        # Gearbeard's shell guard (contactHurt port): holding DOWN on the
+        # ground blocks contact damage outright — the boss brain guards
+        # Galehawk's gusts and tossed gears this way (v2.2-beta5)
+        if s.guard_on():
+            s.invT = max(s.invT, 0.35)
+            return
         s.hero_hurt(fromX, 'enemy')
     def clear_pad(s):
         s.padL = s.padR = s.padD = s.padBDown = False
@@ -692,6 +800,428 @@ class Sim:
                     o.state = 2; o.slideV = 26.0; o.dir = sh.dir
                 else:
                     s.defeat_enemy(o)
+        # v2.2-beta5: the boss branch (shellVsEnemies port) — a sliding
+        # shell hurts any boss except during the roar / death beat;
+        # airborne Galehawk passes over floor shells; a shell into
+        # Voltclaw's OVERCHARGE backfires instead of damaging.
+        b = s.boss
+        if b is not None and b.active and not b.dead and b.invulnT <= 0 \
+                and b.st not in (7, 8) and not (b.cfg == BOSS_GALE and b.yOff < -6.5):
+            for sh in s.w.enemies:
+                if sh.state != 2: continue
+                if abs((sh.x + 2.2) - b.cx()) > b.bodyW / 2 + 2.4: continue
+                if sh.surfY < GY - 10 or sh.surfY > GY + 3.5: continue
+                sh.state = 1; sh.stateT = 12.0
+                if b.cfg == BOSS_VOLT and b.st == 11: s.volt_backfire()
+                else: s.boss_hit(True)
+                break
+
+    # ---------- boss engine (updateBoss & friends, ported) ----------
+    def guard_on(s):
+        return s.hero == CH_GEAR and s.padD and s.onGround
+    def boss_phase(s):
+        b = s.boss
+        if b.cfg != 0: return 1
+        return 1 if b.hp > 6 else (2 if b.hp > 3 else 3)
+    def forge_phase(s):
+        b = s.boss
+        if b.cfg != BOSS_FORGE: return s.boss_phase()
+        return 1 if b.hp > 4 else (2 if b.hp > 2 else 3)
+    def flare_cycle(s): return 12.0 - (s.forge_phase() - 1)
+    def boss_walk_spd(s):
+        b = s.boss
+        if b.cfg != 0: return BOSS_CFG[b.cfg][4]
+        return (3.4, 4.1, 4.8)[s.boss_phase() - 1]
+    def boss_charge_spd(s):
+        b = s.boss
+        if b.cfg != 0: return BOSS_CFG[b.cfg][5]
+        return (24.0, 27.0, 30.0)[s.boss_phase() - 1]
+    def boss_tele_t(s):
+        b = s.boss
+        if b.cfg != 0: return BOSS_CFG[b.cfg][6]
+        return (0.7, 0.6, 0.55)[s.boss_phase() - 1]
+    def boss_stun_t(s):
+        b = s.boss
+        if b.cfg != 0: return BOSS_CFG[b.cfg][7]
+        return (3.0, 2.7, 2.4)[s.boss_phase() - 1]
+    def forge_grate(s, i):
+        b = s.boss
+        f0, f1 = b.gateX + 3.0, b.wallX
+        c = f0 + (f1 - f0) * (1.0 / 3.0 if i == 0 else 2.0 / 3.0)
+        return (c - 2.0, c + 2.0)
+    def boss_hz_live(s, hz):
+        if hz.bossHz == 0: return True
+        b = s.boss
+        return b is not None and b.active and not b.dead and b.st not in (7, 8) \
+            and s.boss_phase() >= hz.bossHz
+
+    def boss_trigger_check(s):
+        b = s.boss
+        if b is None or b.active or b.dead: return
+        if s.hx > b.gateX + 3:
+            b.active = True
+            for i in range(3):
+                s.w.solids.append((b.gateX, GY - 3.0 * (i + 1)))
+            b.st = 7; b.stT = 1.0   # ROAR (first-entry length; sim fights are first entries)
+            s.events.append(('trigger', b.cfg))
+
+    def boss_stun(s):
+        b = s.boss
+        b.st = 3; b.stT = s.boss_stun_t()
+        if b.cfg == BOSS_BRAMBLE: s.wilt_vines()
+        s.events.append(('stun', b.cfg))
+    def boss_wall_hit(s):
+        b = s.boss
+        b.chargesLeft -= 1
+        if b.chargesLeft > 0:
+            b.st = 9; b.stT = 0.4
+            s.events.append(('scrape', b.cfg))
+        else:
+            s.boss_stun()
+    def volt_backfire(s):
+        b = s.boss
+        b.st = 3; b.stT = 3.2; b.ocT = 14.0
+        s.events.append(('backfire', b.cfg))
+    def boss_hit(s, byShell):
+        b = s.boss
+        if b.invulnT > 0 or b.dead or b.st in (7, 8): return
+        s.events.append(('hit', byShell, b.st, b.cfg, s.boss_phase()))
+        b.hp -= 1; b.invulnT = 1.0
+        if not byShell:
+            s.hvy = -16.0; s.onGround = False
+        if b.hp <= 0:
+            b.st = 8; b.stT = 1.6; b.yOff = 0.0
+            s.events.append(('dying', b.cfg))
+            return
+        if b.cfg == 0 and b.hp in (6, 3):
+            b.st = 7; b.stT = 1.0; b.yOff = 0.0; b.vy = 0.0
+            if b.hp == 3:
+                s.spawn_minion(); b.minionT = 22.0
+            s.events.append(('phasebreak', b.hp))
+            return
+        b.st = 0; b.stT = 1.2; b.yOff = 0.0
+    def boss_die(s):
+        b = s.boss
+        b.dead = True; b.active = False
+        s.bossShots = []; s.bossWaves = []
+        s.w.solids = [sd for sd in s.w.solids if abs(sd[0] - b.wallX) >= 0.6]
+        n = 8 if b.cfg == 0 else 5
+        for i in range(n):   # the fountain lands as pickups (visual arc not modelled)
+            s.w.coins.append([b.cx() - 1 + (i - (n - 1) / 2.0) * 2.2, GY - 1.4, False])
+        s.wilt_vines()
+        s.events.append(('boss_down', b.cfg))
+    def wilt_vines(s):
+        s.w.hazards = [hz for hz in s.w.hazards if hz.kind != 4]
+    def spawn_vines(s):
+        b = s.boss
+        cracks = [b.arenaX0 + 3, b.arenaX0 + 9, b.arenaX0 + 15, b.arenaX0 + 21]
+        hcx = s.hx + 1
+        live = [hz.x for hz in s.w.hazards if hz.kind == 4]
+        cand = [c for c in cracks if all(abs(c - lx) >= 0.5 for lx in live)]
+        cand.sort(key=lambda c: abs(c + 1 - hcx))
+        for c in cand[:2]:
+            s.w.hazards.append(Haz(4, c, GY, 2, s.time))
+    def seed_hop_land(s):
+        b = s.boss
+        minionLive = any(e.kind == EK_WALKER and e.state != 5 and b.gateX < e.x < b.wallX
+                         for e in s.w.enemies)
+        if not minionLive:
+            mx = b.x + b.bodyW + 3 if s.hx < b.cx() else b.x - 8
+            mx = max(b.arenaX0 + 1, min(b.arenaX1 + b.bodyW - 5, mx))
+            e = make_enemy(mx, GY, EK_WALKER, 0.0, LV_SPEED[s.idx], s.w)
+            e.state = 0
+            s.w.enemies.append(e)
+        s.spawn_vines()
+        b.vineT = 6.0
+    def boss_drop_shells(s):
+        b = s.boss
+        live = sum(1 for e in s.w.enemies
+                   if e.state in (1, 2) and b.gateX < e.x < b.wallX + 8)
+        if live >= 4:
+            for i in range(2):
+                cx = max(b.arenaX0 + 1, min(b.arenaX1, b.x + (-5 if i == 0 else 13)))
+                s.w.coins.append([cx, GY - 2.0, False])
+            return
+        for i in range(2):
+            sx = max(b.arenaX0 + 1, b.x - 7) if i == 0 else min(b.wallX - 5, b.x + 11)
+            e = make_enemy(sx, GY, EK_WALKER, 0.0, LV_SPEED[s.idx], s.w)
+            e.state = 1; e.stateT = 12.0
+            s.w.enemies.append(e)
+    def spawn_minion(s):
+        b = s.boss
+        for e in s.w.enemies:
+            if e.kind == EK_WALKER and e.state not in (5, 7, 8) and b.gateX < e.x < b.wallX:
+                return
+        e = make_enemy(b.gateX + 16, GY - 12, EK_WALKER, 0.0, LV_SPEED[s.idx], s.w)
+        e.state = 0
+        s.w.enemies.append(e)
+    def fire_shot(s, kind):
+        b = s.boss
+        sx = b.cx() + b.dir * 2.5; sy = b.top() + 1.0
+        tx, ty, T = s.hx, s.hy - 2.2, 0.85
+        vx = (tx - sx) / T
+        vy = (ty - sy) / T - 0.5 * 62.0 * T
+        s.bossShots.append([sx, sy, vx, vy, kind])
+    def spawn_waves(s):
+        b = s.boss
+        s.bossWaves.append([b.x + 0.5, -1])
+        s.bossWaves.append([b.x + b.bodyW - 0.5, 1])
+
+    def gale_patrol(s, dt):
+        b = s.boss
+        b.yOff = -11.0 + math.sin(s.time * 1.6) * 1.5
+        b.x += b.dir * s.boss_walk_spd() * dt
+        if b.x <= b.arenaX0: b.x = b.arenaX0; b.dir = 1
+        if b.x >= b.arenaX1: b.x = b.arenaX1; b.dir = -1
+        if b.galeCycles >= 3:
+            b.galeCycles = 0; b.st = 12; b.stT = 2.6
+            s.events.append(('taunt', b.cfg))
+            return
+        if b.stT <= 0 and b.yOff <= -9.5 and abs(s.hx - b.cx()) < 17:
+            b.teleN += 1; b.st = 1; b.stT = s.boss_tele_t()
+    def gale_dive(s, dt):
+        b = s.boss
+        prevCx = b.cx()
+        b.x += b.dir * s.boss_charge_spd() * dt
+        b.yOff = min(0.0, b.yOff + 30.0 * dt)
+        mastCx = b.mastX + 1.5
+        if b.mastX > -100 and b.yOff > -6.2 and prevCx != b.cx() \
+                and (prevCx - mastCx) * (b.cx() - mastCx) <= 0:
+            b.yOff = 0.0
+            s.events.append(('crash', b.cfg))
+            s.boss_stun()
+            b.galeCycles += 1
+            return
+        if (b.dir < 0 and b.x <= b.arenaX0) or (b.dir > 0 and b.x >= b.arenaX1):
+            b.x = max(b.arenaX0, min(b.arenaX1, b.x))
+            b.galeCycles += 1
+            b.st = 13
+
+    def update_boss(s, dt):
+        b = s.boss
+        if b is None or not b.active or b.dead: return
+        if b.invulnT > 0: b.invulnT -= dt
+        ph = s.boss_phase()
+        if b.cfg == BOSS_BRAMBLE and b.st not in (3, 7, 8):
+            b.vineT -= dt
+            if b.vineT <= 0:
+                b.vineT = 6.0; s.spawn_vines()
+        s.w.hazards = [hz for hz in s.w.hazards if not (hz.kind == 4 and s.time - hz.phase > 3.0)]
+        if b.cfg == BOSS_GALE and b.st not in (7, 8):
+            cyc = b.gustT % 9.0
+            b.gustT += dt
+            cyc = b.gustT % 9.0
+            gustIdx = int(b.gustT / 9.0)
+            b.windWarn = 4.0 <= cyc < 5.0
+            b.windForce = (-9.0 if gustIdx % 2 == 0 else 9.0) if 5.0 <= cyc < 8.0 else 0.0
+        if b.cfg == BOSS_FORGE and b.st not in (7, 8):
+            if b.flareT > 0: b.flareT -= dt
+            else:
+                b.heatT += dt
+                if b.heatT >= s.flare_cycle():
+                    b.heatT = 0.0; b.flareT = 1.6; b.flareHit = False
+                    s.events.append(('flare', b.cfg))
+        if ph == 3 and b.st not in (3, 6, 7, 8):
+            b.minionT -= dt
+            if b.minionT <= 0:
+                s.spawn_minion(); b.minionT = 22.0
+        b.stT -= dt
+        st = b.st
+        if st == 7:   # ROAR
+            if b.stT <= 0: b.st = 0; b.stT = 1.2
+        elif st == 8:   # DYING
+            if b.stT <= 0: s.boss_die()
+        elif st == 0:   # walk
+            if b.cfg == BOSS_GALE:
+                s.gale_patrol(dt)
+            else:
+                if b.cfg == BOSS_FORGE and s.forge_phase() >= 2:
+                    b.tossT -= dt
+                    if b.tossT <= 0:
+                        b.st = 10; b.tossN = 1; b.tossRelT = 0.0; b.stT = 0.5
+                        return
+                b.dir = -1 if s.hx < b.cx() else 1
+                b.x += b.dir * s.boss_walk_spd() * dt
+                b.x = max(b.arenaX0, min(b.arenaX1, b.x))
+                if ph >= 2:
+                    b.tossT -= dt
+                    if b.tossT <= 0:
+                        b.st = 10; b.tossN = 2 if ph == 3 else 1; b.tossRelT = 0.0
+                        b.stT = 0.75 if ph == 3 else 0.5
+                        return
+                if b.cfg == BOSS_VOLT:
+                    b.tossT -= dt
+                    if b.tossT <= 0:
+                        b.st = 10; b.tossN = 1; b.tossRelT = 0.0; b.stT = 0.5
+                        return
+                    b.ocT -= dt
+                    if b.ocT <= 0:
+                        b.st = 11; b.stT = 4.0
+                        s.events.append(('overcharge', b.cfg))
+                        return
+                if b.stT <= 0 and abs(s.hx - b.cx()) < 17:
+                    b.teleN += 1; b.st = 1; b.stT = s.boss_tele_t()
+        elif st == 10:   # TOSS wind-up
+            if b.cfg == BOSS_VOLT:
+                b.tossRelT += dt
+                if b.tossN > 0 and b.tossRelT >= 0.3:
+                    s.fire_shot(1); b.tossN -= 1
+                if b.stT <= 0: b.st = 0; b.stT = 1.0; b.tossT = 3.0
+            else:
+                b.tossRelT += dt
+                if b.tossN > 0 and b.tossRelT >= (0.55 if (ph == 3 and b.tossN == 1) else 0.3):
+                    s.fire_shot(0); b.tossN -= 1
+                if b.stT <= 0:
+                    b.st = 0; b.stT = 1.0
+                    b.tossT = 2.6 if ph == 2 else 2.1
+                    if b.cfg == BOSS_FORGE: b.tossT = 2.8
+        elif st == 11:   # VOLTCLAW OVERCHARGE -> DISCHARGE
+            if b.stT <= 0:
+                s.spawn_waves()
+                s.events.append(('discharge', b.cfg))
+                b.st = 0; b.stT = 1.2; b.ocT = 14.0
+        elif st == 1:   # telegraph
+            if b.stT <= 0:
+                b.st = 2; b.dir = -1 if s.hx < b.cx() else 1
+                b.chargesLeft = 2 if (ph >= 2 and b.teleN % 2 == 0) else 1
+        elif st == 2:   # CHARGE / DIVE
+            if b.cfg == BOSS_GALE:
+                s.gale_dive(dt)
+            else:
+                b.x += b.dir * s.boss_charge_spd() * dt
+                if b.dir < 0 and b.x <= b.arenaX0:
+                    b.x = b.arenaX0; s.boss_wall_hit()
+                elif b.dir > 0 and b.x >= b.arenaX1:
+                    b.x = b.arenaX1; s.boss_wall_hit()
+        elif st == 9:   # SCRAPE
+            if b.stT <= 0:
+                b.dir = -b.dir; b.st = 2
+        elif st == 3:   # STUNNED — the cycle ends
+            if b.stT <= 0:
+                b.cycles += 1
+                if b.cfg == BOSS_BRAMBLE:
+                    if b.cycles % 2 == 0: b.st = 4; b.vy = -26.0
+                    else: b.st = 0; b.stT = 1.4
+                elif b.cfg == BOSS_VOLT:
+                    b.st = 0; b.stT = 1.2
+                elif b.cfg == BOSS_GALE:
+                    b.st = 13
+                elif ph == 3 and b.cycles % 3 == 0:
+                    b.st = 5; b.slamPh = 0; b.vy = -34.0
+                    b.slamTgtX = (b.arenaX0 + b.arenaX1) * 0.5 - 4.0
+                elif ph == 1 and b.cycles % 2 != 0:
+                    b.st = 0; b.stT = 1.4
+                else:
+                    b.st = 4; b.vy = -26.0   # Gear Drop hop
+        elif st == 5:   # CORE SLAM
+            if b.slamPh == 0:
+                b.vy = min(-8.0, b.vy + 62.0 * dt)
+                b.yOff += b.vy * dt
+                dx = b.slamTgtX - b.x
+                b.x += max(-10.0 * dt, min(10.0 * dt, dx))
+                if b.vy >= -8.5: b.slamPh = 1; b.stT = 0.3
+            elif b.slamPh == 1:
+                if b.stT <= 0: b.slamPh = 2; b.vy = 42.0
+            else:
+                b.yOff += b.vy * dt
+                if b.yOff >= 0:
+                    b.yOff = 0.0; b.st = 6; b.stT = 2.2   # EXPOSED
+                    s.spawn_waves()
+                    s.events.append(('exposed', b.cfg))
+        elif st == 6:   # EXPOSED
+            if b.stT <= 0: b.st = 0; b.stT = 1.2
+        elif st == 4:   # hop (Gear Drop / Seed Hop)
+            b.vy = min(40.0, b.vy + 62.0 * dt)
+            b.yOff += b.vy * dt
+            if b.yOff >= 0:
+                b.yOff = 0.0
+                if b.cfg == BOSS_BRAMBLE: s.seed_hop_land()
+                else: s.boss_drop_shells()
+                b.st = 0; b.stT = 1.4
+        elif st == 12:   # GALEHAWK TAUNT (GOLD, grounded)
+            if b.yOff < 0:
+                b.yOff = min(0.0, b.yOff + 26.0 * dt); b.stT = 2.6
+            if b.stT <= 0 and b.yOff >= 0: b.st = 13
+        elif st == 13:   # GALEHAWK RISE
+            b.yOff -= 16.0 * dt
+            if b.yOff <= -11.0:
+                b.yOff = -11.0; b.st = 0; b.stT = 0.9
+
+    def update_boss_shots(s, dt):
+        b = s.boss
+        keep = []
+        for sh in s.bossShots:
+            sh[3] += 62.0 * dt; sh[0] += sh[2] * dt; sh[1] += sh[3] * dt
+            dead = sh[1] >= GY or sh[0] < b.gateX or sh[0] > b.wallX + 3
+            if not dead and s.dashT <= 0 and s.invT <= 0:
+                dx = (s.hx + 1) - sh[0]; dy = (s.hy - 2.2) - sh[1]
+                if dx * dx + dy * dy < 5.3:
+                    if s.guard_on(): s.invT = max(s.invT, 0.35)
+                    else:
+                        h0 = s.hearts; s.hero_hurt(sh[0], 'enemy')
+                        if s.hearts < h0: s.bossContactHits += 1
+                    dead = True
+            if not dead: keep.append(sh)
+        s.bossShots = keep
+
+    def update_waves(s, dt):
+        b = s.boss
+        keep = []
+        for wv in s.bossWaves:
+            wv[0] += wv[1] * 14.0 * dt
+            if wv[0] < b.gateX + 1 or wv[0] > b.wallX - 0.5: continue
+            if s.invT <= 0 and s.hy > GY - 1.2 and abs((s.hx + 1) - wv[0]) < 1.7:
+                h0 = s.hearts; s.hero_hurt(wv[0], 'hazard')
+                if s.hearts < h0: s.waveHits += 1
+                continue
+            keep.append(wv)
+        s.bossWaves = keep
+
+    def check_boss_contact(s):
+        b = s.boss
+        if b is None or not b.active or b.dead or s.done: return
+        if b.st in (7, 8): return
+        if b.st == 5 and b.slamPh != 1: return
+        bTop = b.top() + b.yOff; bFeet = GY + b.yOff
+        if s.hx + 1.2 < b.x + 0.3 or s.hx - 1.2 > b.x + b.bodyW - 0.3: return
+        if s.hy < bTop - 0.9 or s.hy - 4.4 > bFeet + 0.3: return
+        stomp = s.fallVy > 0.5 and s.fallPrevFeet <= bTop + 1.7
+        if s.dashT > 0: return
+        if s.starT > 0: return
+        coreOpen = b.st in (3, 6) or (b.st == 5 and b.slamPh == 1)
+        if stomp:
+            if coreOpen and b.invulnT <= 0: s.boss_hit(False)
+            elif coreOpen: s.hvy = -12.0
+            elif s.guard_on(): s.invT = max(s.invT, 0.35)
+            else:
+                h0 = s.hearts; s.hero_hurt(b.cx(), 'enemy')
+                if s.hearts < h0: s.bossContactHits += 1
+            return
+        if s.guard_on():
+            if s.hx + 1 < b.cx(): s.hx = b.x - 2.05
+            else: s.hx = b.x + b.bodyW + 0.05
+            s.invT = max(s.invT, 0.35)
+            return
+        if s.invT > 0: return
+        h0 = s.hearts; s.hero_hurt(b.cx(), 'enemy')
+        if s.hearts < h0: s.bossContactHits += 1
+
+    def check_flare(s):
+        b = s.boss
+        if b is None or b.cfg != BOSS_FORGE or not b.active or b.dead: return
+        if b.flareT <= 0 or b.flareHit or s.invT > 0 or s.done: return
+        if b.st in (7, 8): return
+        if s.hero == CH_BOLT: return
+        if not s.onGround: return
+        if s.standPlat is not None and s.standPlat.y < GY - 1: return
+        if s.hx + 2.6 < b.gateX or s.hx > b.wallX: return
+        hcx = s.hx + 1.3
+        for i in (0, 1):
+            g0, g1 = s.forge_grate(i)
+            if g0 <= hcx <= g1: return
+        b.flareHit = True
+        h0 = s.hearts; s.hero_hurt(b.cx(), 'hazard')
+        if s.hearts < h0: s.flareHits += 1
 
     # ---------- hero physics (updateLevel port) ----------
     def climb_face_at(s, d):
@@ -725,6 +1255,20 @@ class Sim:
             s.dashT -= dt
             s.hvx = s.dashDir * 30.0
             if s.dashT <= 0 and s.onGround: s.dashCdT = 0.6
+        # v1.6 §2.3 WIND (updateLevel port): Galehawk's gusts push the hero
+        # past the run cap; Gearbeard's guard anchors him outright and the
+        # mast's lee shelters a grounded hero.
+        b = s.boss
+        if b is not None and b.cfg == BOSS_GALE and b.active and not b.dead \
+                and b.windForce != 0 and s.dashT <= 0:
+            sheltered = s.guard_on()
+            if not sheltered and s.onGround and b.mastX > -100:
+                lee0 = b.mastX + 3.0 if b.windForce > 0 else b.mastX - 4.5
+                lee1 = b.mastX + 7.5 if b.windForce > 0 else b.mastX
+                if lee0 <= s.hx + 1.3 <= lee1: sheltered = True
+            if not sheltered and s.hy <= GY + 0.5:
+                s.hvx += b.windForce * dt
+                s.hvx = max(-25.0, min(25.0, s.hvx))
         s.hx += s.hvx * dt
         if s.hx < 1.5: s.hx = 1.5; s.hvx = max(0.0, s.hvx)
         if s.hx > WW - 2.5: s.hx = WW - 2.5; s.hvx = min(0.0, s.hvx)
@@ -807,6 +1351,11 @@ class Sim:
             s.onGround = False; s.standPlat = None
         if s.hvy < 0:
             headY = s.hy - 4.6
+            for bl in s.w.blocks:   # v2.2-beta5: Nexus blocks (bumpBlock port)
+                if bl[0] - 1.4 < s.hx < bl[0] + 4.4 and headY <= bl[1] + 3.2 and headY > bl[1] - 1.5:
+                    if not bl[2]:
+                        bl[2] = True; s.coinsGot += 1; s.blocksBumped += 1
+                    s.hvy = 4.0; headY = s.hy - 4.6
             for (sx, sy) in s.w.solids:
                 if sx - 1.2 < s.hx < sx + 4.2 and headY <= sy + 3.2 and headY > sy - 1.2: s.hvy = 3.0
             for r in s.w.climbs:
@@ -843,6 +1392,7 @@ class Sim:
         if s.invT > 0 or s.done: return
         hL, hR, hT = s.hx - 1.2, s.hx + 1.2, s.hy - 4.4
         for hz in list(s.w.hazards):
+            if not s.boss_hz_live(hz): continue   # v1.1: phase-gated arena hazards
             if hz.kind == 0:
                 if hR > hz.x + 0.2 and hL < hz.x + hz.w - 0.2 and s.hy > hz.y - 0.95 and s.hy <= hz.y + 0.4:
                     s.hero_hurt(hz.x + hz.w / 2, 'hazard'); return
@@ -858,6 +1408,13 @@ class Sim:
                 dx = s.hx - sx; dy = (s.hy - 2.2) - sy
                 if dx * dx + dy * dy < 2.7 * 2.7:
                     s.hero_hurt(sx, 'hazard'); return
+            elif hz.kind == 4:   # v1.4 vine column: live only in its hold window
+                age = s.time - hz.phase
+                if 0.8 <= age <= 3.0 and hR > hz.x + 0.2 and hL < hz.x + hz.w - 0.2 \
+                        and s.hy > hz.y - 3.5 and s.hy <= hz.y + 0.4:
+                    h0 = s.hearts; s.hero_hurt(hz.x + hz.w / 2, 'hazard')
+                    if s.hearts < h0: s.vineHits += 1
+                    return
     def check_contacts(s):
         if s.done or s.dashT > 0: return
         if s.invT > 0 and s.starT <= 0: return
@@ -926,22 +1483,39 @@ class Sim:
         s.step_hero(dt)
         if s.done: return
         s.shell_vs_enemies()
+        for c in s.w.coins:   # v2.2-beta5: coin pickups (updateLevel port)
+            if c[2] or abs(s.hx - c[0]) >= 1.7: continue
+            if s.hy > c[1] - 3.4 and s.hy < c[1] + 1.6:
+                c[2] = True; s.coinsGot += 1
         for pw in s.w.powers:
             if pw[3] or abs(s.hx - pw[1]) > 1.9 or s.hy < pw[2] - 4.6 or s.hy > pw[2] + 1.6: continue
-            pw[3] = True
+            pw[3] = True; s.powersGot += 1
             if pw[0] == PW_STAR: s.starT = 8.0
             elif pw[0] == PW_HEART:
                 if s.hearts < 5: s.hearts += 1
             else: s.bigT = 20.0
         s.check_hazards()
         if s.done: return
+        s.check_flare()
+        if s.done: return
         s.check_contacts()
         if s.done: return
+        # v2.2-beta5: the boss sequence (bossTriggerCheck / updateBoss /
+        # checkBossContact / shots / waves — updateLevel's order)
+        if s.boss is not None:
+            s.boss_trigger_check()
+            s.update_boss(dt)
+            s.check_boss_contact()
+            if s.done: return
+            s.update_boss_shots(dt)
+            s.update_waves(dt)
+            if s.done: return
         s.maxX = max(s.maxX, s.hx)
-        if s.w.bossGateX is not None and s.hx >= s.w.bossGateX:
+        if s.boss is None and s.w.bossGateX is not None and s.hx >= s.w.bossGateX:
             s.reachedBoss = True; s.done = True; return
         if abs(s.hx - (s.w.flagX + 1)) < 1.9 and abs(s.hy - GY) < 1.4:
-            s.cleared = True; s.done = True
+            if s.boss is None or s.boss.dead:   # the flag is boss-sealed while he lives
+                s.cleared = True; s.done = True
 
 def run_attempt(idx, brain_factory, hero=None, world=None, max_seconds=180):
     sim = Sim(idx, brain_factory, hero=hero, world=world)
@@ -1006,6 +1580,8 @@ class BrainBase:
 class BrainOld(BrainBase):
     def decide(s):
         g = s.g
+        if g.boss is not None and g.boss.active and not g.boss.dead:
+            s.decide_boss(); return
         goR, goL, jump, full = True, False, False, True
         front = g.hx + 1.2
         if g.onGround:
@@ -1086,6 +1662,136 @@ class BrainOld(BrainBase):
         if jump:
             g.press_jump(); s.holdFull = full
 
+    # ---- the v1.1-v2.2-beta4 boss driver (aiBossDrive, ported as-is):
+    # the shallow teaser brain AUTO took into boss fights through beta4.
+    # It is King-Gear-shaped: stomp the open core, stage shells, dodge the
+    # charge — with per-boss rules only where v1.4/v1.6 bolted them on.
+    def decide_boss(s):
+        g = s.g; b = g.boss
+        goR = goL = jump = guard = False
+        full = True
+        bcx = b.cx()
+        coreOpen = b.st == 3 or b.st == 6 or (b.st == 5 and b.slamPh == 1)
+        if not g.onGround:
+            if coreOpen:
+                d = bcx - g.hx
+                if abs(d) > 1.2: goR = d > 0; goL = d < 0
+            g.padL = goL; g.padR = goR and not goL; g.padD = False
+            if s.holdFull and g.hvy > 3: g.release_jump()
+            return
+        for wv in g.bossWaves:
+            d = (g.hx + 1.0) - wv[0]
+            sgn = 0 if d == 0 else (1 if d > 0 else -1)
+            if sgn == wv[1] and abs(d) < 3.2: jump = True; break
+            if abs(d) < 1.2: jump = True; break
+        gearGuard = False
+        if not jump:
+            for sh in g.bossShots:
+                sx, sy, svy, svx = sh[0], sh[1], sh[3], sh[2]
+                tLand = -1.0; lx = sx
+                t = 0.05
+                while t < 1.2:
+                    svy += 62.0 * 0.05; sx += svx * 0.05; sy += svy * 0.05
+                    if sy >= GY: tLand = t; lx = sx; break
+                    t += 0.05
+                if 0 < tLand <= 0.35 and abs(lx - (g.hx + 1)) < 3:
+                    if g.hero == CH_GEAR and b.st == 2: gearGuard = True
+                    elif g.hero == CH_BOLT: jump = True; full = False
+                    else:
+                        d = (g.hx + 1) - lx
+                        goR = d > 0; goL = d < 0; jump = abs(d) < 1.2
+                    break
+        if gearGuard:
+            g.padL = False; g.padR = False; g.padD = True; return
+        flareFlee = b.cfg == BOSS_FORGE and g.hero != CH_BOLT \
+            and (b.flareT > 0 or b.heatT > g.flare_cycle() - 2)
+        flareX = 0.0
+        if flareFlee:
+            gA = g.forge_grate(0); gB = g.forge_grate(1)
+            cA = (gA[0] + gA[1]) / 2; cB = (gB[0] + gB[1]) / 2
+            flareX = cA if abs(cA - (g.hx + 1.3)) < abs(cB - (g.hx + 1.3)) else cB
+            if abs(g.hx + 1.3 - flareX) < 1.6: flareFlee = False
+        if flareFlee:
+            d = flareX - (g.hx + 1.3)
+            goR = d > 0; goL = d < 0; jump = False
+        elif not jump and coreOpen:
+            shell = None
+            for e in g.w.enemies:
+                if e.state == 1 and abs(e.surfY - GY) < 2: shell = e; break
+            if shell is not None and g.boss_phase() >= 2 and abs(shell.x - b.x) < 13:
+                scx = shell.x + 2.2
+                standX = scx - 5.4 if bcx < scx else scx + 5.4
+                d = standX - g.hx
+                if abs(d) > 1.3: goR = d > 0; goL = d < 0
+                else: goR = bcx > scx; goL = bcx < scx
+            else:
+                d = bcx - g.hx
+                if abs(d) > 2.4: goR = d > 0; goL = d < 0
+                if abs(d) < 6: jump = True
+        elif not jump and b.st == 5:
+            mid = (b.arenaX0 + b.arenaX1) / 2
+            d = g.hx - mid
+            want = mid + 10 if d >= 0 else mid - 10
+            dd = want - g.hx
+            if abs(dd) > 1.5: goR = dd > 0; goL = dd < 0
+        elif not jump and b.st in (2, 9):
+            d = g.hx - bcx
+            goR = d > 0; goL = d < 0
+            if g.hero == CH_VEX and (g.hx < b.arenaX0 + 7 or g.hx > b.arenaX1 + 1):
+                g.press_b()
+            elif abs(d) < 7:
+                jump = True
+                if g.hero == CH_BOLT: full = False
+        elif not jump:
+            onVent = False
+            if g.boss_phase() >= 3:
+                for hz in g.w.hazards:
+                    if hz.kind == 1 and hz.bossHz == 3 and (g.time + hz.phase) % 2.6 >= 2.15 \
+                            and hz.x - 2.5 < g.hx < hz.x + 3.5: onVent = True; break
+            onVine = False
+            if b.cfg == BOSS_BRAMBLE:
+                for hz in g.w.hazards:
+                    if hz.kind == 4 and g.time - hz.phase < 3.0 and hz.x - 2.5 < g.hx < hz.x + 3.5:
+                        onVine = True; break
+            minion = None
+            for e in g.w.enemies:
+                if e.kind == EK_WALKER and e.state == 0 and abs(e.surfY - GY) < 2 \
+                        and ((e.x - g.hx) > 0) == ((bcx - g.hx) > 0) and abs(e.x - g.hx) < abs(bcx - g.hx):
+                    minion = e; break
+            shell = None
+            for e in g.w.enemies:
+                if e.state == 1 and abs(e.surfY - GY) < 2: shell = e; break
+            if onVent or onVine:
+                goR = g.hx < (b.arenaX0 + b.arenaX1) / 2; goL = not goR
+            elif minion is not None:
+                d = (minion.x + 2.2) - g.hx
+                if abs(d) > 2.2: goR = d > 0; goL = d < 0
+                if abs(d) < 5.5: jump = True
+            elif shell is not None and b.st not in (1, 10):
+                scx = shell.x + 2.2
+                standX = scx - 5.4 if bcx < scx else scx + 5.4
+                d = standX - g.hx
+                if abs(d) > 1.3: goR = d > 0; goL = d < 0
+                else: goR = bcx > scx; goL = bcx < scx
+            elif b.cfg == BOSS_GALE and b.st in (0, 1):
+                mastCx = b.mastX + 1.5
+                standX = mastCx + 4 if b.cx() < mastCx else mastCx - 4
+                d = standX - g.hx
+                if abs(d) > 1.3: goR = d > 0; goL = d < 0
+            else:
+                mid = (b.arenaX0 + b.arenaX1) / 2 + 4
+                d = mid - g.hx
+                if abs(d) > 3: goR = d > 0; goL = d < 0
+                if abs(bcx - g.hx) < 6: goR = g.hx > bcx; goL = g.hx < bcx
+        if b.cfg == BOSS_GALE and b.windForce != 0 and not coreOpen:
+            if g.hero == CH_GEAR:
+                goR = False; goL = False; guard = True; jump = False
+            elif ((b.cx() - g.hx) > 0) == (b.windForce > 0):
+                goR = b.windForce > 0; goL = not goR
+        g.padL = goL; g.padR = goR and not goL; g.padD = guard
+        if jump:
+            g.press_jump(); s.holdFull = full
+
 # ---------------- NEW BRAIN (v2.2-beta4 perception brain) ----------------
 # Shared constants — GameView.java carries the same names/values; verify_ai
 # asserts them in the Java source.
@@ -1107,8 +1813,17 @@ class BrainNew(BrainBase):
     def __init__(s):
         super().__init__()
         s.landX = None      # planned landing x (gap far edge / past an enemy)
+        # v2.2-beta5: boss-brain + collecting state
+        s.bossStompX = None   # airborne steering target (a minion to stomp)
+        s.bossGoalX = None    # airborne steering target (a fetch / perch goal)
+        s.bossPerch = None    # the ledge targeted as charge shelter
+        s.detourPlat = None   # the ledge AUTO is detouring onto for loot
+        s.detourPw = None     # the power-up that justified the detour (or None)
+        s.detourT = 0.0       # detour patience (s); expiry abandons the loot
     def decide(s):
         g = s.g
+        if g.boss is not None and g.boss.active and not g.boss.dead:
+            s.decide_boss(); return
         goR, goL, jump, full = True, False, False, True
         hold = False        # deliberate wait: patrol / vent window / ferry
         front = g.hx + 1.2
@@ -1342,6 +2057,64 @@ class BrainNew(BrainBase):
                 for (sx, sy) in g.w.solids:
                     if 0.2 < sx - front < 4.2 and g.hy > sy - 0.4 and g.hy - 4.4 < sy + 3:
                         jump = True; full = False; break
+            # ---------- COLLECTING (v2.2-beta5): loot on safe ledges, Nexus blocks ----------
+            # Only when nothing above claimed the tick (survival first,
+            # greed second): AUTO gathers what a player would — coin
+            # lines and power-ups on ledges it can reach and leave
+            # safely — and leaves anything guarded or over a pit. Ground
+            # coins are collected by walking the route (physics does it).
+            if not jump and not hold:
+                if s.detourPlat is not None:
+                    s.detourT -= 0.1
+                    pl = s.detourPlat
+                    if s.detourT <= 0 or (s.detourPw is not None and s.detourPw[3]):
+                        s.detourPlat = None; s.detourPw = None
+                    elif g.standPlat is pl:
+                        goR = True; goL = False   # cross the ledge; pickups collect by touch
+                        if g.hx > pl.x + pl.w - 0.5:
+                            s.detourPlat = None; s.detourPw = None   # far edge: drop back to the route
+                    elif g.standPlat is None and abs(g.hy - GY) < 0.6:
+                        tgt = pl.x + min(2.0, pl.w / 2)
+                        d = tgt - heroCx
+                        if abs(d) > 1.0: goR = d > 0; goL = d < 0
+                        if abs(d) <= 2.2: jump = True; full = True
+                    else:
+                        s.detourPlat = None; s.detourPw = None   # knocked off course: abandon
+                if s.detourPlat is None and not jump:
+                    # a Nexus block overhead on the route: a short hop bumps it
+                    for bl in g.w.blocks:
+                        if not bl[2] and bl[0] - 0.2 < heroCx < bl[0] + 3.2 \
+                                and abs(bl[1] - (g.hy - 5.0)) < 1.6:
+                            jump = True; full = False; break
+                if s.detourPlat is None and not jump and (foe is None or foeD >= 10.0):
+                    # acquire: a power-up on a safe ledge first (a Heart
+                    # Capsule at low hearts earns a wider search), then a
+                    # coin cluster (2+ coins riding one ledge)
+                    best = None
+                    for pw in g.w.powers:
+                        if pw[3] or pw[2] >= GY - 0.6: continue
+                        d = pw[1] - heroCx
+                        rng = 22.0 if (pw[0] == PW_HEART and g.hearts < 3) else 15.0
+                        if d < -2.0 or d > rng: continue
+                        pl = None
+                        for p2 in g.w.plats:
+                            if abs(p2.y - pw[2]) < 0.8 and p2.x - 1 < pw[1] < p2.x + p2.w + 1:
+                                pl = p2; break
+                        if pl is not None and s.detour_safe(pl) and (best is None or d < best[0]):
+                            best = (d, pl, pw)
+                    if best is None:
+                        for pl in g.w.plats:
+                            if pl.dyn != 0 or pl.ghost or pl.cracked: continue
+                            n = 0
+                            for c in g.w.coins:
+                                if not c[2] and abs(c[1] - (pl.y - 1.4)) < 0.9 \
+                                        and pl.x - 1 < c[0] < pl.x + pl.w + 1: n += 1
+                            if n < 2: continue
+                            d = (pl.x + pl.w / 2) - heroCx
+                            if -2.0 < d < 15.0 and s.detour_safe(pl):
+                                best = (d, pl, None); break
+                    if best is not None:
+                        s.detourPlat = best[1]; s.detourPw = best[2]; s.detourT = 6.0
             # ---------- RECOVERY: hop, back up for a run-up, then charge ----------
             if not hold and not jump:
                 if g.stuckT > 5.5:
@@ -1389,7 +2162,11 @@ class BrainNew(BrainBase):
                     goR = True; goL = False
             # steer onto an enemy below (the stomp landing); on a leap
             # (landX well past the enemy) keep flying — never steer back
-            if g.hvy > 0:
+            if s.detourPlat is not None and g.hvy > 0 and g.hy > s.detourPlat.y - 0.5:
+                # v2.2-beta5: a loot detour in flight — aim for the ledge's middle
+                d = (s.detourPlat.x + s.detourPlat.w / 2) - (g.hx + 1.3)
+                if abs(d) > 0.9: goR = d > 0; goL = d < 0
+            elif g.hvy > 0:
                 leaping = s.landX is not None and s.landX - (g.hx + 1.3) > 3.5
                 tgt = None
                 if not leaping:
@@ -1413,32 +2190,591 @@ class BrainNew(BrainBase):
         if jump:
             g.press_jump(); s.holdFull = full
 
+    # ---- v2.2-beta5 BOSS BRAIN: fights each boss by its own state
+    # machine — damage windows, telegraphs and arena hazards read from
+    # the boss itself; the bosses are NOT retuned. When no window is
+    # open the job is survival + positioning; when one opens, commit.
+    # (The beta4 driver jump-spammed on the arena perch over a stunned
+    # Brambleback — the perch surface sits above the boss's contact
+    # band, so it landed zero hits and wiped. This brain is
+    # footing-aware: above the band it walks off the edge and DROPS.)
+    def boss_vine_threat(s, g, x):
+        """True if a live Brambleback vine column covers hero-centre x."""
+        for hz in g.w.hazards:
+            if hz.kind == 4 and g.time - hz.phase < 3.2 and hz.x - 0.8 < x < hz.x + 2.8:
+                return True
+        return False
+
+    def boss_floor_shell(s, g):
+        for e in g.w.enemies:
+            if e.state == 1 and abs(e.surfY - GY) < 2: return e
+        return None
+
+    def boss_shell_play(s, g, b, shell):
+        """(goR, goL) for the walk-in kick: stage on the far side of the
+        shell from the boss, then walk through it toward him."""
+        bcx = b.cx(); scx = shell.x + 2.2
+        standX = scx - 5.4 if bcx < scx else scx + 5.4
+        d = standX - g.hx
+        if abs(d) > 1.3: return (d > 0, d < 0)
+        return (bcx > scx, bcx < scx)
+
+    def boss_move_toward(s, g, tx, ty=None):
+        """(goR, goL, jump, full) steering to (tx, ty): hops a solid that
+        blocks the way (a full hop when the goal is well above), and
+        jumps when the goal is overhead within reach."""
+        goR = goL = jump = False; full = True
+        hcx = g.hx + 1.3
+        d = tx - hcx
+        if abs(d) > 1.2: goR = d > 0; goL = d < 0
+        front = g.hx + 1.2
+        for (sx, sy) in g.w.solids:
+            blocked = (goR and 0.2 < sx - front < 4.2) or \
+                      (goL and 0.2 < (g.hx - 1.2) - (sx + 3) < 4.2)
+            if blocked and g.hy > sy - 0.4 and g.hy - 4.4 < sy + 3:
+                jump = True
+                full = ty is not None and ty < g.hy - 3.5
+                break
+        if ty is not None and ty < g.hy - 1.0 and abs(d) < 3.0:
+            jump = True; full = True
+        return goR, goL, jump, full
+
+    def boss_ready_x(s, g, b):
+        """The ready spot: ~9.5 cells from the boss on the side with
+        room, clamped inside the arena; Brambleback's spot also steps
+        off any live vine crack."""
+        bcx = b.cx()
+        roomL = bcx - b.gateX; roomR = b.wallX - bcx
+        dist = 10.0 if b.cfg == BOSS_KG else 9.5
+        x = bcx - dist if roomL >= roomR else bcx + dist
+        x = max(b.gateX + 3.5, min(b.wallX - 5.0, x))
+        if b.cfg == BOSS_BRAMBLE and s.boss_vine_threat(g, x):
+            for cand in (x + 3.5, x - 3.5, x + 7.0, x - 7.0):
+                if b.gateX + 2 < cand < b.wallX - 3 and not s.boss_vine_threat(g, cand):
+                    x = cand; break
+        return x
+
+    def decide_boss(s):
+        g = s.g; b = g.boss
+        goR = goL = jump = guard = False
+        full = True
+        wait = False          # deliberate wait: zeroes the stall clock
+        bcx = b.cx(); hcx = g.hx + 1.3
+        coreOpen = b.st == 3 or b.st == 6 or (b.st == 5 and b.slamPh == 1)
+        aboveBand = g.hy < b.top() + b.yOff - 0.9   # over his contact band
+        # ---------- airborne: steer the fall onto the open core / target ----------
+        if not g.onGround:
+            tgt = None
+            if b.invulnT > 0.4:
+                # just hit him: clear out before he wakes — AWAY FROM
+                # THE NEAREST WALL, over his body (bounce height is in
+                # the safe band). Steering toward the gate stack gets
+                # the bounce ejected OUT of the arena by its push-out.
+                goIn = 1.0 if (bcx - b.arenaX0) <= (b.arenaX1 - bcx) else -1.0
+                tgt = hcx + 8.0 * goIn
+                # the landing must clear his SPAN's contact fringe,
+                # not just a fixed offset from wherever the stomp fell
+                if goIn > 0: tgt = max(tgt, b.x + b.bodyW + 4.5)
+                else: tgt = min(tgt, b.x - 4.5)
+                if g.hero == CH_PAX and not g.djUsed and g.hvy > -3:
+                    g.press_jump(); s.holdFull = True   # Nando's second jump rides the bounce clear
+            elif coreOpen: tgt = bcx
+            elif s.bossStompX is not None: tgt = s.bossStompX
+            elif g.hvy > 0:
+                # a foe directly in the fall path: land ON it, not beside it
+                for e in g.w.enemies:
+                    if e.state in (0, 6) and 0 < e.feetY(g.time) - g.hy < 7.5 \
+                            and abs((e.x + 2.2) - hcx) < 4.5:
+                        tgt = e.x + 2.2; break
+                if tgt is None: tgt = s.bossGoalX
+            elif s.bossGoalX is not None: tgt = s.bossGoalX
+            if g.hvy > 0:
+                # a foe whose band is BESIDE the fall (its feet above
+                # the hero's, e.g. the perch walker while he falls past
+                # its ledge) can never be stomped from below — steer
+                # the fall clear of it instead of drifting into it
+                for e in g.w.enemies:
+                    if e.state in (0, 6):
+                        fd = (e.x + 2.2) - hcx
+                        if -7.0 < e.feetY(g.time) - g.hy < -0.8 and abs(fd) < 4.0:
+                            tgt = hcx - (6.0 if fd > 0 else -6.0); break
+            if tgt is not None:
+                d = tgt - hcx
+                if abs(d) > 1.2: goR = d > 0; goL = d < 0
+            g.padL = goL; g.padR = goR and not goL; g.padD = False
+            if s.holdFull and g.hvy > 3: g.release_jump()
+            return
+        s.bossStompX = None; s.bossGoalX = None
+        if b.st not in (1, 2): s.bossPerch = None
+        # ---------- survival: shockwaves (slam landings, the discharge) ----------
+        for wv in g.bossWaves:
+            d = (g.hx + 1.0) - wv[0]
+            sgn = 0 if d == 0 else (1 if d > 0 else -1)
+            if (sgn == wv[1] and abs(d) < 3.2) or abs(d) < 1.2: jump = True; break
+        # ---------- survival: tossed gears / shards ----------
+        gearGuard = False
+        if not jump:
+            for sh in g.bossShots:
+                sx, sy, svy, svx = sh[0], sh[1], sh[3], sh[2]
+                tLand = -1.0; lx = sx; t = 0.05
+                while t < 1.2:
+                    svy += 62.0 * 0.05; sx += svx * 0.05; sy += svy * 0.05
+                    if sy >= GY: tLand = t; lx = sx; break
+                    t += 0.05
+                if 0 < tLand <= 0.35 and abs(lx - (g.hx + 1)) < 3:
+                    if g.hero == CH_GEAR and b.st == 2: gearGuard = True
+                    elif g.hero == CH_BOLT: jump = True; full = False
+                    else:
+                        d = (g.hx + 1) - lx
+                        goR = d > 0; goL = d < 0; jump = abs(d) < 1.2
+                    break
+        if gearGuard:
+            g.padL = False; g.padR = False; g.padD = True; return
+        moveSet = jump or goR or goL
+        # ---------- survival: the Forgemaster's flare — grates / perches only ----------
+        if not moveSet and b.cfg == BOSS_FORGE and g.hero != CH_BOLT \
+                and (b.flareT > 0 or b.heatT > g.flare_cycle() - 2):
+            gA = g.forge_grate(0); gB = g.forge_grate(1)
+            onGrate = (gA[0] <= hcx <= gA[1]) or (gB[0] <= hcx <= gB[1])
+            onPerch = g.standPlat is not None and g.standPlat.y < GY - 1
+            if onGrate or onPerch:
+                goR = goL = False; wait = True; moveSet = True
+            else:
+                cA = (gA[0] + gA[1]) / 2; cB = (gB[0] + gB[1]) / 2
+                tx = cA if abs(cA - hcx) < abs(cB - hcx) else cB
+                goR, goL, jump, full = s.boss_move_toward(g, tx, GY)
+                moveSet = True
+        # ---------- survival: his hop (Seed Hop / Gear Drop) rises INTO the hero ----------
+        if not moveSet and b.st == 4:
+            # the hop is vertical — he lands where he stood — but his
+            # body rises ~5.5 cells: a hero on the perch beside him can
+            # be clipped at the apex. Clear his column.
+            if abs(bcx - hcx) < b.bodyW / 2 + 3.5:
+                goR = hcx > bcx; goL = not goR; moveSet = True
+        # ---------- arena company: a patrolling foe on (or over) the hero ----------
+        # Course enemies share the arenas (a walker patrols the right
+        # perch in the Brambleback/Voltclaw arenas) — the beta5 brain's
+        # first runs ignored them and were walked into repeatedly,
+        # including mid-climb to the shelter perch. Stomp what can be
+        # stomped, leap what can't, never linger under a foe patrolling
+        # overhead. Hoisted above the charge/telegraph blocks (a foe at
+        # the hero's height is an immediate threat), but it yields to a
+        # close charge: that evade is the bigger emergency.
+        if not moveSet and not (b.st == 2 and b.cfg != BOSS_GALE and abs(bcx - hcx) < 11 and not aboveBand) \
+                and not (b.cfg == BOSS_GALE and b.st in (1, 2)):
+            for e in g.w.enemies:
+                if e.state == 2:
+                    # a loose sliding shell ricocheting in the arena:
+                    # hop its line or step off it — its side contact
+                    # hurts. (During an open-core window it is either
+                    # free damage or a later problem: never pre-empts.)
+                    d2 = (e.x + 2.2) - hcx
+                    if not coreOpen and abs(e.surfY - g.hy) < 3.2 and abs(d2) < 6.0:
+                        if abs(d2) < 2.6: goR = hcx > e.x + 2.2; goL = not goR
+                        else:
+                            s.bossGoalX = e.x + 11.0
+                            goR = d2 > 0; goL = d2 < 0; jump = True; full = True
+                        moveSet = True; break
+                    continue
+                if e.state not in (0, 6): continue
+                ef = e.feetY(g.time)
+                d = (e.x + 2.2) - hcx
+                risky = e.kind == EK_SPIKY or e.state == 6
+                if abs(ef - g.hy) <= 3.2 and abs(d) < 6.0:
+                    if risky:
+                        if abs(d) < 2.6: goR = hcx > e.x + 2.2; goL = not goR
+                        else:
+                            s.bossGoalX = e.x + 11.0
+                            goR = d > 0; goL = d < 0; jump = True; full = True
+                    else:
+                        s.bossStompX = e.x + 2.2
+                        if abs(d) > 2.2: goR = d > 0; goL = d < 0
+                        if abs(d) < 5.5: jump = True; full = True
+                    moveSet = True; break
+                if not risky and g.hy - 7.6 <= ef < g.hy - 3.2 and abs(d) < 8.0 and (
+                        (coreOpen and (d > 0) == (bcx > hcx))
+                        or (s.bossPerch is not None and abs(ef - s.bossPerch.y) < 1.6)):
+                    # a foe patrolling the perch that shields the boss
+                    # (or the perch targeted as charge shelter): clear
+                    # it first — but ONLY from near its own level: a
+                    # floor jump's feet never reach its stomp band
+                    # (apex 30.25 vs band top feetY-1.7), so jumping at
+                    # it from the floor is a trap, not a stomp
+                    if g.hy < ef + 1.5:
+                        s.bossStompX = e.x + 2.2
+                        if abs(d) > 2.2: goR = d > 0; goL = d < 0
+                        if abs(d) < 5.5: jump = True; full = True
+                        moveSet = True; break
+                if 0 <= g.hy - ef <= 5.0 and abs(d) < 5.0 and e.minX < hcx < e.maxX + 4.4:
+                    goR = hcx > e.x + 2.2; goL = not goR   # step out from under it
+                    moveSet = True; break
+        # ---------- Galehawk telegraph / dive: predict the mast crossing ----------
+        # His dive descends 30/s at 24/s across: yOff gains 1.25 per cell
+        # of travel. Crossing the mast above -6.2 CRASHES him (the stomp
+        # window); crossing below it is a flyover that decks just past
+        # the mast — the mast +/- 4 bait stands exactly in that kill lane.
+        # Crash coming: hold the far side. Anything else: run UNDER him
+        # toward the mast while he is still high (safe while yOff < -4.7).
+        if not moveSet and b.cfg == BOSS_GALE and b.st in (1, 2) and g.hy > GY - 1.0:
+            mastCx = b.mastX + 1.5
+            heading = 1 if hcx > bcx else -1
+            mastAhead = (mastCx - bcx) * heading > 0
+            crash = mastAhead and (b.yOff + 1.25 * abs(mastCx - bcx)) > -6.2
+            if crash:
+                if (hcx - mastCx) * heading > 0:
+                    wait = True; moveSet = True   # already far side: hold the bait
+                else:
+                    goR, goL, jump, full = s.boss_move_toward(g, mastCx + 4 * heading, GY)
+                    moveSet = True
+            else:
+                if abs(hcx - mastCx) > 2.0:
+                    goR, goL, jump, full = s.boss_move_toward(g, mastCx, GY)
+                    moveSet = True
+                else:
+                    wait = True; moveSet = True
+        # ---------- survival: charges and dives ----------
+        if not moveSet and b.st == 2:
+            if b.cfg == BOSS_GALE:
+                wait = True; moveSet = True   # handled above; hold otherwise
+            elif aboveBand:
+                wait = True; moveSet = True   # on a perch: he passes underneath
+            else:
+                if s.bossPerch is not None and (g.hy < GY - 0.5
+                        or abs((s.bossPerch.x + s.bossPerch.w / 2) - hcx) < 10):
+                    # the climb was the telegraph play: finish it — the
+                    # charge passes under the perch
+                    pc = s.bossPerch.x + s.bossPerch.w / 2
+                    s.bossGoalX = pc
+                    goR, goL, jump, full = s.boss_move_toward(g, pc, s.bossPerch.y)
+                else:
+                    # RUN for the wall pocket. He can only chase as far
+                    # as his wall clamp (arenaX0/arenaX1), where he stuns;
+                    # the telegraph's head start means he dies on the
+                    # wall before the gap closes. A floor hop gains
+                    # nothing — air speed equals run speed in this
+                    # engine, and landing mid-lane on a closed boss is
+                    # a hit.
+                    goR = hcx > bcx; goL = not goR
+                    if g.hero == CH_VEX and (g.hx < b.arenaX0 + 7 or g.hx > b.arenaX1 + 1):
+                        g.press_b()
+                moveSet = True
+        # ---------- telegraphs: shelter first, then RUN ----------
+        if not moveSet and b.st in (1, 9) and b.cfg != BOSS_GALE:
+            if not aboveBand:
+                gap = abs(bcx - hcx)
+                if b.st == 1:
+                    # a perch over his band is the only SURE shelter —
+                    # King Gear's floor pockets are sealed by the wall
+                    # staircases, so against him the floor has no safe
+                    # strip at all. Steps climb via move_toward's solid
+                    # hops; a perch with no steps (or the bridge mover)
+                    # is reached by the arena spring where one exists.
+                    perch = None
+                    for pl in g.w.plats:
+                        if pl.ghost or pl.cracked or pl.y > GY - 6.5: continue
+                        pc = pl.x + pl.w / 2
+                        if abs(pc - hcx) < 14 and (perch is None
+                                or abs(pc - hcx) < abs(perch.x + perch.w / 2 - hcx)):
+                            perch = pl
+                    if perch is not None:
+                        s.bossPerch = perch
+                        pc = perch.x + perch.w / 2
+                        s.bossGoalX = pc
+                        stepped = perch.dyn == 0 and any(
+                            GY - 6.5 < sy < GY - 2.0
+                            and (abs(sx + 1.5 - perch.x) < 8 or abs(sx + 1.5 - (perch.x + perch.w)) < 8)
+                            for (sx, sy) in g.w.solids)
+                        spr = None
+                        for (sx2, sy2) in g.w.springs:
+                            if abs(sy2 - GY) < 0.6: spr = sx2 + 1.5; break
+                        if not stepped and spr is not None:
+                            if abs(spr - hcx) < 2.5: jump = True; full = False   # hop onto the spring: it does the lifting
+                            else: goR, goL, jump, full = s.boss_move_toward(g, spr, GY)
+                        else:
+                            goR, goL, jump, full = s.boss_move_toward(g, pc, perch.y)
+                    else:
+                        # no perch in reach: run for the pocket — 0.8s of
+                        # telegraph running opens the gap past anything
+                        # the charge can close before his wall clamp
+                        goR = hcx > bcx; goL = not goR
+                    moveSet = True
+                elif gap < 8.0:
+                    goR = hcx > bcx; goL = not goR; moveSet = True   # scrape pause: reopen the gap
+                elif gap > 15.0:
+                    goR = bcx > hcx; goL = not goR; moveSet = True   # scrape pause: close for the stun
+        # ---------- King Gear's Core Slam: a perch if one is close, else off-centre ----------
+        if not moveSet and b.st == 5 and b.cfg == BOSS_KG:
+            mid = (b.arenaX0 + b.arenaX1) / 2
+            perch = None
+            for pl in g.w.plats:
+                if pl.ghost or pl.cracked or pl.y > GY - 7.0: continue
+                pc = pl.x + pl.w / 2
+                if abs(pc - hcx) < 11 and (perch is None
+                        or abs(pc - hcx) < abs(perch.x + perch.w / 2 - hcx)):
+                    perch = pl
+            if perch is not None:
+                s.bossGoalX = perch.x + perch.w / 2
+                goR, goL, jump, full = s.boss_move_toward(g, s.bossGoalX, perch.y)
+            else:
+                want = mid + 10 if hcx >= mid else mid - 10
+                goR, goL, jump, full = s.boss_move_toward(g, want, GY)
+            moveSet = True
+        # ---------- survival: never end a tick on a Brambleback crack ----------
+        # (Below the telegraph/charge blocks on purpose: the pocket run
+        # outranks crack avoidance — crossing a crack at full speed is a
+        # small risk, standing on one is the real danger, and the run
+        # never stands.)
+        if not moveSet and b.cfg == BOSS_BRAMBLE and s.boss_vine_threat(g, hcx):
+            best = None
+            for k in range(-12, 13):
+                cand = hcx + k * 0.5
+                if cand < b.gateX + 2 or cand > b.wallX - 3: continue
+                if not s.boss_vine_threat(g, cand) \
+                        and (best is None or abs(cand - hcx) < abs(best - hcx)):
+                    best = cand
+            if best is not None and abs(best - hcx) > 0.3:
+                goR = best > hcx; goL = best < hcx; moveSet = True
+        # ---------- just hit him: he wakes angry — be elsewhere ----------
+        if not moveSet and b.invulnT > 0 and abs(bcx - hcx) < 7.5:
+            goR = hcx > bcx; goL = not goR; moveSet = True
+        # ---------- ATTACK: the core is open — stomp it (P2+ King Gear: shell it) ----------
+        if not moveSet and coreOpen:
+            shell = s.boss_floor_shell(g)
+            if shell is not None and b.cfg == BOSS_KG and g.boss_phase() >= 2 \
+                    and abs(shell.x - b.x) < 13:
+                goR, goL = s.boss_shell_play(g, b, shell)
+            elif aboveBand and g.standPlat is not None:
+                # on a perch over his band: the stomp is a DROP — walk off
+                # the edge whose fall lands on him (not "toward his
+                # centre": from the right perch that walks off the wrong
+                # edge). Jumping in place up here lands back on the perch.
+                pl = g.standPlat
+                dropL = pl.x - 1.3; dropR = pl.x + pl.w + 1.3
+                onL = b.x - 0.9 < dropL < b.x + b.bodyW + 0.9
+                onR = b.x - 0.9 < dropR < b.x + b.bodyW + 0.9
+                if b.stT <= 0.35:
+                    pass   # the window closes before the drop lands: stay put
+                elif onL and (not onR or abs(dropL - g.hx) < abs(dropR - g.hx)): goL = True
+                elif onR: goR = True
+                else:
+                    d = bcx - hcx
+                    if abs(d) > 0.9: goR = d > 0; goL = d < 0
+            elif g.hy < GY - 1.0:
+                # elevated footing (the arena steps): walk off toward him
+                # and DROP the last step onto the core — a jump from here
+                # arcs back onto the perch that shields him (the perch
+                # surface sits above his contact band, so the fall lands
+                # on the perch, never on him)
+                d = bcx - hcx
+                if abs(d) > 0.9: goR = d > 0; goL = d < 0
+            else:
+                # the LONG DIVE: a floor jump only stomps if the
+                # x-overlap begins on the FALL (fallPrevFeet within
+                # bTop+1.7, fallVy > 0) — jump from ~10-12.5 out and
+                # the arc's fall crosses his top inside the span.
+                # Closer, the RISE enters his span first and the engine
+                # scores it a side-contact hit; the old tight arc and
+                # the point-blank hop both died that way.
+                d = bcx - g.hx
+                ad = abs(d)
+                if ad > 12.5: goR = d > 0; goL = d < 0
+                elif ad >= 9.8:
+                    if b.stT > 0.9: jump = True; full = True
+                    else: goR = d < 0; goL = d > 0   # too late to land it: step off
+                else: goR = d < 0; goL = d > 0   # too close to dive: back out, survive the wake
+            moveSet = True
+        # ---------- ATTACK: Voltclaw's OVERCHARGE — end it with a shell (backfire) ----------
+        if not moveSet and b.cfg == BOSS_VOLT and b.st == 11:
+            if g.carrying is not None:
+                if abs(bcx - hcx) < 14:
+                    if (bcx > hcx) == g.hFace: g.press_b()   # throw: backfire stun
+                    else: goR = bcx > hcx; goL = not goR
+                else:
+                    goR, goL, jump, full = s.boss_move_toward(g, bcx, GY)
+            else:
+                shell = s.boss_floor_shell(g)
+                if shell is not None:
+                    goR, goL = s.boss_shell_play(g, b, shell)
+                elif abs(bcx - hcx) < 8:
+                    goR = hcx > bcx; goL = not goR   # keep clear of the discharge
+                else: wait = True
+            moveSet = True
+        # ---------- ATTACK: Galehawk's TAUNT is GOLD — shells only, never a stomp ----------
+        if not moveSet and b.cfg == BOSS_GALE and b.st == 12:
+            shell = s.boss_floor_shell(g)
+            if shell is not None:
+                goR, goL = s.boss_shell_play(g, b, shell)
+            else:
+                turtle = None
+                for e in g.w.enemies:
+                    if e.state == 0 and abs(e.surfY - GY) < 2: turtle = e; break
+                if turtle is not None and abs((turtle.x + 2.2) - hcx) < 8:
+                    s.bossStompX = turtle.x + 2.2
+                    d = (turtle.x + 2.2) - hcx
+                    if abs(d) > 2.2: goR = d > 0; goL = d < 0
+                    if abs(d) < 5.5: jump = True; full = True
+                elif abs(bcx - hcx) < 7:
+                    goR = hcx > bcx; goL = not goR
+                else: wait = True
+            moveSet = True
+        # ---------- ATTACK: shells and minions while he walks ----------
+        if not moveSet and b.st in (0, 10) and not (b.cfg == BOSS_GALE and b.yOff < -6.5):
+            minion = None
+            for e in g.w.enemies:
+                if e.kind == EK_WALKER and e.state == 0 and abs(e.surfY - GY) < 2 \
+                        and ((e.x - g.hx) > 0) == ((bcx - g.hx) > 0) \
+                        and abs(e.x - g.hx) < abs(bcx - g.hx):
+                    minion = e; break
+            shell = s.boss_floor_shell(g)
+            if shell is not None and g.carrying is None:
+                goR, goL = s.boss_shell_play(g, b, shell); moveSet = True
+            elif minion is not None and abs((minion.x + 2.2) - hcx) < 10:
+                s.bossStompX = minion.x + 2.2
+                d = (minion.x + 2.2) - hcx
+                if abs(d) > 2.2: goR = d > 0; goL = d < 0
+                if abs(d) < 5.5: jump = True; full = True
+                moveSet = True
+        # ---------- POSITIONING: be where the next window finds him ready ----------
+        if not moveSet:
+            if b.cfg == BOSS_GALE and b.st in (0, 1, 13):
+                mastCx = b.mastX + 1.5
+                standX = mastCx + 4 if bcx < mastCx else mastCx - 4
+                goR, goL, jump, full = s.boss_move_toward(g, standX, GY)
+                if abs(standX - hcx) <= 1.2: wait = True
+            elif b.cfg == BOSS_GALE and b.st == 2:
+                wait = True   # mid-dive and no evade fired: hold the bait
+            elif b.cfg == BOSS_VOLT and b.st == 0 and g.carrying is None \
+                    and s.boss_floor_shell(g) is None:
+                # fetch a perch shell and HOLD it: the next OVERCHARGE
+                # ends in a backfire, and a walk-state throw hurts him too
+                shell = None
+                for e in g.w.enemies:
+                    if e.state == 1 and e.surfY < GY - 1.0:
+                        if shell is None or abs(e.x - g.hx) < abs(shell.x - g.hx): shell = e
+                if shell is not None:
+                    scx = shell.x + 2.2
+                    if abs(scx - hcx) < 4.2 and abs(shell.surfY - g.hy) < 3.4:
+                        g.press_b()   # pick it up
+                    else:
+                        s.bossGoalX = scx
+                        goR, goL, jump, full = s.boss_move_toward(g, scx, shell.surfY)
+                else:
+                    goR, goL, jump, full = s.boss_move_toward(g, s.boss_ready_x(g, b), GY)
+            elif b.cfg == BOSS_VOLT and g.carrying is not None and b.st == 0 and b.ocT <= 6.0:
+                wait = True   # the overcharge is coming: hold the shell for it
+            elif b.cfg != BOSS_GALE and g.carrying is not None and b.st == 0 \
+                    and abs(bcx - hcx) < 13 and (bcx > hcx) == g.hFace:
+                g.press_b()   # a carried shell thrown at his walk hurts him
+                wait = True
+            else:
+                # HOME PERCH (ground bosses): the ledge over his band is
+                # the arena's safe address — charges, vines, flares and
+                # walk contact all play out on the floor below, and he
+                # always charges TOWARD the hero, so his stun lands at
+                # the wall under the perch, in drop range. Camp it.
+                perch = None
+                if b.cfg != BOSS_GALE:
+                    for pl in g.w.plats:
+                        if pl.dyn != 0 or pl.ghost or pl.cracked or pl.y > GY - 6.5: continue
+                        pc = pl.x + pl.w / 2
+                        if perch is None or abs(pc - hcx) < abs(perch.x + perch.w / 2 - hcx):
+                            perch = pl
+                if perch is not None:
+                    s.bossPerch = perch
+                    if g.standPlat is perch:
+                        # home: hold the ledge, he comes to us — and if
+                        # the perch's own shell sits here, pick it up:
+                        # a thrown shell chips him in any state
+                        if g.carrying is None:
+                            for e in g.w.enemies:
+                                if e.state == 1 and abs(e.surfY - perch.y) < 0.6 \
+                                        and perch.x - 1 < e.x < perch.x + perch.w:
+                                    g.press_b(); break
+                        wait = True
+                    else:
+                        goR, goL, jump, full = s.boss_move_toward(g, perch.x + perch.w / 2, perch.y)
+                else:
+                    goR, goL, jump, full = s.boss_move_toward(g, s.boss_ready_x(g, b), GY)
+        # ---------- gusts: Gearbeard anchors; the rest lean in ----------
+        if b.cfg == BOSS_GALE and b.windForce != 0 and not coreOpen:
+            if g.hero == CH_GEAR:
+                goR = False; goL = False; guard = True; jump = False
+            elif ((bcx - g.hx) > 0) == (b.windForce > 0):
+                goR = b.windForce > 0; goL = not goR
+        # ---------- King Gear P3 floor vents: never end a tick on one ----------
+        if b.cfg == BOSS_KG and g.boss_phase() >= 3 and not jump:
+            for hz in g.w.hazards:
+                if hz.kind == 1 and hz.bossHz == 3 and (g.time + hz.phase) % 2.6 >= 2.15 \
+                        and hz.x - 2.5 < g.hx < hz.x + 3.5:
+                    goR = g.hx < (b.arenaX0 + b.arenaX1) / 2; goL = not goR; break
+        if wait: g.stuckT = 0.0    # a deliberate wait is not a stall
+        g.padL = goL; g.padR = goR and not goL; g.padD = guard
+        if jump:
+            g.press_jump(); s.holdFull = full
+
+    # ---- v2.2-beta5 COLLECTING: is a loot ledge safe to visit? ----
+    def detour_safe(s, pl):
+        """A ledge is worth a detour only if AUTO can get up, cross, and
+        drop back without meeting anything it cannot handle: a static
+        plat within a full jump's rise, solid ground under its middle
+        AND past its far edge for the drop back, no enemy patrolling it,
+        no spikes on it, no saw sweeping it."""
+        g = s.g
+        if pl.dyn != 0 or pl.ghost or pl.cracked: return False
+        if pl.y < g.hy - 6.6: return False        # beyond a full jump's rise
+        if pl.y > g.hy - 1.2: return False        # not a ledge above the route
+        if not g.over_ground(pl.x + pl.w / 2): return False
+        if not g.over_ground(pl.x + pl.w + 1.0): return False
+        for e in g.w.enemies:
+            if e.state in (1, 5, 7, 8): continue  # a still shell is harmless
+            ef = e.feetY(g.time)
+            if abs(ef - pl.y) < 1.6 and e.minX < pl.x + pl.w and e.maxX + 4.4 > pl.x:
+                return False
+        for hz in g.w.hazards:
+            if hz.kind == 0 and abs(hz.y - pl.y) <= 1.6 \
+                    and hz.x + hz.w > pl.x and hz.x < pl.x + pl.w: return False
+            if hz.kind == 2:
+                scx = g.saw_center_x(hz)
+                if abs((hz.y - 1.45) - (pl.y - 2.2)) < 3.0 \
+                        and pl.x - 3 < scx < pl.x + pl.w + 3: return False
+        return True
+
 # ---------------- campaign runner (AUTO rules, ported) ----------------
 def run_campaign(brain_factory, max_seconds_per_attempt=240):
     """AUTO's rules exactly: levels 1->20 in order, designed hero, 3 hearts
     per attempt, a wipeout OR an 8s no-progress stall burns the attempt,
-    5 attempts then STOP (never skip). Boss levels: the course counts as
-    traversed when the arena gate is reached (the boss driver is a
-    separate, unchanged brain). Returns a report dict."""
+    5 attempts then STOP (never skip). v2.2-beta5: boss fights are
+    MODELLED — a boss level clears only when the boss dies and the flag
+    is reached (beta4 counted the course as traversed at the gate).
+    Boss attempts get a 420s sim cap: the fights are long. Returns a
+    report dict."""
     rep = {'cleared': [], 'traversed': [], 'wall': None, 'deaths': {'pit': 0, 'enemy': 0, 'hazard': 0},
-           'attempts': 0, 'kills': 0, 'per_level': []}
+           'attempts': 0, 'kills': 0, 'per_level': [], 'boss': {},
+           'coins': 0, 'powers': 0, 'blocks': 0}
     for idx in range(20):
         ok = False; lvlDeaths = {'pit': 0, 'enemy': 0, 'hazard': 0}
+        cap = 420 if idx in BOSS_LEVELS else max_seconds_per_attempt
+        bestBossHp = None
         for attempt in range(5):
             rep['attempts'] += 1
-            sim = run_attempt(idx, brain_factory, max_seconds=max_seconds_per_attempt)
+            sim = run_attempt(idx, brain_factory, max_seconds=cap)
             for k in rep['deaths']: rep['deaths'][k] += sim.deaths[k]; lvlDeaths[k] += sim.deaths[k]
             rep['kills'] += sim.kills
+            rep['coins'] += sim.coinsGot; rep['powers'] += sim.powersGot
+            rep['blocks'] += sim.blocksBumped
+            if idx in BOSS_LEVELS and sim.boss is not None:
+                if bestBossHp is None or sim.boss.hp < bestBossHp: bestBossHp = sim.boss.hp
             # an 8s stall inside the attempt also burns it (aiThink's AUTO rule):
             # run_attempt ends on wipeout/clear; a stall shows as stuckT >= 8
-            if sim.cleared or sim.reachedBoss:
+            if sim.cleared:
                 ok = True; break
             if not sim.done:
                 break   # timed out in sim: count as a wall (honest)
+        if idx in BOSS_LEVELS:
+            rep['boss'][idx + 1] = {'dead': ok, 'bestHp': bestBossHp}
         rep['per_level'].append((idx + 1, ok, lvlDeaths))
         if ok:
-            if idx in BOSS_LEVELS: rep['traversed'].append(idx + 1)
-            else: rep['cleared'].append(idx + 1)
+            rep['cleared'].append(idx + 1)
         else:
             rep['wall'] = idx + 1
             break

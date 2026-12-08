@@ -2166,6 +2166,112 @@ read-only: its only state is view state, and it touches no gameplay
 code path. All nine harnesses pass (gen / ai / migration / enemy
 physics / gear / boot / editor / beatability / help).
 
+## v2.2-beta5 — AUTO FIGHTS BOSSES + COLLECTS (2026-12-08)
+
+Jeff's phone report, watching beta4's AUTO live: "He can't get
+through first boss" — AUTO reached Brambleback and burned its five
+attempts — "the auto needs to know the boss mechanics to fight
+them", and AUTO ignored every coin and power-up on the way. This
+build teaches the brain the fights and lets it gather. The bosses
+did not get easier: physics, enemy behaviour, level data, BOSS_CFG
+and boss behaviour are untouched, and AUTO's rules are unchanged
+(5 attempts then STOP — never skip — 45-minute cap, 1x/2x, touch
+stops, saves nothing but its best-level stat, ungeared, no
+doors/tubes/chests; loot it gathers is in-run only — the coin
+snapshot/restore rules are exactly as before). Version-name
+**2.2-beta5**, version-code **34**.
+
+**The boss brain.** `aiBossDrive` is rewritten as a per-boss
+fighter driven by the boss's actual state machine, living by the
+engine's own damage language: GOLD (a closed core) takes shells
+only, FLARED (st 3 / st 6 / the Core Slam hang) takes shells +
+stomps, DARK (st 7 / st 8) takes nothing. When no window is open
+the job is survival + positioning; when one opens, it commits.
+The old driver jump-spammed on the arena perch over a stunned
+Brambleback — the perch surface sits *above* the boss's contact
+band, so it could never stomp, landed zero hits, and wiped. The
+new brain is footing-aware: above the band it walks off the edge
+and DROPS onto the core; on the arena steps it walks off and
+drops the last step; from the floor it takes the LONG DIVE (a
+floor jump only stomps if the x-overlap begins on the fall —
+jump from ~10–12.5 cells out; the old tight arc's rise entered
+the span first and was scored a side-contact hit). Between
+windows it camps the HOME PERCH — the ledge over the boss's
+band, where charges, vines, flares and walk contact all play
+out below — and since the boss always charges *toward* the hero,
+his stun lands at the wall under the perch, in drop range.
+Post-hit, it clears out away from the nearest wall, over the
+boss's body (steering at the gate stack gets the bounce ejected
+out of the arena by the wall's push-out — a real engine quirk,
+found in simulation). Arena company is handled: the walker
+patrolling the Brambleback/Voltclaw right perch is stomped from
+its own level or steered around mid-fall, and loose sliding
+shells are hopped, never lingered beside.
+
+- **Brambleback (L4).** Camps the perch, never ends a tick on a
+  live vine crack, lets the charge die on the wall, and drops on
+  the wilt/stun — the only window a stomp counts.
+- **Voltclaw (L8).** Fetches a perch shell and HOLDS it: when the
+  OVERCHARGE comes, the shell goes in and the backfire stun is
+  pressed with a second shell. Shards are dodged by their
+  predicted landing; discharge waves are jumped; the walk is
+  chipped by thrown shells.
+- **Galehawk (L12).** Predicts the dive's mast crossing from its
+  descent rate (yOff + 1.25 per cell of travel): a crash course
+  means holding the far side of the mast as bait; anything else
+  means running *under* him while he's still high. The TAUNT is
+  GOLD — shells only, never a stomp. Gearbeard anchors the gusts
+  with his guard; the rest lean in.
+- **Forgemaster (L16).** Fights the flare cycle: while the gauge
+  warns or the flare burns, he is on a brass grate or a perch —
+  nowhere else — and attacks in the cool window. (Leo is
+  flare-immune and exempt, as ever.)
+- **King Gear (L20).** The full core language: GOLD by shell
+  only (arena shells, incl. a carried perch shell thrown at his
+  walk), FLARED by shell or stomp — from P2 a floor shell close
+  by is preferred to a stomp — DARK never attacked, the Double
+  Charge answered with the perch or the wall pocket (his floor
+  pockets are sealed by the staircases), Gear Toss arcs dodged
+  by their landing point, OFF the floor / on a perch for the
+  Core Slam, and the EXPOSED core attacked before it closes.
+
+**Collecting.** AUTO now gathers as it goes, survival first,
+greed second — the layer only runs when nothing else claimed
+the tick. Coin lines and arcs on the route are taken by walking
+them. Loot on a ledge earns a detour only if the ledge passes
+the safety proof (`aiDetourSafe`: static, within a full jump's
+rise, solid ground under its middle *and* past its far edge for
+the drop back, nothing patrolling it, no spikes on it, no saw
+sweeping it); a power-up justifies the trip first — a Heart
+Capsule at low hearts searches twice as far — then a coin
+cluster (2+ coins riding one ledge). Nexus blocks on the route
+are bumped with a short hop from beneath, as a player does.
+Anything guarded, or hanging over a pit AUTO can't cross, is
+left: no coin justifies a death. (One correction to the beta5
+brief: in this game power-ups are floating pickups, not block
+contents — blocks pay a coin. AUTO collects both, each the way
+the game actually offers it.)
+
+**Proof.** `ai_sim.py` now ports the boss engine itself (all
+five state machines, faithfully, like the physics port), and
+`verify_ai.py` runs full fights on the real seeded levels plus
+scripted fixtures for the rare mechanics (King Gear's GOLD
+shell rule, Core Slam → EXPOSED, Voltclaw's backfire) and the
+collecting fixtures. Honest simulated results, one AUTO attempt
+each: Brambleback 5→2 HP (3 hits, vine hits 0), Voltclaw 6→3–4
+(shell in his walk, backfire pressed), Galehawk 6→3 (mast
+crashes baited), Forgemaster 7→5 (flare burns taken 0), King
+Gear 9→8. The beta4 driver scored **zero** hits on Brambleback
+and died in 31s. Simulated campaign under AUTO's exact rules
+with fights modelled: L1–L3 cleared deathless (100 coins + 29
+power-ups collected on the way), wall at L4 — Brambleback keeps
+2 HP. Two honest caveats: boss HP resets every attempt, so a
+kill needs the whole fight inside one attempt's hearts; and the
+sim is deterministic while a phone run re-rolls on frame timing
+— expect attempts on the phone to vary around the sim's line,
+some better, some worse. This is simulation, not a phone
+promise: the tap-through below is the real test.
+
 ## v2.2-beta4 — SMARTER AUTO PLAY (2026-12-07)
 
 Jeff's report: AUTO "don't make it through just running out right —

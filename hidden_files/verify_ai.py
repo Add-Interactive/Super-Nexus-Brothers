@@ -424,8 +424,8 @@ else:
 # NEW brain must behave as designed; (2) source assertions tying
 # GameView.java's aiDecide to the port (same constants, same protocols).
 # Plus the campaign comparison: the new brain vs the v0.5-v2.0 brain on
-# the seeded 20, AUTO's exact rules (boss courses count as traversed at
-# the arena gate — the boss driver is unchanged and not simulated).
+# the seeded 20, AUTO's exact rules. (Beta4 counted boss courses as
+# traversed at the arena gate; beta5 models the fights — see below.)
 import os as _os
 sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
 import ai_sim as _sim
@@ -529,6 +529,176 @@ for marker in ('AI_SCAN_ENEMY', 'AI_FOE_JUMP_D', 'landingClear', 'aiFerryOverGap
 else:
     rows.append('beta4 source tie-in: GameView.java carries the ported brain (scan constants, landing-clear, ferry scan, deck routine, budgets)')
 
+# ================= v2.2-beta5: AUTO FIGHTS BOSSES + COLLECTS =================
+# The beta5 boss brain (per-boss fighter over the boss's real state
+# machine) and the collecting layer, proven on the faithful boss-engine
+# port in ai_sim.py: full fights on the real seeded levels, scripted
+# micro-fixtures for the mechanics a full fight reaches too rarely
+# (King Gear's GOLD shell rule, his Core Slam -> EXPOSED, Voltclaw's
+# backfire), and collecting fixtures on synthetic courses. Scripted
+# fixtures strip ungot Star Sparks from the world: a star blocks boss
+# contact BOTH ways in the real engine (GameView checkBossContact), so
+# it would mask the mechanic under test; the full fights keep them —
+# that first-window block on L4 is real game behaviour.
+def _fight(idx, secs=420):
+    return _sim.run_attempt(idx, _sim.BrainNew, max_seconds=secs)
+
+def _trigger_boss(idx, secs=60):
+    s = _sim.Sim(idx, _sim.BrainNew)
+    for _ in range(60 * secs):
+        s.step()
+        if s.boss is not None and s.boss.active: return s
+        if s.done: break
+    return s
+
+def _stomp_windows_ok(s):
+    # every stomp the brain ever landed was inside a real damage window
+    return all(e[2] in (3, 6) for e in s.events if e[0] == 'hit' and not e[1])
+
+# (a) BRAMBLEBACK: waits out the vine cycle on the perch, attacks only
+# in the wilt/stun window, never touches a vine, genuinely hurts him
+s = _fight(3)
+_hits = [e for e in s.events if e[0] == 'hit']
+if not (s.vineHits == 0 and len(_hits) >= 2 and _stomp_windows_ok(s) and s.boss.hp <= 3):
+    fails.append(f'beta5 boss (a) Brambleback: vineHits={s.vineHits} hits={len(_hits)} hp={s.boss.hp} events={s.events}')
+else:
+    rows.append(f'beta5 boss (a) Brambleback: {len(_hits)} hits, boss 5->{s.boss.hp} HP, vine hits 0, every stomp inside the wilt window (perch camp, drop on the wall stun)')
+# VOLTCLAW full fight: shells + stomps land, discharge never touches him
+s = _fight(7)
+_hits = [e for e in s.events if e[0] == 'hit']
+if not (len(_hits) >= 2 and s.boss.hp <= 4 and s.waveHits == 0):
+    fails.append(f'beta5 boss Voltclaw fight: hits={len(_hits)} hp={s.boss.hp} waveHits={s.waveHits} events={s.events}')
+else:
+    rows.append(f'beta5 boss Voltclaw: {len(_hits)} hits, boss 6->{s.boss.hp} HP, discharge waves taken 0')
+# VOLTCLAW scripted: a carried shell thrown into the OVERCHARGE ends it
+# in a backfire, and the brain presses the backfire stun with a shell
+s = _trigger_boss(7)
+b = s.boss
+b.st = 11; b.stT = 4.0; b.ocT = 14.0
+s.hx = b.x - 10; s.hy = GY; s.hvx = 0.0; s.onGround = True; s.standPlat = None; s.hFace = True
+_e = s._boss_shell(s.hx + 2, GY, 1); _e.state = 7; s.carrying = _e
+_bf = False
+for _ in range(60 * 10):
+    s.step()
+    if any(e[0] == 'backfire' for e in s.events): _bf = True
+    if _bf and any(e[0] == 'hit' and e[2] == 3 for e in s.events): break
+    if s.done: break
+if not (_bf and any(e[0] == 'hit' and e[2] == 3 for e in s.events) and s.waveHits == 0):
+    fails.append(f'beta5 boss Voltclaw backfire: backfire={_bf} events={s.events} waveHits={s.waveHits}')
+else:
+    rows.append('beta5 boss Voltclaw backfire: shell into the OVERCHARGE -> backfire stun, pressed with a second shell, discharge waves taken 0')
+# GALEHAWK full fight: the mast does the stunning; he is there for it
+s = _fight(11)
+_hits = [e for e in s.events if e[0] == 'hit']
+_crashes = [e for e in s.events if e[0] == 'crash']
+if not (len(_crashes) >= 1 and any(e[2] == 3 for e in _hits) and s.boss.hp <= 4):
+    fails.append(f'beta5 boss Galehawk fight: crashes={len(_crashes)} hits={_hits} hp={s.boss.hp} events={s.events}')
+else:
+    rows.append(f'beta5 boss Galehawk: {len(_crashes)} mast crashes baited from the far side, {len(_hits)} hits, boss 6->{s.boss.hp} HP (taunt treated as GOLD: shells only)')
+# FORGEMASTER full fight: the flare cycle never burns him
+s = _fight(15)
+_hits = [e for e in s.events if e[0] == 'hit']
+if not (s.flareHits == 0 and len(_hits) >= 2 and s.boss.hp <= 5):
+    fails.append(f'beta5 boss Forgemaster fight: flareHits={s.flareHits} hits={len(_hits)} hp={s.boss.hp} events={s.events}')
+else:
+    rows.append(f'beta5 boss Forgemaster: {len(_hits)} hits in the cool windows, boss 7->{s.boss.hp} HP, flare burns taken 0 (grates/perches only while it burns)')
+# (b) KING GEAR full fight: the core language holds — stomps only in
+# open states, nothing thrown at DARK (st 7), real damage done
+s = _fight(19)
+_hits = [e for e in s.events if e[0] == 'hit']
+if not (len(_hits) >= 1 and _stomp_windows_ok(s)
+        and not any(e[2] == 7 for e in _hits) and s.boss.hp <= 8):
+    fails.append(f'beta5 boss (b) King Gear fight: hits={_hits} hp={s.boss.hp} events={s.events}')
+else:
+    rows.append(f'beta5 boss (b) King Gear: {len(_hits)} hit(s), boss 9->{s.boss.hp} HP, stomps only in open states, no attack into DARK')
+# (b2) KING GEAR scripted GOLD: a closed core takes a shell, never a stomp
+s = _trigger_boss(19)
+b = s.boss
+b.st = 0; b.stT = 2.0
+s.hx = b.x - 16; s.hy = GY; s.hvx = 0.0; s.onGround = True; s.standPlat = None
+s._boss_shell(b.x - 8, GY, 1)
+for _ in range(60 * 20):
+    s.step()
+    if any(e[0] == 'hit' and e[1] for e in s.events): break
+    if s.done: break
+_gold = [e for e in s.events if e[0] == 'hit' and e[1] and e[2] not in (3, 6)]
+if not (_gold and s.hearts == 3 and _stomp_windows_ok(s)):
+    fails.append(f'beta5 boss (b2) King Gear GOLD: events={s.events} hearts={s.hearts}')
+else:
+    rows.append('beta5 boss (b2) King Gear GOLD: closed core damaged by shell only, hero untouched')
+# (b3) KING GEAR scripted Core Slam -> EXPOSED: off the floor for the
+# slam, no shockwave taken, the EXPOSED core is attacked
+s = _trigger_boss(19)
+b = s.boss
+s.starT = 0.0
+s.w.powers = [pw for pw in s.w.powers if pw[0] != _sim.PW_STAR or pw[3]]
+b.hp = 3
+b.st = 5; b.slamPh = 0; b.vy = -34.0
+b.slamTgtX = (b.arenaX0 + b.arenaX1) * 0.5 - 4.0; b.yOff = 0.0
+_offFloor = None
+for _ in range(60 * 30):
+    _prev = b.st
+    s.step()
+    if _prev == 5 and b.st == 6:
+        _offFloor = (s.hy < GY - 1.0) or (s.standPlat is not None); break
+    if s.done: break
+for _ in range(60 * 12):
+    s.step()
+    if any(e[0] == 'hit' and e[2] == 6 for e in s.events): break
+    if s.done: break
+if not (_offFloor and any(e[0] == 'hit' and e[2] == 6 for e in s.events)
+        and s.waveHits == 0 and s.hearts == 3):
+    fails.append(f'beta5 boss (b3) King Gear slam/exposed: offFloor={_offFloor} events={s.events} hearts={s.hearts} waveHits={s.waveHits}')
+else:
+    rows.append('beta5 boss (b3) King Gear: off the floor (perch) when the Core Slam lands, shockwaves taken 0, EXPOSED core stomped')
+# (c1) collecting: a coin cluster on a safe ledge is detoured for
+_w = _world([(0, 80)], 75)
+_w.plats.append(_sim.Plat(30.0, GY - 4, 10))
+for _cx in (32.0, 35.0, 38.0):
+    _w.coins.append([_cx, GY - 5.4, False])
+s, _, _ = _run_fixture(_w, _sim.CH_PAX)
+if not (s.cleared and s.coinsGot >= 2 and s.deaths['pit'] == 0 and s.hearts == 3):
+    fails.append(f'beta5 collect (c1) ledge coins: cleared={s.cleared} coins={s.coinsGot} deaths={s.deaths} hearts={s.hearts}')
+else:
+    rows.append(f'beta5 collect (c1): coin cluster on a safe ledge detoured for ({s.coinsGot}/3 taken), route resumed, flag reached')
+# (c2) collecting: coins over an uncrossable pit are left — no dive
+_w = _world([(0, 30), (52, 95)], 90)
+for _cx in (36.0, 41.0, 46.0):
+    _w.coins.append([_cx, GY - 3.6, False])
+s, _, _ = _run_fixture(_w, _sim.CH_PAX, secs=20)
+if not (not s.cleared and s.coinsGot == 0 and s.deaths['pit'] == 0):
+    fails.append(f'beta5 collect (c2) guarded pit coins: cleared={s.cleared} coins={s.coinsGot} deaths={s.deaths}')
+else:
+    rows.append('beta5 collect (c2): coins over an uncrossable pit left untouched — the no-suicide rule outranks greed')
+# (d) collecting: a Nexus block on the route is bumped for its coin and
+# a floating power-up on the route is collected by running through it
+_w = _world([(0, 80)], 75)
+_w.blocks.append([40.0, GY - 5, False])
+_w.powers.append([_sim.PW_BERRY, 55.0, GY - 1, False])
+s, _, _ = _run_fixture(_w, _sim.CH_PAX)
+if not (s.cleared and s.blocksBumped == 1 and s.powersGot == 1 and s.coinsGot >= 1):
+    fails.append(f'beta5 collect (d) block + power: cleared={s.cleared} blocks={s.blocksBumped} powers={s.powersGot} coins={s.coinsGot}')
+else:
+    rows.append('beta5 collect (d): Nexus block on the route bumped (+1 coin), floating Power Berry on the route collected')
+# beta5 campaign: boss fights MODELLED (beta4 counted boss courses as
+# traversed at the gate; that premise is retired). Honest outcome: the
+# courses fall, Brambleback is the wall — with real damage done.
+_b5 = _sim.run_campaign(_sim.BrainNew)
+if not (_b5['cleared'] == [1, 2, 3] and _b5['wall'] == 4
+        and _b5['boss'].get(4, {}).get('bestHp', 99) <= 2
+        and _b5['coins'] >= 90 and _b5['powers'] >= 20):
+    fails.append(f'beta5 campaign: cleared={_b5["cleared"]} wall={_b5["wall"]} boss={_b5["boss"]} coins={_b5["coins"]} powers={_b5["powers"]}')
+else:
+    rows.append(f'beta5 campaign (simulated, AUTO rules, fights modelled): L1-L3 cleared deathless, wall L4 — Brambleback best {_b5["boss"][4]["bestHp"]} HP left of 5; '
+                f'{_b5["coins"]} coins + {_b5["powers"]} power-ups collected on the way (boss HP resets per attempt; the sim is deterministic, a phone run re-rolls on frame timing)')
+# source tie-in: the Java boss brain + collecting layer carry the port's markers
+for marker in ('BOSS BRAIN', 'HOME PERCH', 'LONG DIVE', 'aiBossShellPlay',
+               'aiBossMoveToward', 'aiDetourSafe'):
+    if marker not in SRC:
+        fails.append(f'beta5 source tie-in missing in GameView.java: {marker!r}')
+else:
+    rows.append('beta5 source tie-in: GameView.java carries the boss brain (perch camp, long dive, shell play, boss steering) and the collecting layer (detour safety)')
+
 for r in rows:
     print(' ', r)
 if fails:
@@ -536,4 +706,4 @@ if fails:
     for f in fails:
         print('  -', f)
     sys.exit(1)
-print('verify_ai v2.2-beta4: PASS — base budget finishes all open levels; gates block base, pass for their hero; the Gear Pit fight is survivable on the AI budgets, and all four sub-boss fights are too (stuns + backfire + crash cover the approach, charges/dive are hoppable, the overcharge fits a shell fetch, the flare warning fits the grate trip); King Gear\'s P2 Gear Toss release lands inside its wind-up, and the §2.5 synergy holds (his row unchanged, no gear in his damage path); the v2.0 AUTO campaign integrity holds (seeded-only builds, latched test/demo gates, coin snapshot restored on every exit path, no progression/session writes, 5-attempt stop-never-skip wall, dt/2 substep 2x); and the beta4 brain passes all six scenario fixtures (pit / hover + no-suicide hold / ferry / stomp-or-leap / untouchable waited out / vent timed / wait-then-run-up) and beats the old brain on the simulated campaign')
+print('verify_ai v2.2-beta5: PASS — base budget finishes all open levels; gates block base, pass for their hero; the Gear Pit fight is survivable on the AI budgets, and all four sub-boss fights are too (stuns + backfire + crash cover the approach, charges/dive are hoppable, the overcharge fits a shell fetch, the flare warning fits the grate trip); King Gear\'s P2 Gear Toss release lands inside its wind-up, and the §2.5 synergy holds (his row unchanged, no gear in his damage path); the v2.0 AUTO campaign integrity holds (seeded-only builds, latched test/demo gates, coin snapshot restored on every exit path, no progression/session writes, 5-attempt stop-never-skip wall, dt/2 substep 2x); the beta4 brain passes all six scenario fixtures (pit / hover + no-suicide hold / ferry / stomp-or-leap / untouchable waited out / vent timed / wait-then-run-up) and beats the old brain on the simulated campaign; and the beta5 boss brain genuinely fights all five bosses on the modelled engine (Brambleback vine discipline + wilt-window stomps, Voltclaw backfire pressed, Galehawk mast crashes baited, Forgemaster flare never taken, King Gear core language: GOLD by shell only, DARK never attacked, off the floor for the Core Slam, EXPOSED stomped) while the collecting layer takes safe ledge coins and route blocks/power-ups and leaves guarded-pit coins — simulated campaign walls honestly at L4 with Brambleback at 2 HP')

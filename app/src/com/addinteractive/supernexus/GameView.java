@@ -120,7 +120,7 @@ import java.util.Set;
 public class GameView extends View {
     // ---------- screens ----------
     static final int S_LOAD = 0, S_MAP = 1, S_LEVEL = 2, S_EDIT = 3;
-    static final String BUILD_VERSION = "2.2-beta4";   // v2.2: shown in Settings + HELP > ABOUT (build.sh stamps the same string)
+    static final String BUILD_VERSION = "2.2-beta5";   // v2.2: shown in Settings + HELP > ABOUT (build.sh stamps the same string)
     int screen = S_LOAD;
     float loadT = 0f;   // v0.6: start-screen clock (was the load timer; the start screen no longer auto-advances)
     static final String[] TIPS = {
@@ -383,6 +383,12 @@ public class GameView extends View {
     int aiCoinsSave = 0;           // coin snapshot taken when a demo session starts
     float aiThinkT = 0f, aiStuckT = 0f, aiLastX = -999f, aiSampleT = 0f;
     boolean aiHoldFull = false;    // current jump should be a full (held) jump
+    // ---------- v2.2-beta5: boss-brain + collecting state (mirrors BrainNew) ----------
+    float aiBossStompX = -9999f, aiBossGoalX = -9999f;   // airborne steering targets (-9999 = none)
+    Plat aiBossPerch = null;          // the ledge targeted as charge shelter / home perch
+    Plat aiDetourPlat = null;         // the ledge AUTO is detouring onto for loot
+    Power aiDetourPw = null;          // the power-up that justified the detour (or null)
+    float aiDetourT = 0f;             // detour patience (s); expiry abandons the loot
     // ---------- v2.2-beta4 SMARTER AUTO PLAY ----------
     // Perception constants for the rewritten aiDecide (mirrored by
     // BrainNew in hidden_files/ai_sim.py; verify_ai.py asserts them and
@@ -7754,43 +7760,182 @@ public class GameView extends View {
         for (Gate g : gates) if (hx > g.x0 - ahead && hx < g.x1) return g;
         return null;
     }
-    /** v0.9: the AI fights KING GEAR simply — stomp him while he's stunned,
-     *  kick his own dropped shells at him while he walks, dodge the charge. */
-    /** v1.1 (BOSS_DESIGN §6.5): the phase-aware teaser brain. st 3 (stun)
-     *  and st 6 (exposed) are ONE concept — "core open" — plus the slam hang.
-     *  It never approaches during the SCRAPE (only a real stun opens him),
-     *  stages shells over stomping from P2, dodges tossed gears by their
-     *  projected landing, jumps the slam shockwave, and plays each hero's
-     *  own answer (Bolt hovers charges, Vex dashes when cornered,
-     *  Gearbeard guards gears he can't jump clear of). */
+    // ================= v2.2-beta5 BOSS BRAIN =================
+    // AUTO fights each boss by its own state machine — damage windows,
+    // telegraphs and arena hazards read from the boss itself; the bosses
+    // are NOT retuned. When no window is open the job is survival +
+    // positioning (be where the next window finds him ready, shell in
+    // hand for King Gear); when one opens, commit. The core language is
+    // the engine's own: GOLD (closed) takes shells only, FLARED (st 3 /
+    // st 6 / the slam hang) takes shells + stomps, DARK (st 7 / st 8)
+    // takes nothing. The beta4 driver jump-spammed on the arena perch
+    // over a stunned Brambleback — the perch surface sits above the
+    // boss's contact band, so it landed zero hits and wiped; this brain
+    // is footing-aware: above the band it walks off the edge and DROPS,
+    // and from the floor it takes the LONG DIVE (a jump only stomps if
+    // the x-overlap begins on the fall). Mirrored by BrainNew's
+    // decide_boss in hidden_files/ai_sim.py; verify_ai.py proves the
+    // port on full fights + scripted fixtures.
+    boolean aiBossVineThreat(float x) {
+        for (Haz hz : hazards)
+            if (hz.kind == 4 && time - hz.phase < 3.2f && hz.x - 0.8f < x && x < hz.x + 2.8f) return true;
+        return false;
+    }
+    Enemy aiBossFloorShell() {
+        for (Enemy e : enemies) if (e.state == 1 && Math.abs(e.surfY - groundY) < 2f) return e;
+        return null;
+    }
+    /** The walk-in kick as a direction: stage on the far side of the
+     *  shell from the boss, then walk through it toward him. */
+    int aiBossShellPlay(Enemy shell) {
+        float bcx = boss.cx();
+        float scx = shell.x + 2.2f;
+        float standX = bcx < scx ? scx - 5.4f : scx + 5.4f;
+        float d = standX - hx;
+        if (Math.abs(d) > 1.3f) return d > 0 ? 1 : -1;
+        return bcx > scx ? 1 : -1;
+    }
+    final boolean[] aiMoveTmp = new boolean[4];   // goR, goL, jump, full
+    /** Steering to (tx, ty), written into aiMoveTmp: hops a solid that
+     *  blocks the way (a full hop when the goal is well above), and
+     *  jumps when the goal is overhead within reach. */
+    void aiBossMoveToward(float tx, float ty) {
+        boolean goR = false, goL = false, jump = false, full = true;
+        float hcx = hx + 1.3f;
+        float d = tx - hcx;
+        if (Math.abs(d) > 1.2f) { goR = d > 0; goL = d < 0; }
+        float front = hx + 1.2f;
+        for (Solid sd : solids) {
+            boolean blocked = (goR && sd.x - front > 0.2f && sd.x - front < 4.2f)
+                    || (goL && (hx - 1.2f) - (sd.x + 3f) > 0.2f && (hx - 1.2f) - (sd.x + 3f) < 4.2f);
+            if (blocked && hy > sd.y - 0.4f && hy - 4.4f < sd.y + 3f) {
+                jump = true;
+                full = ty < hy - 3.5f;
+                break;
+            }
+        }
+        if (ty < hy - 1.0f && Math.abs(d) < 3.0f) { jump = true; full = true; }
+        aiMoveTmp[0] = goR; aiMoveTmp[1] = goL; aiMoveTmp[2] = jump; aiMoveTmp[3] = full;
+    }
+    /** The ready spot: ~9.5 cells from the boss on the side with room,
+     *  clamped inside the arena; Brambleback's spot also steps off any
+     *  live vine crack. */
+    float aiBossReadyX() {
+        float bcx = boss.cx();
+        float roomL = bcx - boss.gateX, roomR = boss.wallX - bcx;
+        float dist = boss.cfg == BOSS_KG ? 10f : 9.5f;
+        float x = roomL >= roomR ? bcx - dist : bcx + dist;
+        x = Math.max(boss.gateX + 3.5f, Math.min(boss.wallX - 5f, x));
+        if (boss.cfg == BOSS_BRAMBLE && aiBossVineThreat(x)) {
+            float[] cands = {x + 3.5f, x - 3.5f, x + 7f, x - 7f};
+            for (float cand : cands) {
+                if (cand > boss.gateX + 2f && cand < boss.wallX - 3f && !aiBossVineThreat(cand)) { x = cand; break; }
+            }
+        }
+        return x;
+    }
+    /** v2.2-beta5 COLLECTING: is a loot ledge safe to visit? A ledge is
+     *  worth a detour only if AUTO can get up, cross, and drop back
+     *  without meeting anything it cannot handle: a static plat within
+     *  a full jump's rise, solid ground under its middle AND past its
+     *  far edge for the drop back, no enemy patrolling it, no spikes on
+     *  it, no saw sweeping it. */
+    boolean aiDetourSafe(Plat pl) {
+        if (pl.dyn != 0 || pl.ghost || pl.cracked) return false;
+        if (pl.y < hy - 6.6f) return false;        // beyond a full jump's rise
+        if (pl.y > hy - 1.2f) return false;        // not a ledge above the route
+        if (!overGround(pl.x + pl.w / 2f)) return false;
+        if (!overGround(pl.x + pl.w + 1.0f)) return false;
+        for (Enemy e : enemies) {
+            if (e.state == 1 || e.state == 5 || e.state == 7 || e.state == 8) continue;   // a still shell is harmless
+            float ef = e.feetY(time);
+            if (Math.abs(ef - pl.y) < 1.6f && e.minX < pl.x + pl.w && e.maxX + 4.4f > pl.x) return false;
+        }
+        for (Haz hz : hazards) {
+            if (hz.kind == 0 && Math.abs(hz.y - pl.y) <= 1.6f && hz.x + hz.w > pl.x && hz.x < pl.x + pl.w) return false;
+            if (hz.kind == 2) {
+                float scx = sawCenterX(hz);
+                if (Math.abs((hz.y - 1.45f) - (pl.y - 2.2f)) < 3.0f && scx > pl.x - 3f && scx < pl.x + pl.w + 3f) return false;
+            }
+        }
+        return true;
+    }
+
     void aiBossDrive() {
         boolean goR = false, goL = false, jump = false, full = true, guard = false;
+        boolean wait = false;          // deliberate wait: zeroes the stall clock
         float bcx = boss.cx();
+        float hcx = hx + 1.3f;
         boolean coreOpen = boss.st == 3 || boss.st == 6 || (boss.st == 5 && boss.slamPh == 1);
+        boolean aboveBand = hy < boss.top() + boss.yOff - 0.9f;   // over his contact band
+        // ---------- airborne: steer the fall onto the open core / target ----------
         if (!hOnGround) {
-            if (coreOpen) {   // falling onto an open core: steer onto him
-                float d = bcx - hx;
+            float tgt = -9999f;
+            if (boss.invulnT > 0.4f) {
+                // just hit him: clear out before he wakes — AWAY FROM
+                // THE NEAREST WALL, over his body (bounce height is in
+                // the safe band). Steering toward the gate stack gets
+                // the bounce ejected OUT of the arena by its push-out.
+                float goIn = (bcx - boss.arenaX0) <= (boss.arenaX1 - bcx) ? 1f : -1f;
+                tgt = hcx + 8f * goIn;
+                // the landing must clear his SPAN's contact fringe,
+                // not just a fixed offset from wherever the stomp fell
+                if (goIn > 0) tgt = Math.max(tgt, boss.x + boss.bodyW + 4.5f);
+                else tgt = Math.min(tgt, boss.x - 4.5f);
+                if (heroChar == CH_PAX && !djUsed && hvy > -3f) {
+                    pressJump(); aiHoldFull = true;   // Nando's second jump rides the bounce clear
+                }
+            } else if (coreOpen) tgt = bcx;
+            else if (aiBossStompX > -999f) tgt = aiBossStompX;
+            else if (hvy > 0f) {
+                // a foe directly in the fall path: land ON it, not beside it
+                for (Enemy e : enemies) {
+                    float ef = e.feetY(time);
+                    if ((e.state == 0 || e.state == 6) && ef - hy > 0f && ef - hy < 7.5f
+                            && Math.abs((e.x + 2.2f) - hcx) < 4.5f) { tgt = e.x + 2.2f; break; }
+                }
+                if (tgt <= -9999f) tgt = aiBossGoalX;
+            } else if (aiBossGoalX > -999f) tgt = aiBossGoalX;
+            if (hvy > 0f) {
+                // a foe whose band is BESIDE the fall (its feet above
+                // the hero's, e.g. the perch walker while he falls past
+                // its ledge) can never be stomped from below — steer
+                // the fall clear of it instead of drifting into it
+                for (Enemy e : enemies) {
+                    if (e.state == 0 || e.state == 6) {
+                        float fd = (e.x + 2.2f) - hcx;
+                        float ef = e.feetY(time);
+                        if (ef - hy > -7f && ef - hy < -0.8f && Math.abs(fd) < 4f) {
+                            tgt = hcx - (fd > 0 ? 6f : -6f); break;
+                        }
+                    }
+                }
+            }
+            if (tgt > -999f) {
+                float d = tgt - hcx;
                 if (Math.abs(d) > 1.2f) { goR = d > 0; goL = d < 0; }
             }
             padL = goL; padR = goR && !goL; padD = false;
             if (aiHoldFull && hvy > 3f) releaseJump();
             return;
         }
-        // --- survival first: the slam shockwave (jump it as the front nears) ---
+        aiBossStompX = -9999f; aiBossGoalX = -9999f;
+        if (boss.st != 1 && boss.st != 2) aiBossPerch = null;
+        // ---------- survival: shockwaves (slam landings, the discharge) ----------
         for (Wave w : bossWaves) {
             float d = (hx + 1f) - w.x;
-            if (Math.signum(d) == w.dir && Math.abs(d) < 3.2f) { jump = true; break; }   // front approaching, close
-            if (Math.abs(d) < 1.2f) { jump = true; break; }
+            float sgn = d == 0f ? 0f : (d > 0 ? 1f : -1f);
+            if ((sgn == w.dir && Math.abs(d) < 3.2f) || Math.abs(d) < 1.2f) { jump = true; break; }
         }
-        // --- tossed gears: dodge the projected landing (§6.5) ---
+        // ---------- survival: tossed gears / shards ----------
         boolean gearGuard = false;
-        if (!jump) for (BossShot s : bossShots) {
-            float sx = s.x, sy = s.y, svy = s.vy, tLand = -1f, lx = sx;
+        if (!jump) for (BossShot sh : bossShots) {
+            float sx = sh.x, sy = sh.y, svy = sh.vy, svx = sh.vx, tLand = -1f, lx = sx;
             for (float t = 0.05f; t < 1.2f; t += 0.05f) {   // step the arc to the floor
-                svy += 62f * 0.05f; sx += s.vx * 0.05f; sy += svy * 0.05f;
+                svy += 62f * 0.05f; sx += svx * 0.05f; sy += svy * 0.05f;
                 if (sy >= groundY) { tLand = t; lx = sx; break; }
             }
-            if (tLand > 0 && tLand <= 0.35f && Math.abs(lx - (hx + 1f)) < 3f) {
+            if (tLand > 0f && tLand <= 0.35f && Math.abs(lx - (hx + 1f)) < 3f) {
                 if (heroChar == CH_GEAR && boss.st == 2) gearGuard = true;   // a jump would land in the charge lane: GUARD it
                 else if (heroChar == CH_BOLT) { jump = true; full = false; }   // hover out of the spot
                 else { float d = (hx + 1f) - lx; goR = d > 0; goL = d < 0; jump = Math.abs(d) < 1.2f; }
@@ -7798,106 +7943,467 @@ public class GameView extends View {
             }
         }
         if (gearGuard) { padL = false; padR = false; padD = true; return; }
-        // v1.6 §2.4: the Forgemaster's whistle — when the gauge pulses
-        // (last 2s) or the flare burns, be ON a grate (Leo is vent-immune
-        // and exempt). Never start a stomp approach during the warning.
-        boolean flareFlee = boss.cfg == BOSS_FORGE && heroChar != CH_BOLT
-                && (boss.flareT > 0f || boss.heatT > flareCycle() - 2f);
-        float flareX = 0f;
-        if (flareFlee) {
+        boolean moveSet = jump || goR || goL;
+        // ---------- survival: the Forgemaster's flare — grates / perches only ----------
+        if (!moveSet && boss.cfg == BOSS_FORGE && heroChar != CH_BOLT
+                && (boss.flareT > 0f || boss.heatT > flareCycle() - 2f)) {
             forgeGrate(0, grateTmpA); forgeGrate(1, grateTmpB);
-            float cA = (grateTmpA[0] + grateTmpA[1]) / 2f, cB = (grateTmpB[0] + grateTmpB[1]) / 2f;
-            flareX = Math.abs(cA - (hx + 1.3f)) < Math.abs(cB - (hx + 1.3f)) ? cA : cB;
-            if (Math.abs(hx + 1.3f - flareX) < 1.6f) flareFlee = false;   // already on a grate: hold
-        }
-        if (flareFlee) {
-            float d = flareX - (hx + 1.3f);
-            goR = d > 0; goL = d < 0; jump = false;
-        } else if (!jump && coreOpen) {   // CORE OPEN: stomp it — or shell it, if a shell is staged closer (P2+ preference)
-            Enemy shell = null;
-            for (Enemy e : enemies) if (e.state == 1 && Math.abs(e.surfY - groundY) < 2f) { shell = e; break; }
-            if (shell != null && bossPhase() >= 2 && Math.abs(shell.x - boss.x) < 13f) {
-                float scx = shell.x + 2.2f;
-                float standX = bcx < scx ? scx - 5.4f : scx + 5.4f;
-                float d = standX - hx;
-                if (Math.abs(d) > 1.3f) { goR = d > 0; goL = d < 0; }
-                else { goR = bcx > scx; goL = bcx < scx; }
+            boolean onGrate = (hcx >= grateTmpA[0] && hcx <= grateTmpA[1]) || (hcx >= grateTmpB[0] && hcx <= grateTmpB[1]);
+            boolean onPerch = standPlat != null && standPlat.y < groundY - 1f;
+            if (onGrate || onPerch) {
+                goR = false; goL = false; wait = true; moveSet = true;
             } else {
-                float d = bcx - hx;
-                if (Math.abs(d) > 2.4f) { goR = d > 0; goL = d < 0; }
-                if (Math.abs(d) < 6f) jump = true;
+                float cA = (grateTmpA[0] + grateTmpA[1]) / 2f, cB = (grateTmpB[0] + grateTmpB[1]) / 2f;
+                float tx = Math.abs(cA - hcx) < Math.abs(cB - hcx) ? cA : cB;
+                aiBossMoveToward(tx, groundY);
+                goR = aiMoveTmp[0]; goL = aiMoveTmp[1]; jump = aiMoveTmp[2]; full = aiMoveTmp[3];
+                moveSet = true;
             }
-        } else if (!jump && boss.st == 5) {   // CORE SLAM: clear the centre, wait for the wave + EXPOSED
+        }
+        // ---------- survival: his hop (Seed Hop / Gear Drop) rises INTO the hero ----------
+        if (!moveSet && boss.st == 4) {
+            // the hop is vertical — he lands where he stood — but his
+            // body rises ~5.5 cells: a hero on the perch beside him can
+            // be clipped at the apex. Clear his column.
+            if (Math.abs(bcx - hcx) < boss.bodyW / 2f + 3.5f) {
+                goR = hcx > bcx; goL = !goR; moveSet = true;
+            }
+        }
+        // ---------- arena company: a patrolling foe on (or over) the hero ----------
+        // Course enemies share the arenas (a walker patrols the right
+        // perch in the Brambleback/Voltclaw arenas) — a brain that
+        // ignores them gets walked into repeatedly, including mid-climb
+        // to the shelter perch. Stomp what can be stomped, leap what
+        // can't, never linger under a foe patrolling overhead. Hoisted
+        // above the charge/telegraph blocks (a foe at the hero's height
+        // is an immediate threat), but it yields to a close charge:
+        // that evade is the bigger emergency.
+        if (!moveSet && !(boss.st == 2 && boss.cfg != BOSS_GALE && Math.abs(bcx - hcx) < 11f && !aboveBand)
+                && !(boss.cfg == BOSS_GALE && (boss.st == 1 || boss.st == 2))) {
+            for (Enemy e : enemies) {
+                if (e.state == 2) {
+                    // a loose sliding shell ricocheting in the arena:
+                    // hop its line or step off it — its side contact
+                    // hurts. (During an open-core window it is either
+                    // free damage or a later problem: never pre-empts.)
+                    float d2 = (e.x + 2.2f) - hcx;
+                    if (!coreOpen && Math.abs(e.surfY - hy) < 3.2f && Math.abs(d2) < 6f) {
+                        if (Math.abs(d2) < 2.6f) { goR = hcx > e.x + 2.2f; goL = !goR; }
+                        else {
+                            aiBossGoalX = e.x + 11f;
+                            goR = d2 > 0; goL = d2 < 0; jump = true; full = true;
+                        }
+                        moveSet = true; break;
+                    }
+                    continue;
+                }
+                if (e.state != 0 && e.state != 6) continue;
+                float ef = e.feetY(time);
+                float d = (e.x + 2.2f) - hcx;
+                boolean risky = e.kind == EK_SPIKY || e.state == 6;
+                if (Math.abs(ef - hy) <= 3.2f && Math.abs(d) < 6f) {
+                    if (risky) {
+                        if (Math.abs(d) < 2.6f) { goR = hcx > e.x + 2.2f; goL = !goR; }
+                        else {
+                            aiBossGoalX = e.x + 11f;
+                            goR = d > 0; goL = d < 0; jump = true; full = true;
+                        }
+                    } else {
+                        aiBossStompX = e.x + 2.2f;
+                        if (Math.abs(d) > 2.2f) { goR = d > 0; goL = d < 0; }
+                        if (Math.abs(d) < 5.5f) { jump = true; full = true; }
+                    }
+                    moveSet = true; break;
+                }
+                if (!risky && hy - 7.6f <= ef && ef < hy - 3.2f && Math.abs(d) < 8f
+                        && ((coreOpen && (d > 0) == (bcx > hcx))
+                            || (aiBossPerch != null && Math.abs(ef - aiBossPerch.y) < 1.6f))) {
+                    // a foe patrolling the perch that shields the boss
+                    // (or the perch targeted as charge shelter): clear
+                    // it first — but ONLY from near its own level: a
+                    // floor jump's feet never reach its stomp band
+                    // (apex groundY-6.75 vs band top feetY-1.7), so
+                    // jumping at it from the floor is a trap, not a stomp
+                    if (hy < ef + 1.5f) {
+                        aiBossStompX = e.x + 2.2f;
+                        if (Math.abs(d) > 2.2f) { goR = d > 0; goL = d < 0; }
+                        if (Math.abs(d) < 5.5f) { jump = true; full = true; }
+                        moveSet = true; break;
+                    }
+                }
+                if (hy - ef >= 0f && hy - ef <= 5f && Math.abs(d) < 5f && e.minX < hcx && hcx < e.maxX + 4.4f) {
+                    goR = hcx > e.x + 2.2f; goL = !goR;   // step out from under it
+                    moveSet = true; break;
+                }
+            }
+        }
+        // ---------- Galehawk telegraph / dive: predict the mast crossing ----------
+        // His dive descends 30/s at 24/s across: yOff gains 1.25 per cell
+        // of travel. Crossing the mast above -6.2 CRASHES him (the stomp
+        // window); crossing below it is a flyover that decks just past
+        // the mast — the mast +/- 4 bait stands exactly in that kill
+        // lane. Crash coming: hold the far side. Anything else: run
+        // UNDER him toward the mast while he is still high (safe while
+        // yOff < -4.7).
+        if (!moveSet && boss.cfg == BOSS_GALE && (boss.st == 1 || boss.st == 2) && hy > groundY - 1f) {
+            float mastCx = boss.mastX + 1.5f;
+            float heading = hcx > bcx ? 1f : -1f;
+            boolean mastAhead = (mastCx - bcx) * heading > 0f;
+            boolean crash = mastAhead && (boss.yOff + 1.25f * Math.abs(mastCx - bcx)) > -6.2f;
+            if (crash) {
+                if ((hcx - mastCx) * heading > 0f) {
+                    wait = true; moveSet = true;   // already far side: hold the bait
+                } else {
+                    aiBossMoveToward(mastCx + 4f * heading, groundY);
+                    goR = aiMoveTmp[0]; goL = aiMoveTmp[1]; jump = aiMoveTmp[2]; full = aiMoveTmp[3];
+                    moveSet = true;
+                }
+            } else {
+                if (Math.abs(hcx - mastCx) > 2f) {
+                    aiBossMoveToward(mastCx, groundY);
+                    goR = aiMoveTmp[0]; goL = aiMoveTmp[1]; jump = aiMoveTmp[2]; full = aiMoveTmp[3];
+                    moveSet = true;
+                } else {
+                    wait = true; moveSet = true;
+                }
+            }
+        }
+        // ---------- survival: charges and dives ----------
+        if (!moveSet && boss.st == 2) {
+            if (boss.cfg == BOSS_GALE) {
+                wait = true; moveSet = true;   // handled above; hold otherwise
+            } else if (aboveBand) {
+                wait = true; moveSet = true;   // on a perch: he passes underneath
+            } else {
+                if (aiBossPerch != null && (hy < groundY - 0.5f
+                        || Math.abs((aiBossPerch.x + aiBossPerch.w / 2f) - hcx) < 10f)) {
+                    // the climb was the telegraph play: finish it — the
+                    // charge passes under the perch
+                    float pc = aiBossPerch.x + aiBossPerch.w / 2f;
+                    aiBossGoalX = pc;
+                    aiBossMoveToward(pc, aiBossPerch.y);
+                    goR = aiMoveTmp[0]; goL = aiMoveTmp[1]; jump = aiMoveTmp[2]; full = aiMoveTmp[3];
+                } else {
+                    // RUN for the wall pocket. He can only chase as far
+                    // as his wall clamp (arenaX0/arenaX1), where he
+                    // stuns; the telegraph's head start means he dies on
+                    // the wall before the gap closes. A floor hop gains
+                    // nothing — air speed equals run speed in this
+                    // engine, and landing mid-lane on a closed boss is
+                    // a hit.
+                    goR = hcx > bcx; goL = !goR;
+                    if (heroChar == CH_VEX && (hx < boss.arenaX0 + 7f || hx > boss.arenaX1 + 1f)) pressB();   // cornered: dash THROUGH him
+                }
+                moveSet = true;
+            }
+        }
+        // ---------- telegraphs: shelter first, then RUN ----------
+        if (!moveSet && (boss.st == 1 || boss.st == 9) && boss.cfg != BOSS_GALE) {
+            if (!aboveBand) {
+                float gap = Math.abs(bcx - hcx);
+                if (boss.st == 1) {
+                    // a perch over his band is the only SURE shelter —
+                    // King Gear's floor pockets are sealed by the wall
+                    // staircases, so against him the floor has no safe
+                    // strip at all. Steps climb via moveToward's solid
+                    // hops; a perch with no steps (or the bridge mover)
+                    // is reached by the arena spring where one exists.
+                    Plat perch = null;
+                    for (Plat pl : plats) {
+                        if (pl.ghost || pl.cracked || pl.y > groundY - 6.5f) continue;
+                        float pc = pl.x + pl.w / 2f;
+                        if (Math.abs(pc - hcx) < 14f && (perch == null
+                                || Math.abs(pc - hcx) < Math.abs(perch.x + perch.w / 2f - hcx))) perch = pl;
+                    }
+                    if (perch != null) {
+                        aiBossPerch = perch;
+                        float pc = perch.x + perch.w / 2f;
+                        aiBossGoalX = pc;
+                        boolean stepped = perch.dyn == 0 && aiBossStepped(perch);
+                        float spr = -9999f;
+                        for (Spring sp : springs) if (Math.abs(sp.y - groundY) < 0.6f) { spr = sp.x + 1.5f; break; }
+                        if (!stepped && spr > -999f) {
+                            if (Math.abs(spr - hcx) < 2.5f) { jump = true; full = false; }   // hop onto the spring: it does the lifting
+                            else {
+                                aiBossMoveToward(spr, groundY);
+                                goR = aiMoveTmp[0]; goL = aiMoveTmp[1]; jump = aiMoveTmp[2]; full = aiMoveTmp[3];
+                            }
+                        } else {
+                            aiBossMoveToward(pc, perch.y);
+                            goR = aiMoveTmp[0]; goL = aiMoveTmp[1]; jump = aiMoveTmp[2]; full = aiMoveTmp[3];
+                        }
+                    } else {
+                        // no perch in reach: run for the pocket — 0.8s of
+                        // telegraph running opens the gap past anything
+                        // the charge can close before his wall clamp
+                        goR = hcx > bcx; goL = !goR;
+                    }
+                    moveSet = true;
+                } else if (gap < 8f) {
+                    goR = hcx > bcx; goL = !goR; moveSet = true;   // scrape pause: reopen the gap
+                } else if (gap > 15f) {
+                    goR = bcx > hcx; goL = !goR; moveSet = true;   // scrape pause: close for the stun
+                }
+            }
+        }
+        // ---------- King Gear's Core Slam: a perch if one is close, else off-centre ----------
+        if (!moveSet && boss.st == 5 && boss.cfg == BOSS_KG) {
             float mid = (boss.arenaX0 + boss.arenaX1) / 2f;
-            float d = hx - mid;
-            float want = d >= 0 ? mid + 10f : mid - 10f;   // 8-12 cells off centre
-            float dd = want - hx;
-            if (Math.abs(dd) > 1.5f) { goR = dd > 0; goL = dd < 0; }
-        } else if (!jump && (boss.st == 2 || boss.st == 9)) {
-            // CHARGE — and the SCRAPE, which is a charge about to rebound:
-            // never approach either; run from his line and hop late.
-            float d = hx - bcx;
-            goR = d > 0; goL = d < 0;
-            if (heroChar == CH_VEX && (hx < boss.arenaX0 + 7f || hx > boss.arenaX1 + 1f)) pressB();   // cornered: dash THROUGH him
-            else if (Math.abs(d) < 7f) { jump = true; if (heroChar == CH_BOLT) full = false; }   // Bolt holds the button: the jets carry him over
-        } else if (!jump) {
-            // P3: never idle on a vent that's about to blow
-            boolean onVent = false;
-            if (bossPhase() >= 3) for (Haz hz : hazards)
-                if (hz.kind == 1 && hz.bossHz == 3 && ventWarning(hz) && hx > hz.x - 2.5f && hx < hz.x + 3.5f) { onVent = true; break; }
-            // v1.4 §2.1: never idle on Brambleback's cracks either — a
-            // sprouting vine joins the standing-spot blacklist while it
-            // warns or stands (his AI sketch in the design doc).
-            boolean onVine = false;
-            if (boss.cfg == BOSS_BRAMBLE) for (Haz hz : hazards)
-                if (hz.kind == 4 && time - hz.phase < 3.0f && hx > hz.x - 2.5f && hx < hz.x + 3.5f) { onVine = true; break; }
-            // the Meltdown minion: stomp it if it stands between the AI and the king
-            Enemy minion = null;
-            for (Enemy e : enemies)
-                if (e.kind == EK_WALKER && e.state == 0 && Math.abs(e.surfY - groundY) < 2f
-                        && Math.signum(e.x - hx) == Math.signum(bcx - hx) && Math.abs(e.x - hx) < Math.abs(bcx - hx)) { minion = e; break; }
-            Enemy shell = null;
-            for (Enemy e : enemies) if (e.state == 1 && Math.abs(e.surfY - groundY) < 2f) { shell = e; break; }
-            if (onVent || onVine) { goR = hx < (boss.arenaX0 + boss.arenaX1) / 2f; goL = !goR; }
-            else if (minion != null) {
-                float d = (minion.x + 2.2f) - hx;
-                if (Math.abs(d) > 2.2f) { goR = d > 0; goL = d < 0; }
-                if (Math.abs(d) < 5.5f) jump = true;
-            } else if (shell != null && boss.st != 1 && boss.st != 10) {   // stage the shell (not mid-telegraph/toss)
-                // v1.4: Voltclaw's OVERCHARGE (st 11) is deliberately NOT
-                // excluded here — the AI kicks the staged shell into the
-                // swelling crab and earns the BACKFIRE stun, the design's
-                // money moment; the discharge waves are dodged above.
-                float scx = shell.x + 2.2f;
-                float standX = bcx < scx ? scx - 5.4f : scx + 5.4f;   // stand on the far side: the walk-in kick flies AT him
-                float d = standX - hx;
-                if (Math.abs(d) > 1.3f) { goR = d > 0; goL = d < 0; }
-                else { goR = bcx > scx; goL = bcx < scx; }
-            } else if (boss.cfg == BOSS_GALE && (boss.st == 0 || boss.st == 1)) {
-                // v1.6 §2.3: bait the dive from the mast's far side — stand
-                // ~4 cells past the mast (relative to the hawk) so the
-                // swoop line crosses it low and he crashes.
-                float mastCx = boss.mastX + 1.5f;
-                float standX = boss.cx() < mastCx ? mastCx + 4f : mastCx - 4f;
-                float d = standX - hx;
-                if (Math.abs(d) > 1.3f) { goR = d > 0; goL = d < 0; }
+            Plat perch = null;
+            for (Plat pl : plats) {
+                if (pl.ghost || pl.cracked || pl.y > groundY - 7f) continue;
+                float pc = pl.x + pl.w / 2f;
+                if (Math.abs(pc - hcx) < 11f && (perch == null
+                        || Math.abs(pc - hcx) < Math.abs(perch.x + perch.w / 2f - hcx))) perch = pl;
+            }
+            if (perch != null) {
+                aiBossGoalX = perch.x + perch.w / 2f;
+                aiBossMoveToward(aiBossGoalX, perch.y);
+                goR = aiMoveTmp[0]; goL = aiMoveTmp[1]; jump = aiMoveTmp[2]; full = aiMoveTmp[3];
             } else {
-                float mid = (boss.arenaX0 + boss.arenaX1) / 2f + 4f;
-                float d = mid - hx;
-                if (Math.abs(d) > 3f) { goR = d > 0; goL = d < 0; }
-                if (Math.abs(bcx - hx) < 6f) { goR = hx > bcx; goL = hx < bcx; }
+                float want = hcx >= mid ? mid + 10f : mid - 10f;
+                aiBossMoveToward(want, groundY);
+                goR = aiMoveTmp[0]; goL = aiMoveTmp[1]; jump = aiMoveTmp[2]; full = aiMoveTmp[3];
+            }
+            moveSet = true;
+        }
+        // ---------- survival: never end a tick on a Brambleback crack ----------
+        // (Below the telegraph/charge blocks on purpose: the pocket run
+        // outranks crack avoidance — crossing a crack at full speed is a
+        // small risk, standing on one is the real danger, and the run
+        // never stands.)
+        if (!moveSet && boss.cfg == BOSS_BRAMBLE && aiBossVineThreat(hcx)) {
+            float best = -9999f;
+            for (int k = -12; k <= 12; k++) {
+                float cand = hcx + k * 0.5f;
+                if (cand < boss.gateX + 2f || cand > boss.wallX - 3f) continue;
+                if (!aiBossVineThreat(cand) && (best < -999f || Math.abs(cand - hcx) < Math.abs(best - hcx))) best = cand;
+            }
+            if (best > -999f && Math.abs(best - hcx) > 0.3f) {
+                goR = best > hcx; goL = best < hcx; moveSet = true;
             }
         }
-        // v1.6 §2.3: the gusts — Gearbeard anchors (guard); anyone else
-        // runs WITH the wind when it blows toward the hawk.
+        // ---------- just hit him: he wakes angry — be elsewhere ----------
+        if (!moveSet && boss.invulnT > 0f && Math.abs(bcx - hcx) < 7.5f) {
+            goR = hcx > bcx; goL = !goR; moveSet = true;
+        }
+        // ---------- ATTACK: the core is open — stomp it (P2+ King Gear: shell it) ----------
+        if (!moveSet && coreOpen) {
+            Enemy shell = aiBossFloorShell();
+            if (shell != null && boss.cfg == BOSS_KG && bossPhase() >= 2
+                    && Math.abs(shell.x - boss.x) < 13f) {
+                int dir = aiBossShellPlay(shell);
+                goR = dir > 0; goL = dir < 0;
+            } else if (aboveBand && standPlat != null) {
+                // on a perch over his band: the stomp is a DROP — walk
+                // off the edge whose fall lands on him (not "toward his
+                // centre": from the right perch that walks off the wrong
+                // edge). Jumping in place up here lands back on the
+                // perch.
+                Plat pl = standPlat;
+                float dropL = pl.x - 1.3f, dropR = pl.x + pl.w + 1.3f;
+                boolean onL = dropL > boss.x - 0.9f && dropL < boss.x + boss.bodyW + 0.9f;
+                boolean onR = dropR > boss.x - 0.9f && dropR < boss.x + boss.bodyW + 0.9f;
+                if (boss.stT <= 0.35f) {
+                    // the window closes before the drop lands: stay put
+                } else if (onL && (!onR || Math.abs(dropL - hx) < Math.abs(dropR - hx))) goL = true;
+                else if (onR) goR = true;
+                else {
+                    float d = bcx - hcx;
+                    if (Math.abs(d) > 0.9f) { goR = d > 0; goL = d < 0; }
+                }
+            } else if (hy < groundY - 1f) {
+                // elevated footing (the arena steps): walk off toward
+                // him and DROP the last step onto the core — a jump from
+                // here arcs back onto the perch that shields him (the
+                // perch surface sits above his contact band, so the fall
+                // lands on the perch, never on him)
+                float d = bcx - hcx;
+                if (Math.abs(d) > 0.9f) { goR = d > 0; goL = d < 0; }
+            } else {
+                // the LONG DIVE: a floor jump only stomps if the
+                // x-overlap begins on the FALL (fallPrevFeet within
+                // top+1.7, fallVy > 0) — jump from ~10-12.5 out and the
+                // arc's fall crosses his top inside the span. Closer,
+                // the RISE enters his span first and the engine scores
+                // it a side-contact hit; the old tight arc and the
+                // point-blank hop both died that way.
+                float d = bcx - hx;
+                float ad = Math.abs(d);
+                if (ad > 12.5f) { goR = d > 0; goL = d < 0; }
+                else if (ad >= 9.8f) {
+                    if (boss.stT > 0.9f) { jump = true; full = true; }
+                    else { goR = d < 0; goL = d > 0; }   // too late to land it: step off
+                } else { goR = d < 0; goL = d > 0; }   // too close to dive: back out, survive the wake
+            }
+            moveSet = true;
+        }
+        // ---------- ATTACK: Voltclaw's OVERCHARGE — end it with a shell (backfire) ----------
+        if (!moveSet && boss.cfg == BOSS_VOLT && boss.st == 11) {
+            if (carrying != null) {
+                if (Math.abs(bcx - hcx) < 14f) {
+                    if ((bcx > hcx) == hFace) pressB();   // throw: backfire stun
+                    else { goR = bcx > hcx; goL = !goR; }
+                } else {
+                    aiBossMoveToward(bcx, groundY);
+                    goR = aiMoveTmp[0]; goL = aiMoveTmp[1]; jump = aiMoveTmp[2]; full = aiMoveTmp[3];
+                }
+            } else {
+                Enemy shell = aiBossFloorShell();
+                if (shell != null) {
+                    int dir = aiBossShellPlay(shell);
+                    goR = dir > 0; goL = dir < 0;
+                } else if (Math.abs(bcx - hcx) < 8f) {
+                    goR = hcx > bcx; goL = !goR;   // keep clear of the discharge
+                } else wait = true;
+            }
+            moveSet = true;
+        }
+        // ---------- ATTACK: Galehawk's TAUNT is GOLD — shells only, never a stomp ----------
+        if (!moveSet && boss.cfg == BOSS_GALE && boss.st == 12) {
+            Enemy shell = aiBossFloorShell();
+            if (shell != null) {
+                int dir = aiBossShellPlay(shell);
+                goR = dir > 0; goL = dir < 0;
+            } else {
+                Enemy turtle = null;
+                for (Enemy e : enemies) if (e.state == 0 && Math.abs(e.surfY - groundY) < 2f) { turtle = e; break; }
+                if (turtle != null && Math.abs((turtle.x + 2.2f) - hcx) < 8f) {
+                    aiBossStompX = turtle.x + 2.2f;
+                    float d = (turtle.x + 2.2f) - hcx;
+                    if (Math.abs(d) > 2.2f) { goR = d > 0; goL = d < 0; }
+                    if (Math.abs(d) < 5.5f) { jump = true; full = true; }
+                } else if (Math.abs(bcx - hcx) < 7f) {
+                    goR = hcx > bcx; goL = !goR;
+                } else wait = true;
+            }
+            moveSet = true;
+        }
+        // ---------- ATTACK: shells and minions while he walks ----------
+        if (!moveSet && (boss.st == 0 || boss.st == 10) && !(boss.cfg == BOSS_GALE && boss.yOff < -6.5f)) {
+            Enemy minion = null;
+            for (Enemy e : enemies) {
+                if (e.kind == EK_WALKER && e.state == 0 && Math.abs(e.surfY - groundY) < 2f
+                        && ((e.x - hx) > 0) == ((bcx - hx) > 0)
+                        && Math.abs(e.x - hx) < Math.abs(bcx - hx)) { minion = e; break; }
+            }
+            Enemy shell = aiBossFloorShell();
+            if (shell != null && carrying == null) {
+                int dir = aiBossShellPlay(shell);
+                goR = dir > 0; goL = dir < 0; moveSet = true;
+            } else if (minion != null && Math.abs((minion.x + 2.2f) - hcx) < 10f) {
+                aiBossStompX = minion.x + 2.2f;
+                float d = (minion.x + 2.2f) - hcx;
+                if (Math.abs(d) > 2.2f) { goR = d > 0; goL = d < 0; }
+                if (Math.abs(d) < 5.5f) { jump = true; full = true; }
+                moveSet = true;
+            }
+        }
+        // ---------- POSITIONING: be where the next window finds him ready ----------
+        if (!moveSet) {
+            if (boss.cfg == BOSS_GALE && (boss.st == 0 || boss.st == 1 || boss.st == 13)) {
+                float mastCx = boss.mastX + 1.5f;
+                float standX = bcx < mastCx ? mastCx + 4f : mastCx - 4f;
+                aiBossMoveToward(standX, groundY);
+                goR = aiMoveTmp[0]; goL = aiMoveTmp[1]; jump = aiMoveTmp[2]; full = aiMoveTmp[3];
+                if (Math.abs(standX - hcx) <= 1.2f) wait = true;
+            } else if (boss.cfg == BOSS_GALE && boss.st == 2) {
+                wait = true;   // mid-dive and no evade fired: hold the bait
+            } else if (boss.cfg == BOSS_VOLT && boss.st == 0 && carrying == null
+                    && aiBossFloorShell() == null) {
+                // fetch a perch shell and HOLD it: the next OVERCHARGE
+                // ends in a backfire, and a walk-state throw hurts him too
+                Enemy shell = null;
+                for (Enemy e : enemies) {
+                    if (e.state == 1 && e.surfY < groundY - 1f) {
+                        if (shell == null || Math.abs(e.x - hx) < Math.abs(shell.x - hx)) shell = e;
+                    }
+                }
+                if (shell != null) {
+                    float scx = shell.x + 2.2f;
+                    if (Math.abs(scx - hcx) < 4.2f && Math.abs(shell.surfY - hy) < 3.4f) {
+                        pressB();   // pick it up
+                    } else {
+                        aiBossGoalX = scx;
+                        aiBossMoveToward(scx, shell.surfY);
+                        goR = aiMoveTmp[0]; goL = aiMoveTmp[1]; jump = aiMoveTmp[2]; full = aiMoveTmp[3];
+                    }
+                } else {
+                    aiBossMoveToward(aiBossReadyX(), groundY);
+                    goR = aiMoveTmp[0]; goL = aiMoveTmp[1]; jump = aiMoveTmp[2]; full = aiMoveTmp[3];
+                }
+            } else if (boss.cfg == BOSS_VOLT && carrying != null && boss.st == 0 && boss.ocT <= 6f) {
+                wait = true;   // the overcharge is coming: hold the shell for it
+            } else if (boss.cfg != BOSS_GALE && carrying != null && boss.st == 0
+                    && Math.abs(bcx - hcx) < 13f && (bcx > hcx) == hFace) {
+                pressB();   // a carried shell thrown at his walk hurts him
+                wait = true;
+            } else {
+                // HOME PERCH (ground bosses): the ledge over his band is
+                // the arena's safe address — charges, vines, flares and
+                // walk contact all play out on the floor below, and he
+                // always charges TOWARD the hero, so his stun lands at
+                // the wall under the perch, in drop range. Camp it.
+                Plat perch = null;
+                if (boss.cfg != BOSS_GALE) {
+                    for (Plat pl : plats) {
+                        if (pl.dyn != 0 || pl.ghost || pl.cracked || pl.y > groundY - 6.5f) continue;
+                        float pc = pl.x + pl.w / 2f;
+                        if (perch == null || Math.abs(pc - hcx) < Math.abs(perch.x + perch.w / 2f - hcx)) perch = pl;
+                    }
+                }
+                if (perch != null) {
+                    aiBossPerch = perch;
+                    if (standPlat == perch) {
+                        // home: hold the ledge, he comes to us — and if
+                        // the perch's own shell sits here, pick it up:
+                        // a thrown shell chips him in any state
+                        if (carrying == null) {
+                            for (Enemy e : enemies) {
+                                if (e.state == 1 && Math.abs(e.surfY - perch.y) < 0.6f
+                                        && e.x > perch.x - 1f && e.x < perch.x + perch.w) { pressB(); break; }
+                            }
+                        }
+                        wait = true;
+                    } else {
+                        aiBossMoveToward(perch.x + perch.w / 2f, perch.y);
+                        goR = aiMoveTmp[0]; goL = aiMoveTmp[1]; jump = aiMoveTmp[2]; full = aiMoveTmp[3];
+                    }
+                } else {
+                    aiBossMoveToward(aiBossReadyX(), groundY);
+                    goR = aiMoveTmp[0]; goL = aiMoveTmp[1]; jump = aiMoveTmp[2]; full = aiMoveTmp[3];
+                }
+            }
+        }
+        // ---------- gusts: Gearbeard anchors; the rest lean in ----------
         if (boss.cfg == BOSS_GALE && boss.windForce != 0f && !coreOpen) {
             if (heroChar == CH_GEAR) { goR = false; goL = false; guard = true; jump = false; }
-            else if (Math.signum(boss.cx() - hx) == Math.signum(boss.windForce)) {
+            else if (((bcx - hx) > 0) == (boss.windForce > 0)) {
                 goR = boss.windForce > 0; goL = !goR;
             }
         }
+        // ---------- King Gear P3 floor vents: never end a tick on one ----------
+        if (boss.cfg == BOSS_KG && bossPhase() >= 3 && !jump) {
+            for (Haz hz : hazards) {
+                if (hz.kind == 1 && hz.bossHz == 3 && ventWarning(hz)
+                        && hx > hz.x - 2.5f && hx < hz.x + 3.5f) {
+                    goR = hx < (boss.arenaX0 + boss.arenaX1) / 2f; goL = !goR; break;
+                }
+            }
+        }
+        if (wait) aiStuckT = 0f;    // a deliberate wait is not a stall
         padL = goL; padR = goR && !goL; padD = guard;
         if (jump) { pressJump(); aiHoldFull = full; }
+    }
+    /** Telegraph shelter test: does the perch have arena steps within
+     *  reach of either edge (climbable via aiBossMoveToward's solid
+     *  hops), or must the arena spring lift him to it? */
+    boolean aiBossStepped(Plat perch) {
+        for (Solid sd : solids) {
+            if (sd.y > groundY - 6.5f && sd.y < groundY - 2f
+                    && (Math.abs(sd.x + 1.5f - perch.x) < 8f || Math.abs(sd.x + 1.5f - (perch.x + perch.w)) < 8f)) return true;
+        }
+        return false;
     }
     /** v2.2-beta4 SMARTER AUTO PLAY: a perception + behaviour layer over
      *  the same driver. aiDecide scans ahead of the hero (gaps, enemies,
@@ -7908,10 +8414,14 @@ public class GameView extends View {
      *  (hover / dash / double jump / climb / pound) where the level asks
      *  for it. Every wait is a deliberate wait: it zeroes the stall
      *  clock, so patience never burns an AUTO attempt. Physics, enemy
-     *  behaviour, level data, BOSS_CFG and the boss driver are NOT
-     *  touched — only the brain got smarter. Mirrored by BrainNew in
+     *  behaviour, level data and BOSS_CFG are NOT touched — only the
+     *  brain got smarter. Mirrored by BrainNew in
      *  hidden_files/ai_sim.py; verify_ai.py proves the port on scenario
-     *  fixtures + a simulated campaign against the old brain. */
+     *  fixtures + a simulated campaign against the old brain.
+     *  v2.2-beta5: aiBossDrive is now a real per-boss fighter (see BOSS
+     *  BRAIN above) and aiDecide COLLECTS as it goes — safe-ledge coin
+     *  clusters and power-ups via the detour layer, Nexus blocks bumped
+     *  on the route — under the same AUTO rules (loot is in-run only). */
     void aiDecide() {
         if (boss.present && boss.active && !boss.dead) { aiBossDrive(); return; }
         boolean goR = true, goL = false, jump = false, full = true, hold = false;
@@ -8145,6 +8655,71 @@ public class GameView extends View {
                     if (s.type == O_STAIRS && !s.flip && s.x - front > 0.2f && s.x - front < 4.2f && Math.abs(s.y - hy) < 1.2f) { jump = true; full = false; break; }
                 }
             }
+            // ---------- COLLECTING (v2.2-beta5): loot on safe ledges, Nexus blocks ----------
+            // Only when nothing above claimed the tick (survival first,
+            // greed second): AUTO gathers what a player would — coin
+            // lines and power-ups on ledges it can reach and leave
+            // safely — and leaves anything guarded or over a pit.
+            // Ground coins are collected by walking the route (physics
+            // does it). Collected loot is in-run only: AUTO's coin
+            // snapshot/restore rules are unchanged.
+            if (!jump && !hold) {
+                if (aiDetourPlat != null && !plats.contains(aiDetourPlat)) { aiDetourPlat = null; aiDetourPw = null; }   // stale ledge from another level
+                if (aiDetourPlat != null) {
+                    aiDetourT -= 0.1f;
+                    Plat pl = aiDetourPlat;
+                    if (aiDetourT <= 0f || (aiDetourPw != null && aiDetourPw.got)) {
+                        aiDetourPlat = null; aiDetourPw = null;
+                    } else if (standPlat == pl) {
+                        goR = true; goL = false;   // cross the ledge; pickups collect by touch
+                        if (hx > pl.x + pl.w - 0.5f) { aiDetourPlat = null; aiDetourPw = null; }   // far edge: drop back to the route
+                    } else if (standPlat == null && Math.abs(hy - groundY) < 0.6f) {
+                        float tgt = pl.x + Math.min(2f, pl.w / 2f);
+                        float d = tgt - heroCx;
+                        if (Math.abs(d) > 1.0f) { goR = d > 0; goL = d < 0; }
+                        if (Math.abs(d) <= 2.2f) { jump = true; full = true; }
+                    } else {
+                        aiDetourPlat = null; aiDetourPw = null;   // knocked off course: abandon
+                    }
+                }
+                if (aiDetourPlat == null && !jump) {
+                    // a Nexus block overhead on the route: a short hop bumps it
+                    for (Block bl : blocks) {
+                        if (!bl.used && heroCx > bl.x - 0.2f && heroCx < bl.x + 3.2f
+                                && Math.abs(bl.y - (hy - 5f)) < 1.6f) { jump = true; full = false; break; }
+                    }
+                }
+                if (aiDetourPlat == null && !jump && (foe == null || foeD >= 10f)) {
+                    // acquire: a power-up on a safe ledge first (a Heart
+                    // Capsule at low hearts earns a wider search), then
+                    // a coin cluster (2+ coins riding one ledge)
+                    Plat bestPlat = null; Power bestPw = null; float bestD = 1e9f;
+                    for (Power pw : powers) {
+                        if (pw.got || pw.y >= groundY - 0.6f) continue;
+                        float d = pw.x - heroCx;
+                        float rng = (pw.kind == PW_HEART && hearts < 3) ? 22f : 15f;
+                        if (d < -2f || d > rng) continue;
+                        Plat pl = null;
+                        for (Plat p2 : plats) {
+                            if (Math.abs(p2.y - pw.y) < 0.8f && pw.x > p2.x - 1f && pw.x < p2.x + p2.w + 1f) { pl = p2; break; }
+                        }
+                        if (pl != null && aiDetourSafe(pl) && d < bestD) { bestD = d; bestPlat = pl; bestPw = pw; }
+                    }
+                    if (bestPlat == null) {
+                        for (Plat pl : plats) {
+                            if (pl.dyn != 0 || pl.ghost || pl.cracked) continue;
+                            int n = 0;
+                            for (CoinP c : coinPs) {
+                                if (!c.got && Math.abs(c.y - (pl.y - 1.4f)) < 0.9f && c.x > pl.x - 1f && c.x < pl.x + pl.w + 1f) n++;
+                            }
+                            if (n < 2) continue;
+                            float d = (pl.x + pl.w / 2f) - heroCx;
+                            if (d > -2f && d < 15f && aiDetourSafe(pl)) { bestPlat = pl; bestPw = null; break; }
+                        }
+                    }
+                    if (bestPlat != null) { aiDetourPlat = bestPlat; aiDetourPw = bestPw; aiDetourT = 6f; }
+                }
+            }
             // ---------- RECOVERY: real tries before the attempt may burn ----------
             // hop in place to re-scan, back up for a run-up, then charge
             // with a full jump — instead of standing still until the
@@ -8190,7 +8765,11 @@ public class GameView extends View {
             }
             // steer onto an enemy below (the stomp landing); on a leap
             // (aiLandX well past the enemy) keep flying — never steer back
-            if (hvy > 0f) {
+            if (aiDetourPlat != null && hvy > 0f && hy > aiDetourPlat.y - 0.5f) {
+                // v2.2-beta5: a loot detour in flight — aim for the ledge's middle
+                float d = (aiDetourPlat.x + aiDetourPlat.w / 2f) - (hx + 1.3f);
+                if (Math.abs(d) > 0.9f) { goR = d > 0; goL = d < 0; }
+            } else if (hvy > 0f) {
                 boolean leaping = aiLandX > 0f && aiLandX - (hx + 1.3f) > 3.5f;
                 float tgt = -1f;
                 if (!leaping) {
@@ -13051,7 +13630,7 @@ public class GameView extends View {
         "B:The red BUILD button on the map opens the full level editor: every object, stamps, doors with rooms behind them, TEST FROM HERE playtesting, and MB1. level codes to share what you make. Press VERIFY and the game studies your level the way its own AI sees it - THE MAP SAYS whether it can be beaten, and lists what is stranded. Work-in-progress autosaves to a draft, so a dead battery never eats your build.",
         "H:AUTO CAMPAIGN",
         "B:AUTO, on the start screen or the map, plays the whole campaign itself: 20 levels in order, each with its designed hero, all five bosses fought for real. Two rules, printed on its results card: AUTO SAVES NOTHING - your progress is untouched - and AUTO NEVER SKIPS: if a level burns all 5 attempts, the run stops there and the card says THIS ONE NEEDS A HUMAN.",
-        "B:HOW AUTO PLAYS (v2.2-beta4): it watches the level ahead and plays it properly - it jumps pits at the edge, stomps the enemies it can land on, leaps the ones it must never touch (Spiky, a paused Gear-Bot) or waits for their patrol to pass, times fire vents and saws to their off-beat, and rides ferries and spring pads across pits too wide to jump. Each hero uses their own trick: Leo hovers, Vex air-dashes, Nando double-jumps, Nova climbs, Gearbeard pounds through cracked floors. If a pit is honestly too wide and there is no ride, AUTO stops at the edge instead of walking off - and waiting patiently never costs it an attempt.",
+        "B:HOW AUTO PLAYS (v2.2-beta5): it watches the level ahead and plays it properly - it jumps pits at the edge, stomps the enemies it can land on, leaps the ones it must never touch (Spiky, a paused Gear-Bot) or waits for their patrol to pass, times fire vents and saws to their off-beat, and rides ferries and spring pads across pits too wide to jump. Each hero uses their own trick: Leo hovers, Vex air-dashes, Nando double-jumps, Nova climbs, Gearbeard pounds through cracked floors. It also COLLECTS as it goes: coin lines and power-ups on ledges it can reach and leave safely, and a bump for every Nexus block on the route - but no coin is worth a life, so loot guarded by an enemy or hanging over a pit is left behind. And it FIGHTS THE BOSSES by their own mechanics: it camps the arena perch and drops on Brambleback only when he wilts, throws a shell into Voltclaw's overcharge to short him out, baits Galehawk into the mast, stays on the brass grates while the Forgemaster burns, and against King Gear it lives by the core - gold takes shells only, flared takes stomps, dark takes nothing, and nobody stands on the floor when the Core Slam falls. If a pit is honestly too wide and there is no ride, AUTO stops at the edge instead of walking off - and waiting patiently never costs it an attempt.",
         "H:UPDATES COLD-BOOT",
         "B:Every update is a cold boot: a new version always opens on the loading screen and waits for your START tap. Only the 'where was I standing' snapshot is discarded - levels, stars, coins, gear and shards are never touched. On the same version there is no load screen: your home stays exactly where you left it.",
         "H:IT IS ALSO YOUR HOME SCREEN",

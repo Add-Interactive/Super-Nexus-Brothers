@@ -113,9 +113,9 @@ check("MUST-5: build.sh fails loudly on a missing keystore",
       "SNB_ALLOW_KEYGEN" in BSH and "exit 1" in BSH and "Refusing to generate a new key" in BSH)
 check("MUST-5: keygen survives ONLY behind the override",
       BSH.find("keytool -genkeypair") > BSH.find('SNB_ALLOW_KEYGEN'))
-check("BETA: build.sh stamps 2.2-beta4 / code 33",
-      "--version-code 33" in BSH and "--version-name 2.2-beta4" in BSH)
-check("BETA: GameView BUILD_VERSION matches", 'BUILD_VERSION = "2.2-beta4"' in GV)
+check("BETA: build.sh stamps 2.2-beta5 / code 34",
+      "--version-code 34" in BSH and "--version-name 2.2-beta5" in BSH)
+check("BETA: GameView BUILD_VERSION matches", 'BUILD_VERSION = "2.2-beta5"' in GV)
 kp = os.path.join(ROOT, "keys", "debug.keystore")
 live = os.path.expanduser("~/android-dev/debug.keystore")
 if os.path.exists(kp) and os.path.exists(live):
@@ -184,4 +184,4 @@ print()
 if fails:
     print("verify_beta: FAIL — " + ", ".join(fails))
     sys.exit(1)
-print("verify_beta v2.2-beta4: PASS — keep-awake scoped to play, init cannot die silently, import capped, exit + disclosure words in place, keystore guarded + backed up, cheap SHOULDs done, wheel icons 2x, usage order surfaced + unstuck")
+print("verify_beta v2.2-beta5: PASS — keep-awake scoped to play, init cannot die silently, import capped, exit + disclosure words in place, keystore guarded + backed up, cheap SHOULDs done, wheel icons 2x, usage order surfaced + unstuck, AUTO fights bosses + collects")
