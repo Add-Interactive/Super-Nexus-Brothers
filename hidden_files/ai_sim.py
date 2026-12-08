@@ -256,10 +256,10 @@ def build_level(idx, blocks='new'):
         a0 = SX0(3)
         boss_arena(a0 + 46, a0 + 90)
         boss_spec(1, a0 + 46, a0 + 52, a0 + 76, a0 + 70, a0 + 90)   # BRAMBLEBACK
-        dcoins(a0 + 56.5, GY - 8.8, 3); dcoins(a0 + 73.5, GY - 8.8, 3)
+        dcoins(a0 + 62.5, GY - 8.8, 3); dcoins(a0 + 71.5, GY - 8.8, 3)
         plat(a0 + 51, GY, 10); solid(a0 + 48, GY - 3); solid(a0 + 50, GY - 3); solid(a0 + 50, GY - 6)
-        plat(a0 + 53, GY - 6.8, 7); solid(a0 + 86, GY - 3); solid(a0 + 83, GY - 3); solid(a0 + 83, GY - 6)
-        plat(a0 + 70, GY - 6.8, 7)
+        plat(a0 + 59, GY - 6.8, 7); solid(a0 + 86, GY - 3); solid(a0 + 83, GY - 3); solid(a0 + 83, GY - 6)
+        plat(a0 + 68, GY - 6.8, 7)
     elif idx == 4:
         chain(0); steps(38, 5, 8, 2, 9, 5)
         mover(76, 10, 7, 1); plat(84, GY - 16, 8)
@@ -296,10 +296,10 @@ def build_level(idx, blocks='new'):
         a0 = SX0(3)
         boss_arena(a0 + 46, a0 + 90)
         boss_spec(2, a0 + 46, a0 + 52, a0 + 76, a0 + 70, a0 + 90)   # VOLTCLAW
-        dcoins(a0 + 56.5, GY - 8.8, 3); dcoins(a0 + 73.5, GY - 8.8, 3)
+        dcoins(a0 + 62.5, GY - 8.8, 3); dcoins(a0 + 71.5, GY - 8.8, 3)
         plat(a0 + 49, GY, 12); solid(a0 + 48, GY - 3); solid(a0 + 50, GY - 3); solid(a0 + 50, GY - 6)
-        plat(a0 + 53, GY - 6.8, 7); solid(a0 + 86, GY - 3); solid(a0 + 83, GY - 3); solid(a0 + 83, GY - 6)
-        plat(a0 + 70, GY - 6.8, 7)
+        plat(a0 + 59, GY - 6.8, 7); solid(a0 + 86, GY - 3); solid(a0 + 83, GY - 3); solid(a0 + 83, GY - 6)
+        plat(a0 + 68, GY - 6.8, 7)
     elif idx == 8:
         dcoins(SX0(0) + 31.5, GY - 9.6, 3)
         steps(6, 5, 9, 2, 11, 5)
@@ -380,10 +380,10 @@ def build_level(idx, blocks='new'):
         a0 = SX0(3)
         boss_arena(a0 + 4, a0 + 43)
         boss_spec(4, a0 + 4, a0 + 10, a0 + 34, a0 + 28, a0 + 43)   # THE FORGEMASTER
-        dcoins(a0 + 14.5, GY - 8.8, 3); dcoins(a0 + 31.5, GY - 8.8, 3)
+        dcoins(a0 + 20.5, GY - 8.8, 3); dcoins(a0 + 29.5, GY - 8.8, 3)
         solid(a0 + 6, GY - 3); solid(a0 + 8, GY - 3); solid(a0 + 8, GY - 6)
         solid(a0 + 37, GY - 3); solid(a0 + 40, GY - 3); solid(a0 + 37, GY - 6)
-        plat(a0 + 11, GY - 6.8, 7); plat(a0 + 28, GY - 6.8, 7)
+        plat(a0 + 17, GY - 6.8, 7); plat(a0 + 26, GY - 6.8, 7)
         spring(a0 + 59, GY)
         enemy_seg(4, 0.5, EK_WALKER)
     elif idx == 16:
@@ -522,14 +522,16 @@ def _coin_draws(idx, w):
     if idx == 2: n += 1
     return n
 
-def block_clear(bx, plats, springs, solids=()):
+def block_clear(bx, plats, springs, solids=(), arena=None):
     """The beta4 clearance rule (GameView.blockClear mirrors it): a
     block is clear iff its bump span [bx-1.4, bx+4.4] overlaps no plat
     at the block's own height, no spring's launch column, and no
     ground-reachable solid stack's hop zone [sx-7, sx+7] — a block
     hanging over a stack's takeoff column bump-kills the hop the
     stack demands (the L1 seg-4 park: block span ending at 148.8,
-    the stack's contact column at 148.7)."""
+    the stack's contact column at 148.7). v2.3-beta5 adds: never
+    inside a boss arena (arena = (gate-2, wall+2)) — a head-height
+    block roofs the fight's own perch climbs and stomp dives."""
     lo, hi = bx - 1.4, bx + 4.4
     for (px, py, pw) in plats:
         if abs(py - (GY - 5)) < 1.6 and px < hi and px + pw > lo: return False
@@ -537,6 +539,7 @@ def block_clear(bx, plats, springs, solids=()):
         if sx - 0.8 < hi and sx + 3.8 > lo: return False
     for (sx, sy) in solids:
         if sy >= GY - 9 and sx - 7 < hi and sx + 7 > lo: return False
+    if arena is not None and lo < arena[1] and hi > arena[0]: return False
     return True
 
 def place_blocks(w, idx, legacy=False):
@@ -551,6 +554,9 @@ def place_blocks(w, idx, legacy=False):
     if idx == 2: plats.append((102.0, GY - 5.1, 12.0))   # authorTubes' crack-cover plat
     springs = list(w.springs)
     solids = list(w.solids)
+    arena = None
+    if getattr(w, 'boss', None) is not None:
+        arena = (w.boss['gate'] - 2, w.boss['wall'] + 2)   # v2.3-beta5: arenas stay block-free
     out = []
     for (a, b) in w.segs:
         ln = b - a
@@ -560,21 +566,21 @@ def place_blocks(w, idx, legacy=False):
             continue
         bx = a + 5 + r.next_float() * max(2.0, ln - 12)
         tries = 0
-        while not block_clear(bx, plats, springs, solids) and tries < 4:
+        while not block_clear(bx, plats, springs, solids, arena) and tries < 4:
             bx = a + 5 + r.next_float() * max(2.0, ln - 12); tries += 1
-        if not block_clear(bx, plats, springs, solids):
+        if not block_clear(bx, plats, springs, solids, arena):
             bx = -1.0; cand = a + 5
             while cand <= b - 8:
-                if block_clear(cand, plats, springs, solids): bx = cand; break
+                if block_clear(cand, plats, springs, solids, arena): bx = cand; break
                 cand += 2
         if bx >= 0: out.append([bx, GY - 5, False])
         if ln > 34:
             bx2 = a + ln * 0.62
-            if not block_clear(bx2, plats, springs, solids):
+            if not block_clear(bx2, plats, springs, solids, arena):
                 bx2 = -1.0
                 for off in (2, -2, 4, -4):
                     c = a + ln * 0.62 + off
-                    if a + 3 <= c <= b - 6 and block_clear(c, plats, springs, solids): bx2 = c; break
+                    if a + 3 <= c <= b - 6 and block_clear(c, plats, springs, solids, arena): bx2 = c; break
             if bx2 >= 0: out.append([bx2, GY - 5, False])
     w.blocks = out
 
@@ -699,7 +705,7 @@ class Sim:
         else:
             s._boss_shell(b.arenaX1 - 2.5, GY - 6.8, 1)   # right-perch shell
             if b.cfg == BOSS_VOLT:
-                s._boss_shell(b.arenaX0 + 4.5, GY - 6.8, 1)   # left-perch shell
+                s._boss_shell(b.arenaX0 + 7.5, GY - 6.8, 1)   # left-perch shell
                 b.tossT = 2.0
             if b.cfg == BOSS_GALE:
                 s._boss_shell(b.arenaX0 + 6.0, GY, 0)   # the deck turtle walks the lane
@@ -760,11 +766,21 @@ class Sim:
             b = s.boss
             if b is not None and b.active and not b.dead and b.st not in (7, 8):
                 if b.x - 0.4 < fb['x'] < b.x + b.bodyW + 0.4 and b.top() + b.yOff < fb['y'] < GY + b.yOff + 0.5:
-                    fb['vx'] = -fb['vx']
-                    fb['x'] = b.x + b.bodyW + 0.8 if fb['vx'] > 0 else b.x - 0.8
-                    fb['vy'] = -8.0
-                    s.events.append('fireball_bounced_boss')
-                    continue
+                    if b.cfg != BOSS_KG and b.invulnT <= 0:
+                        # v2.3-beta5 (Jeff's rule): fire burns a SUB-BOSS —
+                        # 1 HP at any time, the ball is spent. King Gear
+                        # (cfg 0) stays immune: his balls bounce, below.
+                        fb['dead'] = True
+                        s.events.append('fireball_hit_boss')
+                        s.boss_hit(True)
+                        continue
+                    if b.cfg == BOSS_KG:
+                        fb['vx'] = -fb['vx']
+                        fb['x'] = b.x + b.bodyW + 0.8 if fb['vx'] > 0 else b.x - 0.8
+                        fb['vy'] = -8.0
+                        s.events.append('fireball_bounced_boss')
+                        continue
+                    # a sub-boss in his invuln flash: the ball flies on unspent
             for e in s.w.enemies:
                 if e.state in (4, 5, 7, 8): continue
                 eFeet = e.feetY(s.time); eTop = eFeet - 3.7
@@ -2694,6 +2710,21 @@ class BrainNew(BrainBase):
             if e.state == 1 and abs(e.surfY - GY) < 2: return e
         return None
 
+    def boss_perch_shell(s, g):
+        """v2.3-beta5: a still shell ON the perch the hero stands on AND
+        inside try_shell_b's pickup reach — the mirror of Java's
+        aiBossPerchShell. The Voltclaw st-3 branch used to press B at
+        any shell merely listed on the perch; the pickup no-ops when
+        the shell is out of reach and the branch had already claimed
+        the tick, freezing the hero for the whole stun."""
+        if g.standPlat is None: return None
+        for e in g.w.enemies:
+            if e.state != 1: continue
+            if abs(e.surfY - g.standPlat.y) >= 0.6: continue
+            if not (g.standPlat.x - 1 < e.x < g.standPlat.x + g.standPlat.w): continue
+            if abs((e.x + 2.2) - g.hx) < 4.4 and abs(e.surfY - g.hy) < 3.4: return e
+        return None
+
     def boss_shell_play(s, g, b, shell):
         """(goR, goL) for the walk-in kick: stage on the far side of the
         shell from the boss, then walk through it toward him."""
@@ -2731,6 +2762,20 @@ class BrainNew(BrainBase):
         roomL = bcx - b.gateX; roomR = b.wallX - bcx
         dist = 10.0 if b.cfg == BOSS_KG else 9.5
         x = bcx - dist if roomL >= roomR else bcx + dist
+        x = max(b.gateX + 3.5, min(b.wallX - 5.0, x))
+        if b.cfg == BOSS_BRAMBLE and s.boss_vine_threat(g, x):
+            for cand in (x + 3.5, x - 3.5, x + 7.0, x - 7.0):
+                if b.gateX + 2 < cand < b.wallX - 3 and not s.boss_vine_threat(g, cand):
+                    x = cand; break
+        return x
+
+    def boss_fire_x(s, g, b):
+        """v2.3-beta5: the firing spot — ~10.5 cells from a sub-boss on
+        the side with room, clamped inside the arena; Brambleback's
+        spot also steps off any live vine crack. Mirrors aiBossFireX."""
+        bcx = b.cx()
+        roomL = bcx - b.gateX; roomR = b.wallX - bcx
+        x = bcx - 10.5 if roomL >= roomR else bcx + 10.5
         x = max(b.gateX + 3.5, min(b.wallX - 5.0, x))
         if b.cfg == BOSS_BRAMBLE and s.boss_vine_threat(g, x):
             for cand in (x + 3.5, x - 3.5, x + 7.0, x - 7.0):
@@ -3022,6 +3067,23 @@ class BrainNew(BrainBase):
         # ---------- just hit him: he wakes angry — be elsewhere ----------
         if not moveSet and b.invulnT > 0 and abs(bcx - hcx) < 7.5:
             goR = hcx > bcx; goL = not goR; moveSet = True
+        # ---------- FIRE: lit at a sub-boss — shoot him (v2.3-beta5) ----------
+        # Jeff's rule: fire burns a sub-boss at any time, so while AUTO
+        # holds fire it is the primary offence — stand off at the firing
+        # spot, face him, and shoot; the mechanics strategy below takes
+        # over again the moment fire is lost. King Gear is immune and a
+        # high Galehawk is beyond a floor ball's reach, so neither is
+        # engaged this way. Survival above still outranks shooting.
+        if not moveSet and g.fire and g.carrying is None and b.cfg != BOSS_KG \
+                and b.st not in (7, 8) and not (b.cfg == BOSS_GALE and b.yOff < -6.5):
+            fx = s.boss_fire_x(g, b)
+            if abs(fx - hcx) > 1.2:
+                goR, goL, jump, full = s.boss_move_toward(g, fx, GY)
+            elif (bcx > hcx) == g.hFace:
+                g.press_b(); wait = True
+            else:
+                goR = bcx > hcx; goL = not goR
+            moveSet = True
         # ---------- ATTACK: the core is open — stomp it (P2+ King Gear: shell it) ----------
         if not moveSet and coreOpen:
             shell = s.boss_floor_shell(g)
@@ -3045,15 +3107,16 @@ class BrainNew(BrainBase):
                 # slides in; the st-0-only throw rule wasted the window)
                 if (bcx > hcx) == g.hFace: g.press_b()
                 else: goR = bcx > hcx; goL = not goR
-            elif b.cfg == BOSS_VOLT and b.st == 3 and g.standPlat is not None:
-                # v2.3: on the perch over him the drop play cannot land
-                # (the perch is wider than the boss) — take the perch's
-                # own stilled shell instead: pick it up, the throw
-                # comes next tick via the branch above
-                for e in g.w.enemies:
-                    if e.state == 1 and abs(e.surfY - g.standPlat.y) < 0.6 \
-                            and g.standPlat.x - 1 < e.x < g.standPlat.x + g.standPlat.w:
-                        g.press_b(); break
+            elif b.cfg == BOSS_VOLT and b.st == 3 and s.boss_perch_shell(g) is not None:
+                # v2.3: on the perch over him, take the perch's own
+                # stilled shell: pick it up, the throw comes next tick
+                # via the branch above. v2.3-beta5: gated on the shell
+                # being in pickup REACH (boss_perch_shell) — pressing B
+                # at an unreachable perch shell froze the hero for the
+                # whole stun; with no shell in reach the chain falls
+                # through to the drop play below, which CAN land now
+                # that the perches no longer roof his stun.
+                g.press_b()
             elif aboveBand and g.standPlat is not None:
                 # on a perch over his band: the stomp is a DROP — walk off
                 # the edge whose fall lands on him (not "toward his

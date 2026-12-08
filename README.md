@@ -2166,6 +2166,59 @@ read-only: its only state is view state, and it touches no gameplay
 code path. All nine harnesses pass (gen / ai / migration / enemy
 physics / gear / boot / editor / beatability / help).
 
+## v2.3-beta5 — THE FIRST BOSS'S ROOF IS GONE, AND FIRE IS A SUB-BOSS WEAPON (2026-12-08)
+
+Jeff fought Brambleback himself and found the stun broken: *"there
+is a platform that covers the boss when he is stunned — move this
+platform or get rid of it so the player can stomp on him."* He was
+right. When Brambleback charges a wall and wilts, a perch platform
+sat directly over his left-wall stun — a drop aimed at his crown
+landed on the perch instead, and the stomp never connected. The
+same roof covered Voltclaw's and the Forgemaster's wall stuns.
+
+**The perches MOVED — they were not deleted.** They are the only
+shelter from a boss charge (a shockwave is beaten by height, and the
+perches are the height), so in Levels 4, 8 and 16 both wall-side
+perches slid inward, far enough that NEITHER wall-stun footprint is
+covered any more, close enough to still shelter a charge. The coin
+arcs, the shard nooks and the shell staged on Voltclaw's perch moved
+with them. Galehawk's crash stun already sat open between his
+perches — Level 12 is untouched — and King Gear's arena was left
+exactly as designed, at Jeff's word ("first boss").
+
+**Boss arenas are now block-free, too.** Fixing the perches exposed
+a second ceiling of the same kind: the generator's dice blocks hung
+at head height over two arenas (the Forgemaster's pair sat over his
+dive lane, and every jump off that floor died on its first frame).
+Boss arenas are authored fight spaces, so the generator no longer
+places dice blocks inside any of the five — the fight's jumps have
+no ceiling. The course clearance rule from beta4 is unchanged
+everywhere else.
+
+**And fire is now a sub-boss weapon — by design, Jeff's call.**
+*"I want sub bosses to be killed by fire balls."* A fireball burns
+any of the four sub-bosses for 1 HP, at ANY time — no stun window,
+no mechanics needed. That is the reward for the hard part: carrying
+an Ember Bloom through a whole level without taking a single hit,
+because one hit still spends the form and the fire together. King
+Gear alone is immune — his fireballs bounce off harmlessly, and his
+fight stays the full core-language exam. AUTO knows the new rule:
+arrive at a sub-boss lit and it stands off and shoots as its primary
+offence, falling back to the mechanics the moment fire is lost. The
+in-game Help says all of this now, in the boss cards and the Ember
+Bloom entry.
+
+AUTO also got two quiet brain repairs the perch move shook loose:
+it no longer presses B at a perch shell it cannot reach (that froze
+it on Voltclaw's perch for a whole stun), and the Forgemaster fight
+works again now that his arena has no ceiling. Measured in the
+simulator: Brambleback's dedicated fight is a clean kill now (5
+hits, 5 → 0 HP — beta4's best left him at 3), Voltclaw takes 2 hits
+(6 → 4), the Forgemaster 3 (7 → 4), and the AUTO campaign still
+walls at Level 4 on the full road — the campaign fights him with
+reset HP per attempt, so the honest wall stands until AUTO learns
+to survive the whole fight in one go.
+
 ## v2.3-beta4 — AUTO NEVER GETS STUCK IN 1-1 AGAIN (2026-12-08)
 
 Jeff watched AUTO play the redesigned Level 1 and caught it frozen:

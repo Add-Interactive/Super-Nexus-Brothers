@@ -806,26 +806,68 @@ for _kind, _nm in ((_sim.EK_WALKER, 'walker'), (_sim.EK_SPIKY, 'spiky')):
         fails.append(f'v2.3 fireball vs {_nm}: events={s.events} enemyState={_e.state}')
     else:
         rows.append(f'v2.3 fireball: B while fire-powered burns the {_nm} on contact')
-# (v7) a fireball BOUNCES OFF a boss — no damage, direction reversed
-s = _trigger_boss(3)
-if s.boss is not None and s.boss.active:
+# (v7) fireballs vs bosses — v2.3-beta5 (Jeff's rule, decided
+# 2026-12-08 13:12 EST): a fireball BURNS a sub-boss for 1 HP at ANY
+# time (the ball is spent) — the reward for carrying fire through the
+# level unhit. KING GEAR alone is immune: his balls bounce off, HP
+# unmoved. Each sub-boss is scripted into a state that is NOT his
+# damage window, to prove the any-time rule: Brambleback and the
+# Forgemaster in a plain walk, Voltclaw mid-OVERCHARGE (where a shell
+# would backfire), Galehawk in his GOLD taunt (where even a stomp
+# fails). The lane is cleared of minions/shells first so nothing eats
+# the ball before it reaches him.
+for _idx, _nm, _st in ((3, 'Brambleback', 0), (7, 'Voltclaw', 11), (11, 'Galehawk', 12),
+                       (15, 'Forgemaster', 0), (19, 'King Gear', 0)):
+    s = _trigger_boss(_idx)
+    if s.boss is None or not s.boss.active:
+        fails.append(f'v2.3 fireball vs {_nm}: boss never activated in the trigger run')
+        continue
     s.brain = _NullBrain(); s.brain.bind(s)
     _hp0 = s.boss.hp
-    s.big = True; s.fire = True; s.hFace = True; s.invT = 9.0
+    s.big = True; s.fire = True; s.invT = 9.0
     for _ in range(60 * 6):   # outlast the intro ROAR (st 7: contact is off both ways, fire included)
         s.step()
         if s.boss.st not in (7, 8): break
-    s.hx = s.boss.x - 10.0; s.hy = GY; s.hvx = s.hvy = 0.0; s.onGround = True
+    b = s.boss
+    b.st = _st; b.stT = 3.0; b.yOff = 0.0; b.vy = 0.0; b.invulnT = 0.0
+    if _idx == 11: b.x = b.mastX + 1.5 - b.bodyW / 2.0   # grounded at the mast, clear of its ball shadow
+    s.w.enemies = []          # clear the lane: no minion/shell eats the ball first
+    s.carrying = None; s.starT = 0.0; s.fireballs = []; s.events = []
+    s.w.powers = [pw for pw in s.w.powers if pw[0] != _sim.PW_STAR or pw[3]]
+    _hx = max(b.gateX + 3.0, min(b.x - 10.0, b.wallX - 12.0))
+    s.hx = _hx; s.hy = GY; s.hvx = s.hvy = 0.0; s.onGround = True; s.standPlat = None
+    s.hFace = b.x > s.hx
     s.press_b()
     for _ in range(60 * 3):
         s.step()
-        if 'fireball_bounced_boss' in s.events: break
-    if not ('fireball_bounced_boss' in s.events and s.boss.hp == _hp0):
-        fails.append(f'v2.3 fireball vs boss: events={s.events} hp {_hp0}->{s.boss.hp}')
+        if 'fireball_hit_boss' in s.events or 'fireball_bounced_boss' in s.events: break
+    if _idx == 19:
+        if not ('fireball_bounced_boss' in s.events and s.boss.hp == _hp0):
+            fails.append(f'v2.3 fireball vs King Gear: events={s.events} hp {_hp0}->{s.boss.hp}')
+        else:
+            rows.append(f'v2.3 fireball: bounces off King Gear harmlessly — boss HP unchanged ({_hp0}), ball reversed (he is the one boss fire cannot touch)')
     else:
-        rows.append('v2.3 fireball: bounces off Brambleback harmlessly — boss HP unchanged, ball reversed')
+        _bf = [e for e in s.events if isinstance(e, tuple) and e[0] == 'backfire']
+        if not ('fireball_hit_boss' in s.events and s.boss.hp == _hp0 - 1 and 'fireball_bounced_boss' not in s.events and not _bf):
+            fails.append(f'v2.3 fireball vs {_nm}: events={s.events} hp {_hp0}->{s.boss.hp}')
+        else:
+            rows.append(f'v2.3 fireball: burns {_nm} for 1 HP outside any window (HP {_hp0}->{s.boss.hp}), ball spent, no bounce, no backfire')
+# (v7b) v2.3-beta5: AUTO WITH FIRE — the boss brain shoots a sub-boss
+# as its primary offence while lit (the FIRE block in decide_boss).
+s = _trigger_boss(3)
+if s.boss is None or not s.boss.active:
+    fails.append('v2.3-beta5 AUTO fire (v7b): Brambleback never activated in the trigger run')
 else:
-    fails.append('v2.3 fireball vs boss: Brambleback never activated in the trigger run')
+    s.big = True; s.fire = True
+    _hp0 = s.boss.hp; s.events = []
+    for _ in range(60 * 25):
+        s.step()
+        if 'fireball_hit_boss' in s.events: break
+        if s.done: break
+    if not ('fireball_hit_boss' in s.events and s.boss.hp <= _hp0 - 1):
+        fails.append(f'v2.3-beta5 AUTO fire (v7b): events={s.events} hp {_hp0}->{s.boss.hp} hearts={s.hearts}')
+    else:
+        rows.append(f'v2.3-beta5 AUTO fire (v7b): lit AUTO shot Brambleback as its primary offence (HP {_hp0}->{s.boss.hp})')
 # (v8) at most 2 fireballs alive, however fast B is mashed
 s = _manual(_world([(0, 80)], 75), _sim.CH_PAX)
 s.fire = True
@@ -1006,6 +1048,121 @@ for marker in ('aiWatchdog', 'aiBlockThreat', 'blockClear', 'genClearBlocks',
 else:
     rows.append('beta4 source tie-in: GameView.java carries the watchdog, the block scan + shifted takeoffs, the detour/ascent blacklists, the wait witnesses and the generator clearance rule')
 
+# ================= v2.3-beta5: PERCHES OFF THE WALL STUNS =================
+# Jeff fought Brambleback himself and found the stun un-stompable: the
+# left perch roofed the left-wall stun, so a floor-jump drop landed on
+# the perch instead of the crown. The same pattern roofed Voltclaw's
+# and the Forgemaster's wall stuns; Galehawk's crash stun sits between
+# his perches and was already open; King Gear is out of scope (Jeff
+# said "first boss"). Both wall-side perches in L4/L8/L16 slid inward
+# so NEITHER wall-stun footprint is covered; coin arcs, shard nooks
+# and Voltclaw's staged left-perch shell moved with them. The AI's
+# perch camp is dynamic (it scans the plat list), so no brain change
+# was needed for the geometry — these fixtures prove the geometry
+# and the drop. And the fireball rule (Jeff, decided 2026-12-08
+# 13:12 EST): fire BURNS the four sub-bosses — 1 HP a ball at any
+# time; the (v7) loop above proves it state by state, and King Gear
+# alone stays immune. Two more beta5 fixes ride along: boss arenas
+# no longer take dice blocks at all (L16's pair roofed the
+# Forgemaster's dive lane once his perches slid in — the (p4) sweep
+# proves every arena block-free), and Voltclaw's perch-shell press
+# is gated on pickup reach (the (p5) source pins).
+# (p1) layout: the live perches moved inward, the frozen beta1
+# reproductions did not, Galehawk untouched, shells/nooks moved too.
+# Counts over the whole file: live copies + frozen copies.
+_live = {
+    'dPlatAbs(a0 + 59, groundY - 6.8f, 7, dStyle());': 2,   # L4+L8 left perch
+    'dPlatAbs(a0 + 68, groundY - 6.8f, 7, dStyle());': 2,   # L4+L8 right perch
+    'dPlatAbs(a0 + 17, groundY - 6.8f, 7, dStyle());': 1,   # L16 left perch
+    'dPlatAbs(a0 + 26, groundY - 6.8f, 7, dStyle());': 1,   # L16 right perch
+    'dCoinsAbs(a0 + 62.5f, groundY - 8.8f, 3);': 2,
+    'dCoinsAbs(a0 + 71.5f, groundY - 8.8f, 3);': 2,
+    'dCoinsAbs(a0 + 20.5f, groundY - 8.8f, 3);': 1,
+    'dCoinsAbs(a0 + 29.5f, groundY - 8.8f, 3);': 1,
+    'new LObj(O_SHARD, a0 + 71, groundY - 6.8f)': 1,
+    'new LObj(O_SHARD, a0 + (idx == 11 ? 33 : 29), groundY - 6.8f)': 1,
+    'bossShellObj(boss.arenaX0 + 7.5f, groundY - 6.8f)': 1,
+}
+_frozen = {
+    'dPlatAbs(a0 + 53, groundY - 6.8f, 7, dStyle());': 2,   # L4+L8, frozen only
+    'dPlatAbs(a0 + 70, groundY - 6.8f, 7, dStyle());': 2,   # L4+L8, frozen only
+    'dPlatAbs(a0 + 11, groundY - 6.8f, 7, dStyle());': 1,   # L16, frozen only
+    'dPlatAbs(a0 + 28, groundY - 6.8f, 7, dStyle());': 1,   # L16, frozen only
+    'dPlatAbs(a0 + 13, groundY - 6.8f, 7, dStyle());': 2,   # Galehawk, live + frozen
+    'dPlatAbs(a0 + 30, groundY - 6.8f, 7, dStyle());': 2,   # Galehawk, live + frozen
+    'dCoinsAbs(a0 + 56.5f, groundY - 8.8f, 3);': 2,
+    'dCoinsAbs(a0 + 73.5f, groundY - 8.8f, 3);': 2,
+    'dCoinsAbs(a0 + 14.5f, groundY - 8.8f, 3);': 1,
+    'dCoinsAbs(a0 + 31.5f, groundY - 8.8f, 3);': 1,
+    'new LObj(O_SHARD, a0 + 73, groundY - 6.8f)': 1,
+    'new LObj(O_SHARD, a0 + (idx == 11 ? 33 : 31), groundY - 6.8f)': 1,
+    'bossShellObj(boss.arenaX0 + 4.5f, groundY - 6.8f)': 0,
+}
+_bad = []
+for _want, _n in list(_live.items()) + list(_frozen.items()):
+    if SRC.count(_want) != _n:
+        _bad.append(f'{_want!r} x{SRC.count(_want)} (want {_n})')
+if _bad:
+    fails.append('beta5 layout (p1) perch/shard/shell counts wrong: ' + '; '.join(_bad))
+else:
+    rows.append('beta5 layout (p1): live perches slid inward (L4/L8 59/68, L16 17/26) with coins, shard nooks and Voltclaw\'s staged shell moved with them; frozen beta1 reproductions untouched (53/70, 11/28); Galehawk\'s perches unchanged (13/30)')
+# (p2) the drop-stomp Jeff asked for, scripted: Brambleback stunned
+# against the left wall, hero standing on the moved left perch, the
+# real BrainNew driving. The wilt is clean (vines wilted, no respawn
+# inside the window, no star to block contact both ways).
+s = _trigger_boss(3)
+if s.boss is None or not s.boss.active:
+    fails.append('beta5 drop-stomp (p2): Brambleback never activated in the trigger run')
+else:
+    b = s.boss
+    b.x = b.arenaX0; b.st = 3; b.stT = 3.2; b.invulnT = 0.0; b.yOff = 0.0; b.vy = 0.0
+    b.vineT = 6.0; s.wilt_vines()
+    s.w.powers = [pw for pw in s.w.powers if pw[0] != _sim.PW_STAR or pw[3]]
+    s.starT = 0.0; s.fire = False; s.fireballs = []; s.carrying = None
+    s.hearts = 3; s.invT = 0.0
+    _perch = [pl for pl in s.w.plats if abs(pl.x - (b.arenaX0 + 7)) < 0.6 and abs(pl.y - (GY - 6.8)) < 0.1]
+    if not _perch:
+        fails.append('beta5 drop-stomp (p2): moved left perch not found in the sim world')
+    else:
+        s.standPlat = _perch[0]
+        s.hx = b.arenaX0 + 10.5; s.hy = GY - 6.8; s.hvx = s.hvy = 0.0; s.onGround = True
+        s.events = []
+        for _ in range(60 * 10):
+            s.step()
+            if any(e[0] == 'hit' and not e[1] and e[2] == 3 for e in s.events): break
+            if s.done: break
+        _stomps = [e for e in s.events if e[0] == 'hit' and not e[1] and e[2] == 3]
+        if not (_stomps and s.boss.hp <= 4):
+            fails.append(f'beta5 drop-stomp (p2): stomps={_stomps} hp={s.boss.hp} events={s.events} hearts={s.hearts}')
+        else:
+            rows.append(f'beta5 drop-stomp (p2): hero on the moved left perch drops onto the left-wall wilt — stomp connects, Brambleback 5->{s.boss.hp} HP (the roof is gone)')
+# (p3) the Brambleback full fight is re-run by the (a) fixture above
+# (hits >= 2, hp <= 3, every stomp inside the wilt window) and the
+# campaign bar below — the perch move is expected to improve both;
+# the numbers they print are the re-measurement. No bar was loosened
+# for this build: if the moved perch broke the fight, (a) fails.
+# The Voltclaw and Forgemaster full fights in (a) are likewise the
+# re-run for the reach gate and the arena block exclusion: both had
+# regressed to 0 hits on the moved perches (a frozen perch press in
+# L8; a head-height block over the dive lane in L16), and their
+# printed numbers are the honest re-measurement.
+# (p4) every boss arena is block-free in the generated layout: no
+# Nexus block's bump span may overlap [gate-2, wall+2].
+for _idx in (3, 7, 11, 15, 19):
+    _w = _sim.build_level(_idx)
+    _sp = _w.boss
+    _bad_blocks = [bl for bl in _w.blocks if bl[0] - 1.4 < _sp['wall'] + 2 and bl[0] + 4.4 > _sp['gate'] - 2]
+    if _bad_blocks:
+        fails.append(f'beta5 arena blocks (p4): L{_idx+1} has blocks inside the arena span: {_bad_blocks}')
+if not any('arena blocks (p4)' in f for f in fails):
+    rows.append('beta5 arena blocks (p4): all five boss arenas are block-free in the generated layout (gate-2..wall+2) — the fight\'s jumps have no ceiling')
+# (p5) source pins for the beta5 brain/fire/arena code paths.
+for _marker in ('aiBossPerchShell()', 'aiBossFireX()', 'pbWallX + 2f', 'boss.cfg != BOSS_KG && boss.invulnT <= 0f'):
+    if _marker not in SRC:
+        fails.append(f'beta5 source pin (p5): {_marker!r} missing from GameView.java')
+if not any('source pin (p5)' in f for f in fails):
+    rows.append('beta5 source pins (p5): aiBossPerchShell (reach gate), aiBossFireX (AUTO fire spot), the arena block exclusion and the sub-boss fire rule are all in the Java source')
+
 for r in rows:
     print(' ', r)
 if fails:
@@ -1013,4 +1170,4 @@ if fails:
     for f in fails:
         print('  -', f)
     sys.exit(1)
-print('verify_ai v2.3-beta4: PASS — everything beta5 proved, on the RAISED jump (verified against the re-ported constants): base budget finishes all open levels; gates block base, pass for their hero; all five boss fights genuinely fought on the modelled engine (Brambleback vine discipline + wilt-window stomps, Voltclaw backfire pressed — now by shell, since the taller dive lands on his shielding perch, Galehawk mast crashes baited, Forgemaster flare never taken, King Gear core language: GOLD by shell only, DARK never attacked, off the floor for the Core Slam, EXPOSED stomped on a cut dive when the window is short); the AUTO campaign integrity holds and the simulated campaign still walls at L4 — but Brambleback now DIES in some run contexts (best HP 0-2 across contexts, was a flat 2), the collecting layer still takes safe loot and leaves guarded-pit coins, and the new v2.3 fixtures prove the form system (berry grows, BIG hurt shrinks heart-free, SMALL hurt costs the heart), the Ember Bloom (grow + fire), fireballs (walker + spiky burned, boss bounced harmlessly, max 2 alive), the rainbow star (hue filter + sparkles keyed on the star timer, cleared clean) and the 8-way pad sector map (both up-diagonals resolve to direction + UP); and the v2.3-beta4 fixtures prove the L1 first-star stall end to end — the genWide draw replay reproduces the phone\'s blocks exactly (the seg-1 block embedded in the staircase at the star\'s height), the pre-beta4 brain stalls on it for 60s with the stillness sampler defeated, the beta4 brain clears that same world, the 20-level sweep goes from 75 trap-class blocks to zero under the clearance rule, a block-covered loot ledge is abandoned + blacklisted, the watchdog escapes a genuine dead end and burns the attempt on the second stall in the zone, and the campaign under frame-timing jitter walks the same road (L1-L3, wall L4)')
+print('verify_ai v2.3-beta5: PASS — everything beta5 proved, on the RAISED jump (verified against the re-ported constants): base budget finishes all open levels; gates block base, pass for their hero; all five boss fights genuinely fought on the modelled engine (Brambleback vine discipline + wilt-window stomps, Voltclaw backfire pressed — now by shell, since the taller dive lands on his shielding perch, Galehawk mast crashes baited, Forgemaster flare never taken, King Gear core language: GOLD by shell only, DARK never attacked, off the floor for the Core Slam, EXPOSED stomped on a cut dive when the window is short); the AUTO campaign integrity holds and the simulated campaign still walls at L4 — but Brambleback now DIES in some run contexts (best HP 0-2 across contexts, was a flat 2), the collecting layer still takes safe loot and leaves guarded-pit coins, and the new v2.3 fixtures prove the form system (berry grows, BIG hurt shrinks heart-free, SMALL hurt costs the heart), the Ember Bloom (grow + fire), fireballs (walker + spiky burned, the four sub-bosses burned for 1 HP a ball at any time — Voltclaw mid-overcharge, Galehawk mid-taunt — King Gear immune and bouncing them with HP unmoved, lit AUTO shooting Brambleback as its primary offence, max 2 alive), the rainbow star (hue filter + sparkles keyed on the star timer, cleared clean) and the 8-way pad sector map (both up-diagonals resolve to direction + UP); and the v2.3-beta4 fixtures prove the L1 first-star stall end to end — the genWide draw replay reproduces the phone\'s blocks exactly (the seg-1 block embedded in the staircase at the star\'s height), the pre-beta4 brain stalls on it for 60s with the stillness sampler defeated, the beta4 brain clears that same world, the 20-level sweep goes from 75 trap-class blocks to zero under the clearance rule, a block-covered loot ledge is abandoned + blacklisted, the watchdog escapes a genuine dead end and burns the attempt on the second stall in the zone, and the campaign under frame-timing jitter walks the same road (L1-L3, wall L4); and the v2.3-beta5 fixtures prove the wall-side perches slid inward off the boss stuns (the scripted wilt drop-stomp connects, frozen beta1 reproductions untouched), the five boss arenas are block-free in the generated layout, and Voltclaw\'s perch-shell press is reach-gated')

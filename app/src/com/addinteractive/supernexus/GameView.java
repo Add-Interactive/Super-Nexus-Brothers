@@ -120,7 +120,7 @@ import java.util.Set;
 public class GameView extends View {
     // ---------- screens ----------
     static final int S_LOAD = 0, S_MAP = 1, S_LEVEL = 2, S_EDIT = 3;
-    static final String BUILD_VERSION = "2.3-beta4";   // v2.2: shown in Settings + HELP > ABOUT (build.sh stamps the same string)
+    static final String BUILD_VERSION = "2.3-beta5";   // v2.2: shown in Settings + HELP > ABOUT (build.sh stamps the same string)
     int screen = S_LOAD;
     float loadT = 0f;   // v0.6: start-screen clock (was the load timer; the start screen no longer auto-advances)
     static final String[] TIPS = {
@@ -4899,6 +4899,14 @@ public class GameView extends View {
         for (LObj o : dOut) {
             if (o.type == O_SOLID && o.y >= groundY - 9f && o.x - 7f < hi && o.x + 7f > lo) return false;
         }
+        // v2.3-beta5: never inside a boss arena. The arena is an authored
+        // fight space whose jumps (perch climbs, stomp dives) ARE the
+        // fight; a head-height block there roofs them (L16's pair sat
+        // over the Forgemaster's dive lane once his perches slid inward
+        // for the beta5 stun fix, and every jump off that floor died on
+        // its first frame). pendingBoss/pb* hold THIS level's spec, set
+        // by dBossArena during authorLevel, which runs before this pass.
+        if (pendingBoss && lo < pbWallX + 2f && hi > pbGateX - 2f) return false;
         return true;
     }
     void dSolid(float x, float topY) { LObj s = new LObj(O_SOLID, x, topY); s.w = 3; dAdd(s); }
@@ -5131,16 +5139,16 @@ public class GameView extends View {
         }
         if (genBosses && (idx == 3 || idx == 7)) {   // v1.4 (§4.1): the sub-boss
             // arena nooks — zone bit 3, riding each arena's right perch
-            // (a0+70..a0+77 at -6.8, authored in cases 3/7). Gated on
+            // (a0+68..a0+75 at -6.8, authored in cases 3/7). Gated on
             // genBosses so the v1.3 layout reproduction stays exact.
             float a0 = segX0(3);
-            LObj sh = new LObj(O_SHARD, a0 + 73, groundY - 6.8f); sh.rng = 3; dAdd(sh);
+            LObj sh = new LObj(O_SHARD, a0 + 71, groundY - 6.8f); sh.rng = 3; dAdd(sh);
         }
         if (genBossesD && (idx == 11 || idx == 15)) {   // v1.6 (§4.1): zones 3-4
             // nooks — bit 3 on each Phase D arena's right perch (L12:
-            // a0+30..a0+37, L16: a0+28..a0+35, both at -6.8).
+            // a0+30..a0+37, L16: a0+26..a0+33, both at -6.8).
             float a0 = segX0(3);
-            LObj sh = new LObj(O_SHARD, a0 + (idx == 11 ? 33 : 31), groundY - 6.8f); sh.rng = 3; dAdd(sh);
+            LObj sh = new LObj(O_SHARD, a0 + (idx == 11 ? 33 : 29), groundY - 6.8f); sh.rng = 3; dAdd(sh);
         }
         if (genTubes) authorTubes(idx);   // v1.6 (§5): the seeded warp tubes
     }
@@ -5372,7 +5380,9 @@ public class GameView extends View {
                 if (genBosses) {
                     // the scaled Gear Pit (§2.0): gate a0+46, a 24-cell
                     // lane, perch pair at crown + 1.5 (tops at -6.8),
-                    // sealed flag wall, corridor spring behind it.
+                    // sealed flag wall, corridor spring behind it. v2.3-beta5:
+                    // perches slid inward (59/68) so neither wall stun is
+                    // roofed — the drop-stomp lands on the crown.
                     float a0 = segX0(3);
                     dBossArena(BOSS_BRAMBLE, a0 + 46, a0 + 52, a0 + 76, a0 + 70, a0 + 90);
                     // the arena crosses the final pit (218..225): a floor
@@ -5380,12 +5390,12 @@ public class GameView extends View {
                     // and suppresses the auto-aid pass there (aidNear).
                     dPlatAbs(a0 + 51, groundY, 10, dStyle());
                     dSolid(a0 + 48, groundY - 3); dSolid(a0 + 50, groundY - 3); dSolid(a0 + 50, groundY - 6);
-                    dPlatAbs(a0 + 53, groundY - 6.8f, 7, dStyle());
+                    dPlatAbs(a0 + 59, groundY - 6.8f, 7, dStyle());
                     dSolid(a0 + 86, groundY - 3); dSolid(a0 + 83, groundY - 3); dSolid(a0 + 83, groundY - 6);
-                    dPlatAbs(a0 + 70, groundY - 6.8f, 7, dStyle());
+                    dPlatAbs(a0 + 68, groundY - 6.8f, 7, dStyle());
                     dStack(pbWallX, 3);
-                    dCoinsAbs(a0 + 56.5f, groundY - 8.8f, 3);
-                    dCoinsAbs(a0 + 73.5f, groundY - 8.8f, 3);
+                    dCoinsAbs(a0 + 62.5f, groundY - 8.8f, 3);
+                    dCoinsAbs(a0 + 71.5f, groundY - 8.8f, 3);
                 } else {
                     dEnemySeg(4, 0.45f, EK_WALKER);   // the v1.3 layout (migration reproduction)
                 }
@@ -5447,18 +5457,18 @@ public class GameView extends View {
                 if (genBosses) {
                     // the scaled Gear Pit (§2.0), crystal-flavoured: the
                     // pillars are draw-time dressing in drawBoss; the dark
-                    // itself lives in drawBossDarkness.
+                    // itself lives in drawBossDarkness. v2.3-beta5: perches slid inward (59/68) as L4.
                     float a0 = segX0(3);
                     dBossArena(BOSS_VOLT, a0 + 46, a0 + 52, a0 + 76, a0 + 70, a0 + 90);
                     // floor plate over the final pit (211..221), as L4.
                     dPlatAbs(a0 + 49, groundY, 12, dStyle());
                     dSolid(a0 + 48, groundY - 3); dSolid(a0 + 50, groundY - 3); dSolid(a0 + 50, groundY - 6);
-                    dPlatAbs(a0 + 53, groundY - 6.8f, 7, dStyle());
+                    dPlatAbs(a0 + 59, groundY - 6.8f, 7, dStyle());
                     dSolid(a0 + 86, groundY - 3); dSolid(a0 + 83, groundY - 3); dSolid(a0 + 83, groundY - 6);
-                    dPlatAbs(a0 + 70, groundY - 6.8f, 7, dStyle());
+                    dPlatAbs(a0 + 68, groundY - 6.8f, 7, dStyle());
                     dStack(pbWallX, 3);
-                    dCoinsAbs(a0 + 56.5f, groundY - 8.8f, 3);
-                    dCoinsAbs(a0 + 73.5f, groundY - 8.8f, 3);
+                    dCoinsAbs(a0 + 62.5f, groundY - 8.8f, 3);
+                    dCoinsAbs(a0 + 71.5f, groundY - 8.8f, 3);
                 } else {
                     dTier(4, 0.4f, 5.1f, 10);        // the v1.3 layout (migration reproduction)
                     dEnemySeg(4, 0.5f, EK_BOT);
@@ -5613,15 +5623,17 @@ public class GameView extends View {
                     // plats and the two grates are the only floor that
                     // never burns. Arena span gate..wall = 39 (seg 3 is
                     // shorter here; the lane is the same 24, §2.0).
+                    // v2.3-beta5: perches slid inward (17/26) so neither wall
+                    // stun is roofed — the cool-window stomp drops clean.
                     float a0 = segX0(3);
                     dBossArena(BOSS_FORGE, a0 + 4, a0 + 10, a0 + 34, a0 + 28, a0 + 43);
                     dSolid(a0 + 6, groundY - 3); dSolid(a0 + 8, groundY - 3); dSolid(a0 + 8, groundY - 6);
                     dSolid(a0 + 37, groundY - 3); dSolid(a0 + 40, groundY - 3); dSolid(a0 + 37, groundY - 6);
-                    dPlatAbs(a0 + 11, groundY - 6.8f, 7, dStyle());
-                    dPlatAbs(a0 + 28, groundY - 6.8f, 7, dStyle());
+                    dPlatAbs(a0 + 17, groundY - 6.8f, 7, dStyle());
+                    dPlatAbs(a0 + 26, groundY - 6.8f, 7, dStyle());
                     dStack(pbWallX, 3);
                     dSpring(a0 + 59, groundY);   // the corridor's return spring, past the final pit
-                    dCoinsAbs(a0 + 14.5f, groundY - 8.8f, 3); dCoinsAbs(a0 + 31.5f, groundY - 8.8f, 3);
+                    dCoinsAbs(a0 + 20.5f, groundY - 8.8f, 3); dCoinsAbs(a0 + 29.5f, groundY - 8.8f, 3);
                 } else {
                     dEnemySeg(3, 0.4f, EK_CHARGER);   // the v1.5 layout (migration reproduction only)
                 }
@@ -6318,7 +6330,7 @@ public class GameView extends View {
                     Enemy perchR = makeEnemy(bossShellObj(boss.arenaX1 - 2.5f, groundY - 6.8f), idx);
                     perchR.state = 1; perchR.stateT = 12f; enemies.add(perchR);
                     if (boss.cfg == BOSS_VOLT) {
-                        Enemy perchL = makeEnemy(bossShellObj(boss.arenaX0 + 4.5f, groundY - 6.8f), idx);
+                        Enemy perchL = makeEnemy(bossShellObj(boss.arenaX0 + 7.5f, groundY - 6.8f), idx);
                         perchL.state = 1; perchL.stateT = 12f; enemies.add(perchL);
                     }
                     if (boss.cfg == BOSS_GALE) {   // v1.6 (§2.3): the deck turtle — the renewable shell supply walks the lane
@@ -8314,7 +8326,9 @@ public class GameView extends View {
      *  alive, a short cooldown between shots. Fireballs arc under
      *  gravity, bounce along the ground, burn normal enemies on contact
      *  (Spiky and the paused Gear-Bot included — fire is the answer to
-     *  spikes), and bounce OFF bosses and sub-bosses harmlessly. */
+     *  spikes), burn the four SUB-BOSSES for 1 HP a ball at any time
+     *  (v2.3-beta5, Jeff's rule), and bounce OFF King Gear harmlessly —
+     *  he is the one boss fire cannot touch. */
     void shootFireball() {
         if (fireCdT > 0) return;
         int alive = 0;
@@ -8359,16 +8373,29 @@ public class GameView extends View {
                 for (int i = 0; i < 4; i++) spawnSpark(fb.x, fb.y, 0xFFFF6B2C);
                 continue;
             }
-            // bosses: bounce OFF, harmlessly — the core language is not fire's to speak
+            // bosses: v2.3-beta5 (Jeff's rule) — fire BURNS a sub-boss:
+            // 1 HP at any time, no window needed, the ball is spent. That
+            // is the reward for carrying fire through a level unhit.
+            // KING GEAR is immune: his balls bounce off harmlessly, as
+            // every boss's did before this build. A sub-boss in his
+            // invuln flash lets the ball fly on unspent.
             if (boss.present && boss.active && !boss.dead && boss.st != 7 && boss.st != 8) {
                 float bTop = boss.top() + boss.yOff;
                 if (fb.x > boss.x - 0.4f && fb.x < boss.x + boss.bodyW + 0.4f && fb.y > bTop && fb.y < groundY + boss.yOff + 0.5f) {
-                    fb.vx = -fb.vx;
-                    fb.x = fb.vx > 0 ? boss.x + boss.bodyW + 0.8f : boss.x - 0.8f;
-                    fb.vy = -8f;
-                    sfx(Snd.BUMP);
-                    for (int i = 0; i < 5; i++) spawnSpark(fb.x, fb.y, 0xFFFFD23F);
-                    continue;
+                    if (boss.cfg != BOSS_KG && boss.invulnT <= 0f) {
+                        fb.dead = true;
+                        bossHit(true);
+                        for (int i = 0; i < 6; i++) spawnSpark(fb.x, fb.y, 0xFFFF6B2C);
+                        continue;
+                    }
+                    if (boss.cfg == BOSS_KG) {
+                        fb.vx = -fb.vx;
+                        fb.x = fb.vx > 0 ? boss.x + boss.bodyW + 0.8f : boss.x - 0.8f;
+                        fb.vy = -8f;
+                        sfx(Snd.BUMP);
+                        for (int i = 0; i < 5; i++) spawnSpark(fb.x, fb.y, 0xFFFFD23F);
+                        continue;
+                    }
                 }
             }
             // enemies: fire burns what stomps cannot — except shells, which just eat it
@@ -8779,6 +8806,23 @@ public class GameView extends View {
         for (Enemy e : enemies) if (e.state == 1 && Math.abs(e.surfY - groundY) < 2f) return e;
         return null;
     }
+    /** v2.3-beta5: a still shell ON the perch the hero stands on AND
+     *  inside tryShellB's pickup reach. The Voltclaw st-3 branch below
+     *  used to press B at any shell merely LISTED on the perch: the
+     *  pickup then silently no-ops when the shell is out of reach, and
+     *  the branch had already claimed the tick — the hero froze on the
+     *  perch for the whole stun (the beta5 sim stall: the shell sat
+     *  6.4 cells away, reach is 4.4). Gate on reach, not presence. */
+    Enemy aiBossPerchShell() {
+        if (standPlat == null) return null;
+        for (Enemy e : enemies) {
+            if (e.state != 1) continue;
+            if (Math.abs(e.surfY - standPlat.y) >= 0.6f) continue;
+            if (!(e.x > standPlat.x - 1 && e.x < standPlat.x + standPlat.w)) continue;
+            if (Math.abs((e.x + 2.2f) - hx) < 4.4f && Math.abs(e.surfY - hy) < 3.4f) return e;
+        }
+        return null;
+    }
     /** The walk-in kick as a direction: stage on the far side of the
      *  shell from the boss, then walk through it toward him. */
     int aiBossShellPlay(Enemy shell) {
@@ -8819,6 +8863,23 @@ public class GameView extends View {
         float roomL = bcx - boss.gateX, roomR = boss.wallX - bcx;
         float dist = boss.cfg == BOSS_KG ? 10f : 9.5f;
         float x = roomL >= roomR ? bcx - dist : bcx + dist;
+        x = Math.max(boss.gateX + 3.5f, Math.min(boss.wallX - 5f, x));
+        if (boss.cfg == BOSS_BRAMBLE && aiBossVineThreat(x)) {
+            float[] cands = {x + 3.5f, x - 3.5f, x + 7f, x - 7f};
+            for (float cand : cands) {
+                if (cand > boss.gateX + 2f && cand < boss.wallX - 3f && !aiBossVineThreat(cand)) { x = cand; break; }
+            }
+        }
+        return x;
+    }
+    /** v2.3-beta5: the firing spot — ~10.5 cells from a sub-boss on the
+     *  side with room (a fireball flies flat and fast; 10.5 leaves room
+     *  to react when he charges), clamped inside the arena;
+     *  Brambleback's spot also steps off any live vine crack. */
+    float aiBossFireX() {
+        float bcx = boss.cx();
+        float roomL = bcx - boss.gateX, roomR = boss.wallX - bcx;
+        float x = roomL >= roomR ? bcx - 10.5f : bcx + 10.5f;
         x = Math.max(boss.gateX + 3.5f, Math.min(boss.wallX - 5f, x));
         if (boss.cfg == BOSS_BRAMBLE && aiBossVineThreat(x)) {
             float[] cands = {x + 3.5f, x - 3.5f, x + 7f, x - 7f};
@@ -9182,6 +9243,25 @@ public class GameView extends View {
         if (!moveSet && boss.invulnT > 0f && Math.abs(bcx - hcx) < 7.5f) {
             goR = hcx > bcx; goL = !goR; moveSet = true;
         }
+        // ---------- FIRE: lit at a sub-boss — shoot him (v2.3-beta5) ----------
+        // Jeff's rule: fire burns a sub-boss at any time, so while AUTO
+        // holds fire it is the primary offence — stand off at the firing
+        // spot, face him, and shoot; the mechanics strategy below takes
+        // over again the moment fire is lost. King Gear is immune and a
+        // high Galehawk is beyond a floor ball's reach, so neither is
+        // engaged this way. Survival above still outranks shooting.
+        if (!moveSet && firePower && carrying == null && boss.cfg != BOSS_KG
+                && boss.st != 7 && boss.st != 8
+                && !(boss.cfg == BOSS_GALE && boss.yOff < -6.5f)) {
+            float fx = aiBossFireX();
+            if (Math.abs(fx - hcx) > 1.2f) {
+                aiBossMoveToward(fx, groundY);
+                goR = aiMoveTmp[0]; goL = aiMoveTmp[1]; jump = aiMoveTmp[2]; full = aiMoveTmp[3];
+            } else if ((bcx > hcx) == hFace) {
+                pressB(); wait = true;
+            } else { goR = bcx > hcx; goL = !goR; }
+            moveSet = true;
+        }
         // ---------- ATTACK: the core is open — stomp it (P2+ King Gear: shell it) ----------
         if (!moveSet && coreOpen) {
             Enemy shell = aiBossFloorShell();
@@ -9206,14 +9286,16 @@ public class GameView extends View {
                 // slides in; the st-0-only throw rule wasted the window)
                 if ((bcx > hcx) == hFace) pressB();
                 else { goR = bcx > hcx; goL = !goR; }
-            } else if (boss.cfg == BOSS_VOLT && boss.st == 3 && standPlat != null) {
-                // v2.3: on the perch over him the drop play cannot land
-                // (the perch is wider than the boss) — take the perch's
-                // own stilled shell instead: pick it up, the throw
-                // comes next tick via the branch above
-                for (Enemy e : enemies) {
-                    if (e.state == 1 && Math.abs(e.surfY - standPlat.y) < 0.6f && e.x > standPlat.x - 1 && e.x < standPlat.x + standPlat.w) { pressB(); break; }
-                }
+            } else if (boss.cfg == BOSS_VOLT && boss.st == 3 && aiBossPerchShell() != null) {
+                // v2.3: on the perch over him, take the perch's own
+                // stilled shell: pick it up, the throw comes next tick
+                // via the branch above. v2.3-beta5: gated on the shell
+                // being in pickup REACH (aiBossPerchShell) — pressing B
+                // at an unreachable perch shell froze the hero for the
+                // whole stun; with no shell in reach the chain falls
+                // through to the drop play below, which CAN land now
+                // that the perches no longer roof his stun.
+                pressB();
             } else if (aboveBand && standPlat != null) {
                 // on a perch over his band: the stomp is a DROP — walk
                 // off the edge whose fall lands on him (not "toward his
@@ -14843,7 +14925,7 @@ public class GameView extends View {
         "H:SIZE FORMS",
         "B:Every run starts SMALL - about two-thirds size, with a hitbox to match. A POWER BERRY grows you BIG: full size, and BIG stomps crush even a paused Gear-Bot. The form is NOT timed: it lasts across levels until a hit spends it - a hit while BIG shrinks you back to SMALL instead of costing a heart (a hit while SMALL costs the heart, as always). Dying resets you to SMALL. A berry eaten while already BIG pays +5 coins.",
         "H:POWER-UPS",
-        "B:STAR SPARK - 8 seconds invincible and faster (12 seconds once you hold 15 shards); enemies you touch flip away - and while it lasts your colours cycle RAINBOW with sparkles trailing off you, the classic invincibility shimmer. HEART CAPSULE - +1 heart, or +5 coins when your hearts are full. POWER BERRY - see SIZE FORMS above. EMBER BLOOM - the orange fire-flower (one hides in every level): it grows you BIG if you are small AND lights your fire. While the flame mark shows by your hearts, B shoots bouncing fireballs - they burn any walking enemy, even Spiky - but they bounce off bosses and sub-bosses harmlessly, and shells swallow them. One hit spends the form and the fire together.",
+        "B:STAR SPARK - 8 seconds invincible and faster (12 seconds once you hold 15 shards); enemies you touch flip away - and while it lasts your colours cycle RAINBOW with sparkles trailing off you, the classic invincibility shimmer. HEART CAPSULE - +1 heart, or +5 coins when your hearts are full. POWER BERRY - see SIZE FORMS above. EMBER BLOOM - the orange fire-flower (one hides in every level): it grows you BIG if you are small AND lights your fire. While the flame mark shows by your hearts, B shoots bouncing fireballs - they burn any walking enemy, even Spiky - and they BURN THE FOUR SUB-BOSSES too: 1 HP a ball, at any time, no window needed, so carrying fire into a sub-boss unhit is a kill in its own right. Only KING GEAR is immune - his balls bounce off harmlessly - and shells swallow them. One hit spends the form and the fire together.",
         "H:THE BUILDER",
         "B:The red BUILD button on the map opens the full level editor: every object, stamps, doors with rooms behind them, TEST FROM HERE playtesting, and MB1. level codes to share what you make. Press VERIFY and the game studies your level the way its own AI sees it - THE MAP SAYS whether it can be beaten, and lists what is stranded. Work-in-progress autosaves to a draft, so a dead battery never eats your build.",
         "H:AUTO CAMPAIGN",
@@ -14859,7 +14941,7 @@ public class GameView extends View {
         "B:Uninstalling is clean too: Android removes the game and its saved data, and nothing else on your phone is touched. You never need to uninstall just to get your old home screen back - switching the default Home app is enough.",
     };
     static final String HELP_BOSS_INTRO =
-        "Every boss wears a glowing core, and the core speaks one language. GOLD: shells only - stomping a gold core hurts YOU. FLARED, bright and open: shells AND stomps - that is the window. DARK: nothing hurts it, do not waste the attempt. Boss arenas checkpoint at the gate: die, and you restart at the arena door with full hearts while the boss resets. Sub-boss arenas are stingier than King Gear: a Heart Capsule appears only after your third death, and never a Power Berry.";
+        "Every boss wears a glowing core, and the core speaks one language. GOLD: shells only - stomping a gold core hurts YOU. FLARED, bright and open: shells AND stomps - that is the window. DARK: nothing hurts it, do not waste the attempt. One weapon ignores the language entirely: FIRE. A fireball burns any of the four SUB-BOSSES for 1 HP at any time - no window, no mechanics - so carrying an Ember Bloom into a sub-boss unhit is a kill in its own right. King Gear alone is immune: fireballs bounce off him. Boss arenas checkpoint at the gate: die, and you restart at the arena door with full hearts while the boss resets. Sub-boss arenas are stingier than King Gear: a Heart Capsule appears only after your third death, and never a Power Berry.";
     static final String[] HELP_BOSS_LEVEL = {   // by BOSS_* index: 0 KG, 1 BRAMBLE, 2 VOLT, 3 GALE, 4 FORGE
         "LEVEL 20 - FINAL STAR GATE - 9 HP, THREE PHASES",
         "LEVEL 4 - PLAINS GATEHOUSE - 5 HP",
@@ -14882,11 +14964,11 @@ public class GameView extends View {
         "The heat gauge more than the boss. When it pulses red you have a breath to be on a grate, a perch, or in the air. His gear tosses start in phase 2, on their own rhythm.",
     };
     static final String[] HELP_BOSS_PUNISH = {
-        "Stuns and the EXPOSED window after each Core Slam, played by the core language: shell the gold, stomp the flared, wait out the dark. The cracked deck mid-arena hides a reserve shell - a ground pound opens it.",
-        "Bait the charge into a wall. Stunned, his heart-flower blooms wide and FLARED - and every vine in the arena wilts with him. Every second stun, he seed-hops a Walker loose: free shell practice.",
-        "Shell him MID-CHARGE: the backfire stuns him FLARED for a long window, and earning it costs no damage at all. Let the charge finish instead and he discharges shockwaves along the floor - jump them, and take the smaller openings.",
-        "Bait the dive ACROSS THE MAST: if the dive clips it, he crashes to the deck, FLARED and stunned. Every third cycle he lands to taunt with a GOLD core - shells only, but he is standing still for them.",
-        "His stuns, by the core language - and fight the clock, not just the boss: plan your shell trips around the flare timer, and let the grates carry the dangerous seconds.",
+        "Stuns and the EXPOSED window after each Core Slam, played by the core language: shell the gold, stomp the flared, wait out the dark. The cracked deck mid-arena hides a reserve shell - a ground pound opens it. And fire is no use here at all: his is the one hide fireballs bounce off.",
+        "Bait the charge into a wall. Stunned, his heart-flower blooms wide and FLARED - and every vine in the arena wilts with him. Every second stun, he seed-hops a Walker loose: free shell practice. Or skip the mechanics entirely: carry fire in unhit and every ball burns him, stunned or not.",
+        "Shell him MID-CHARGE: the backfire stuns him FLARED for a long window, and earning it costs no damage at all. Let the charge finish instead and he discharges shockwaves along the floor - jump them, and take the smaller openings. Fire answers the overcharge too: balls burn him mid-swelling, no backfire, no window.",
+        "Bait the dive ACROSS THE MAST: if the dive clips it, he crashes to the deck, FLARED and stunned. Every third cycle he lands to taunt with a GOLD core - shells only, but he is standing still for them. Fire burns him through the taunt too - a lit hero does not need the mast at all.",
+        "His stuns, by the core language - and fight the clock, not just the boss: plan your shell trips around the flare timer, and let the grates carry the dangerous seconds. Fire burns him at any time too: shoot him between flare cycles and the stun is a bonus, not a requirement.",
     };
     static final String[] HELP_BOSS_DROP = {
         "THE FLAG ITSELF - AND ZONE 5'S NOOK SHARD RIDES HIS SKY BRIDGE",

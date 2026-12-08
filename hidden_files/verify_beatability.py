@@ -260,9 +260,9 @@ def author_level(b, idx):
         a0 = S(3)   # Brambleback arena (genBosses)
         b.plat_abs_h(a0 + 51, 0.0, 10)
         b.solid_h(a0 + 48, 3); b.solid_h(a0 + 50, 3); b.solid_h(a0 + 50, 6)
-        b.plat_abs_h(a0 + 53, 6.8, 7)
+        b.plat_abs_h(a0 + 59, 6.8, 7)
         b.solid_h(a0 + 86, 3); b.solid_h(a0 + 83, 3); b.solid_h(a0 + 83, 6)
-        b.plat_abs_h(a0 + 70, 6.8, 7)
+        b.plat_abs_h(a0 + 68, 6.8, 7)
         b.stack(a0 + 90, 3)
     elif idx == 4:
         # L5: chain, vent-tower steps, elevator mover, ferry, springboard
@@ -300,9 +300,9 @@ def author_level(b, idx):
         a0 = S(3)   # Voltclaw arena (genBosses)
         b.plat_abs_h(a0 + 49, 0.0, 12)
         b.solid_h(a0 + 48, 3); b.solid_h(a0 + 50, 3); b.solid_h(a0 + 50, 6)
-        b.plat_abs_h(a0 + 53, 6.8, 7)
+        b.plat_abs_h(a0 + 59, 6.8, 7)
         b.solid_h(a0 + 86, 3); b.solid_h(a0 + 83, 3); b.solid_h(a0 + 83, 6)
-        b.plat_abs_h(a0 + 70, 6.8, 7)
+        b.plat_abs_h(a0 + 68, 6.8, 7)
         b.stack(a0 + 90, 3)
     elif idx == 8:
         # L9 (climb gate, head unchanged): practice climb + high line, THE
@@ -390,7 +390,7 @@ def author_level(b, idx):
         a0 = S(3)   # Forgemaster arena (genBossesD; sky route yielded)
         b.solid_h(a0 + 6, 3); b.solid_h(a0 + 8, 3); b.solid_h(a0 + 8, 6)
         b.solid_h(a0 + 37, 3); b.solid_h(a0 + 40, 3); b.solid_h(a0 + 37, 6)
-        b.plat_abs_h(a0 + 11, 6.8, 7); b.plat_abs_h(a0 + 28, 6.8, 7)
+        b.plat_abs_h(a0 + 17, 6.8, 7); b.plat_abs_h(a0 + 26, 6.8, 7)
         b.stack(a0 + 43, 3)
         b.spring(a0 + 59, 0.0)
     elif idx == 16:
