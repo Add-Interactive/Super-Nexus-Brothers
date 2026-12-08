@@ -2166,6 +2166,35 @@ read-only: its only state is view state, and it touches no gameplay
 code path. All nine harnesses pass (gen / ai / migration / enemy
 physics / gear / boot / editor / beatability / help).
 
+## v2.3-beta7 — AUTO VS GALEHAWK: THE OLD PLAYS WIN THE SKY (2026-12-08)
+
+One change, from Jeff's phone: the auto player couldn't pass the
+World 3-4 sub-boss. The diagnosis ran in the boss simulator first,
+and it was humbling — the fault wasn't Galehawk, and it wasn't the
+bait. AUTO's per-boss Galehawk plays (the careful fire positioning,
+the perch shelters, the dive choreography added in beta5) were
+converting almost nothing: on identical arrivals they killed him
+**0 times in 16 fights**. The older, simpler generic boss plays —
+stand past the mast on the side away from him so his dive crashes
+or decks short, hop straight at the open core, kick whatever shell
+is on the floor into him, guard the gusts and take the deck run on
+the shell — killed him **10 times in 16**. A fancier beta7 draft
+(bait posts, mast climbs, dive guards) measured worse than both
+and was thrown away.
+
+So beta7 routes Galehawk — and only Galehawk — back to those
+legacy generic plays (`aiBossDriveGaleLegacy`). The boss himself,
+his numbers, and the other four bosses' plays are untouched, and
+AUTO's rules are unchanged (five attempts, then it stops; it still
+saves nothing but its own records). In a 40-seed simulated sweep
+of the full AUTO protocol at Level 12, the legacy plays kill
+Galehawk in one attempt 24 times out of 40 and inside the five
+attempts **40 times out of 40**. One honest note from the same
+diagnosis: fireballs were left out of this fight on purpose — the
+measured evidence says the shell-and-stomp game is what converts
+on him; the fire rule itself (sub-bosses burn, King Gear immune)
+is unchanged everywhere else.
+
 ## v2.3-beta6 — AUTO CHOOSES ITS START, RESUMES ITS RUNS, AND THE FLAG IS A GATE (2026-12-08)
 
 Three changes, all from Jeff's couch sessions with the beta.

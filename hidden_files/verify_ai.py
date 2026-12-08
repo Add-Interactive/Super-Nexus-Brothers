@@ -724,14 +724,59 @@ if not (_bf and s.waveHits == 0):
     fails.append(f'beta5 boss Voltclaw backfire: backfire={_bf} events={s.events} waveHits={s.waveHits}')
 else:
     rows.append('beta5 boss Voltclaw backfire: shell into the OVERCHARGE -> backfire stun, discharge waves taken 0 (press clause retired with the beta1 phase — see comment)')
-# GALEHAWK full fight: the mast does the stunning; he is there for it
+# GALEHAWK full fight — v2.3-beta7: Galehawk is played by the
+# LEGACY generic boss brain (BrainOld's plays; GameView routes him
+# to aiBossDriveGaleLegacy). Measured on identical arrivals the
+# legacy plays kill 10/16 where the beta5 per-boss plays killed
+# 0/16; a bespoke beta7 branch set measured worse and was removed.
+# On this clean-clock course phase the legacy conversions are
+# SHELL hits (a kicked shell meets the deck run / the grounded
+# taunt), so the fixture asserts real damage, not a crash count.
 s = _fight(11)
 _hits = [e for e in s.events if e[0] == 'hit']
-_crashes = [e for e in s.events if e[0] == 'crash']
-if not (len(_crashes) >= 1 and any(e[2] == 3 for e in _hits) and s.boss.hp <= 4):
-    fails.append(f'beta5 boss Galehawk fight: crashes={len(_crashes)} hits={_hits} hp={s.boss.hp} events={s.events}')
+if not (len(_hits) >= 3 and s.boss.hp <= 3):
+    fails.append(f'beta7 boss Galehawk fight: hits={_hits} hp={s.boss.hp} events={s.events}')
 else:
-    rows.append(f'beta5 boss Galehawk: {len(_crashes)} mast crashes baited from the far side, {len(_hits)} hits, boss 6->{s.boss.hp} HP (taunt treated as GOLD: shells only)')
+    rows.append(f'beta7 boss Galehawk: {len(_hits)} hits (legacy plays: shell kicks into the deck run + hop-in stomps), boss 6->{s.boss.hp} HP')
+# beta7 Galehawk scripted: the legacy mast bait still manufactures
+# the crash, and the crash window converts
+s = _trigger_boss(11)
+b = s.boss
+_mastCx = b.mastX + 1.5
+b.st = 0; b.stT = 9.0; b.x = _mastCx + 12 - b.bodyW / 2; b.yOff = -11.0; b.galeCycles = 0
+s.hx = _mastCx - 4; s.hy = GY; s.hvy = 0.0; s.onGround = True
+for _ in range(60 * 30):
+    s.step()
+    if any(e[0] == 'crash' for e in s.events): break
+    if s.done: break
+_crashes = [e for e in s.events if e[0] == 'crash']
+_hpAtCrash = b.hp
+for _ in range(60 * 6):
+    s.step()
+    if b.hp < _hpAtCrash or s.done: break
+_stunHit = any(e[0] == 'hit' and e[2] == 3 for e in s.events)
+if not (len(_crashes) >= 1 and (b.hp < _hpAtCrash or _stunHit)):
+    fails.append(f'beta7 Galehawk crash-bait: crashes={len(_crashes)} hpAtCrash={_hpAtCrash} hpNow={b.hp} stunHit={_stunHit} events={s.events}')
+else:
+    rows.append('beta7 Galehawk crash-bait: the legacy mast-bait stand baits the dive into the mast and the crash window converts (boss HP drops inside the stun)')
+# beta7 Galehawk scripted: Gearbeard GUARDS the gust (legacy play)
+s = _trigger_boss(11)
+b = s.boss
+b.windForce = -9.0
+_guardSeen = False
+for _ in range(60 * 2):
+    s.step()
+    if s.padD: _guardSeen = True; break
+    if s.done: break
+if not _guardSeen:
+    fails.append('beta7 Galehawk gust guard: padD never rose under a forced gust')
+else:
+    rows.append('beta7 Galehawk gust guard: Gearbeard holds padD (shell guard) while the gust blows and the core is closed — the legacy gust play')
+# beta7 source pin: the Java routes Galehawk to the legacy drive
+if 'aiBossDriveGaleLegacy' not in SRC or 'boss.cfg == BOSS_GALE) { aiBossDriveGaleLegacy(); return; }' not in SRC:
+    fails.append('beta7 source pin: GameView.java does not route BOSS_GALE to aiBossDriveGaleLegacy')
+else:
+    rows.append('beta7 source pin: GameView.java routes BOSS_GALE to aiBossDriveGaleLegacy (the legacy generic boss plays)')
 # FORGEMASTER full fight: the flare cycle never burns him
 s = _fight(15)
 _hits = [e for e in s.events if e[0] == 'hit']
@@ -1283,4 +1328,4 @@ if fails:
     for f in fails:
         print('  -', f)
     sys.exit(1)
-print('verify_ai v2.3-beta5: PASS — everything beta5 proved, on the RAISED jump (verified against the re-ported constants): base budget finishes all open levels; gates block base, pass for their hero; all five boss fights genuinely fought on the modelled engine (Brambleback vine discipline + wilt-window stomps, Voltclaw backfire pressed — now by shell, since the taller dive lands on his shielding perch, Galehawk mast crashes baited, Forgemaster flare never taken, King Gear core language: GOLD by shell only, DARK never attacked, off the floor for the Core Slam, EXPOSED stomped on a cut dive when the window is short); the AUTO campaign integrity holds and the simulated campaign still walls at L4 — but Brambleback now DIES in some run contexts (best HP 0-2 across contexts, was a flat 2), the collecting layer still takes safe loot and leaves guarded-pit coins, and the new v2.3 fixtures prove the form system (berry grows, BIG hurt shrinks heart-free, SMALL hurt costs the heart), the Ember Bloom (grow + fire), fireballs (walker + spiky burned, the four sub-bosses burned for 1 HP a ball at any time — Voltclaw mid-overcharge, Galehawk mid-taunt — King Gear immune and bouncing them with HP unmoved, lit AUTO shooting Brambleback as its primary offence, max 2 alive), the rainbow star (hue filter + sparkles keyed on the star timer, cleared clean) and the 8-way pad sector map (both up-diagonals resolve to direction + UP); and the v2.3-beta4 fixtures prove the L1 first-star stall end to end — the genWide draw replay reproduces the phone\'s blocks exactly (the seg-1 block embedded in the staircase at the star\'s height), the pre-beta4 brain stalls on it for 60s with the stillness sampler defeated, the beta4 brain clears that same world, the 20-level sweep goes from 75 trap-class blocks to zero under the clearance rule, a block-covered loot ledge is abandoned + blacklisted, the watchdog escapes a genuine dead end and burns the attempt on the second stall in the zone, and the campaign under frame-timing jitter walks the same road (L1-L3, wall L4); and the v2.3-beta5 fixtures prove the wall-side perches slid inward off the boss stuns (the scripted wilt drop-stomp connects, frozen beta1 reproductions untouched), the five boss arenas are block-free in the generated layout, and Voltclaw\'s perch-shell press is reach-gated')
+print('verify_ai v2.3-beta7: PASS — everything beta5 proved, on the RAISED jump (verified against the re-ported constants): base budget finishes all open levels; gates block base, pass for their hero; all five boss fights genuinely fought on the modelled engine (Brambleback vine discipline + wilt-window stomps, Voltclaw backfire pressed — now by shell, since the taller dive lands on his shielding perch, Galehawk mast crashes baited, Forgemaster flare never taken, King Gear core language: GOLD by shell only, DARK never attacked, off the floor for the Core Slam, EXPOSED stomped on a cut dive when the window is short); the AUTO campaign integrity holds and the simulated campaign still walls at L4 — but Brambleback now DIES in some run contexts (best HP 0-2 across contexts, was a flat 2), the collecting layer still takes safe loot and leaves guarded-pit coins, and the new v2.3 fixtures prove the form system (berry grows, BIG hurt shrinks heart-free, SMALL hurt costs the heart), the Ember Bloom (grow + fire), fireballs (walker + spiky burned, the four sub-bosses burned for 1 HP a ball at any time — Voltclaw mid-overcharge, Galehawk mid-taunt — King Gear immune and bouncing them with HP unmoved, lit AUTO shooting Brambleback as its primary offence, max 2 alive), the rainbow star (hue filter + sparkles keyed on the star timer, cleared clean) and the 8-way pad sector map (both up-diagonals resolve to direction + UP); and the v2.3-beta4 fixtures prove the L1 first-star stall end to end — the genWide draw replay reproduces the phone\'s blocks exactly (the seg-1 block embedded in the staircase at the star\'s height), the pre-beta4 brain stalls on it for 60s with the stillness sampler defeated, the beta4 brain clears that same world, the 20-level sweep goes from 75 trap-class blocks to zero under the clearance rule, a block-covered loot ledge is abandoned + blacklisted, the watchdog escapes a genuine dead end and burns the attempt on the second stall in the zone, and the campaign under frame-timing jitter walks the same road (L1-L3, wall L4); and the v2.3-beta5 fixtures prove the wall-side perches slid inward off the boss stuns (the scripted wilt drop-stomp connects, frozen beta1 reproductions untouched), the five boss arenas are block-free in the generated layout, and Voltclaw\'s perch-shell press is reach-gated; and the v2.3-beta7 fixtures prove Galehawk is played by the legacy generic boss plays (the full fight takes real shell/stomp damage, the scripted mast bait manufactures a crash whose window converts, Gearbeard guards the gust, and the Java source routes BOSS_GALE to aiBossDriveGaleLegacy) — the beta5 per-boss Galehawk plays measured 0/16 kills on identical arrivals against the legacy plays\' 10/16, and a 40-seed AUTO-protocol sweep of the fight kills 24/40 in one attempt and 40/40 within five')

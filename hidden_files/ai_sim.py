@@ -2764,6 +2764,36 @@ class BrainNew(BrainBase):
             jump = True; full = True
         return goR, goL, jump, full
 
+    def boss_move_toward_gale(s, g, tx, ty=None):
+        """v2.3-beta7: boss_move_toward with the hop sized to the
+        blocking solid. The base helper's ground-target hops are cut
+        (~3.3 cells of rise) — USUALLY enough for this arena's 3-high
+        steps, but the release timing makes the clearance marginal
+        from a step's own top, and its hop window (gap > 0.2) never
+        fires at all once the hero is pressed against a face: the two
+        halves of the step park that owned the beta6 fight. So: a
+        pressed face, or a step taller than the cut's rise, gets a
+        FULL hop; everything else keeps the base cut hop (a full hop
+        beside the mast reaches the patrol band — the t~15s hurt in
+        the beta7 traces was exactly that). Galehawk's branches only;
+        the other bosses keep the base helper exactly as tuned."""
+        goR, goL, jump, full = s.boss_move_toward(g, tx, ty)
+        if g.onGround and (goR or goL):
+            front = g.hx + 1.2
+            bestGap = None; bestSy = 0.0
+            for (sx, sy) in g.w.solids:
+                gap = (sx - front) if goR else ((g.hx - 1.2) - (sx + 3))
+                # the sizing solid is the LOWEST blocking step (the
+                # largest sy — the first landing), not the nearest
+                # face: the mast's upper stone must not turn a floor
+                # approach into a full hop into the patrol band
+                if -1.5 < gap < 4.2 and g.hy > sy - 0.4 and g.hy - 6.6 < sy + 3:
+                    if bestGap is None or sy > bestSy or (sy == bestSy and gap < bestGap):
+                        bestGap = gap; bestSy = sy
+            if bestGap is not None and (bestGap <= 0.2 or g.hy - bestSy > 3.2):
+                jump = True; full = True
+        return goR, goL, jump, full
+
     def boss_ready_x(s, g, b):
         """The ready spot: ~9.5 cells from the boss on the side with
         room, clamped inside the arena; Brambleback's spot also steps
@@ -2795,6 +2825,18 @@ class BrainNew(BrainBase):
 
     def decide_boss(s):
         g = s.g; b = g.boss
+        if b.cfg == BOSS_GALE:
+            # v2.3-beta7 (final form, measured): Galehawk is played
+            # by the PROVEN generic boss brain (BrainOld's plays).
+            # The beta7 bespoke Galehawk branches (bait post, mast
+            # plays, dive guards) were measured WORSE on identical
+            # arrivals (0/16 kills vs the generic brain's 10/16):
+            # its aggression converts the grounded windows —
+            # including fire, which the generic block already
+            # spends in st 3 / st 12 — that the cautious plays
+            # refused. The bespoke branches were removed; see
+            # verify_ai.py's Galehawk fixtures.
+            return BrainOld.decide_boss(s)
         goR = goL = jump = guard = False
         full = True
         wait = False          # deliberate wait: zeroes the stall clock
@@ -2817,6 +2859,23 @@ class BrainNew(BrainBase):
                 else: tgt = min(tgt, b.x - 4.5)
                 if g.hero == CH_PAX and not g.djUsed and g.hvy > -3:
                     g.press_jump(); s.holdFull = True   # Nando's second jump rides the bounce clear
+            elif b.cfg == BOSS_GALE and b.st in (1, 2):
+                # v2.3-beta7: a dive caught him mid-hop — steer by the
+                # dive prediction, not a stale conversion goal (the
+                # old steering set him down on the mast top, inside
+                # the dive's kill band at the crossing)
+                mastCx = b.mastX + 1.5
+                heading = 1.0 if hcx > bcx else -1.0
+                mastAhead = (mastCx - bcx) * heading > 0
+                crash = mastAhead and (b.yOff + 1.25 * abs(mastCx - bcx)) > -6.2
+                if crash: tgt = mastCx + 5.2 * heading
+                else: tgt = mastCx   # flyover: hug the mast — its base is safe from any flyover; steering "past" it walked him back into the decking segment
+            elif b.cfg == BOSS_GALE and b.st == 12 and b.yOff < -1.0:
+                # v2.3-beta7: the taunt's descent — a falling GOLD
+                # body over the mast. Steer down to his OWN side's
+                # floor spot, never across the landing column.
+                mastCx = b.mastX + 1.5
+                tgt = mastCx + (5.2 if hcx >= mastCx else -5.2)
             elif s.bossStompX is not None and b.cfg == BOSS_VOLT and b.st == 3: tgt = s.bossStompX   # v2.3: Voltclaw's stun only (see GameView)
             elif coreOpen: tgt = bcx
             elif s.bossStompX is not None: tgt = s.bossStompX
@@ -2955,20 +3014,49 @@ class BrainNew(BrainBase):
         # the mast — the mast +/- 4 bait stands exactly in that kill lane.
         # Crash coming: hold the far side. Anything else: run UNDER him
         # toward the mast while he is still high (safe while yOff < -4.7).
-        if not moveSet and b.cfg == BOSS_GALE and b.st in (1, 2) and g.hy > GY - 1.0:
+        if not moveSet and b.cfg == BOSS_GALE and b.st in (1, 2) and g.onGround:
             mastCx = b.mastX + 1.5
-            heading = 1 if hcx > bcx else -1
+            heading = b.dir if b.st == 2 else (1 if hcx > bcx else -1)   # the dive's dir locks at st 2; the telegraph predicts it from the hero's side
             mastAhead = (mastCx - bcx) * heading > 0
             crash = mastAhead and (b.yOff + 1.25 * abs(mastCx - bcx)) > -6.2
-            if crash:
-                if (hcx - mastCx) * heading > 0:
-                    wait = True; moveSet = True   # already far side: hold the bait
+            if g.hy < GY - 1.0:
+                # caught elevated (perch / mast top / steps): DROP
+                # INWARD to the floor beside the mast — the dive is
+                # still high there (or crashes), and inward travel
+                # can never eject him over the gate stack (a guard
+                # push-out on the left perch could: out is lost —
+                # the 9-high stack can't be re-jumped from outside).
+                if g.standPlat is None and abs(hcx - mastCx) < 2.5:
+                    tgt = mastCx + 5.2 * heading   # on the mast top: off toward the bait side
                 else:
-                    goR, goL, jump, full = s.boss_move_toward(g, mastCx + 4 * heading, GY)
+                    tgt = mastCx
+                s.bossGoalX = tgt
+                goR, goL, jump, full = s.boss_move_toward_gale(g, tgt, GY)
+                moveSet = True
+            elif crash:
+                if (hcx - mastCx) * heading > 0 and abs(hcx - mastCx) >= 5.2:
+                    wait = True; moveSet = True   # far side, clear of the crashed boss's contact box: hold the bait
+                else:
+                    s.bossGoalX = mastCx + 5.2 * heading
+                    goR, goL, jump, full = s.boss_move_toward_gale(g, mastCx + 5.2 * heading, GY)
                     moveSet = True
             else:
-                if abs(hcx - mastCx) > 2.0:
-                    goR, goL, jump, full = s.boss_move_toward(g, mastCx, GY)
+                # flyover: does his body reach DECK level at the
+                # hero's x (yOff there > ~-3 = his bottom edge at
+                # the hero's head)? If not, the dive passes
+                # overhead — HOLD; running is what created the
+                # decking accidents (the old play ran the hero
+                # right into the ground run's path). If yes and
+                # he's Gearbeard: GUARD — the shell turns the
+                # ground run's contact into a free push-out.
+                # Anyone else runs for the mast as before.
+                toward = (hcx - bcx) * heading > 0
+                yOffAtHero = b.yOff + 1.25 * abs(hcx - bcx)
+                if toward and yOffAtHero > -3.4 and g.hero == CH_GEAR:
+                    guard = True; moveSet = True
+                elif toward and yOffAtHero > -3.4:
+                    s.bossGoalX = mastCx
+                    goR, goL, jump, full = s.boss_move_toward_gale(g, mastCx, GY)
                     moveSet = True
                 else:
                     wait = True; moveSet = True
@@ -3084,8 +3172,13 @@ class BrainNew(BrainBase):
         # over again the moment fire is lost. King Gear is immune and a
         # high Galehawk is beyond a floor ball's reach, so neither is
         # engaged this way. Survival above still outranks shooting.
+        # v2.3-beta7: Galehawk leaves this block entirely — his fire
+        # lives in his own crash-stun/taunt branches below, the only
+        # windows where a ball demonstrably connects (the generic
+        # firing spot lands inside his mast for a wall taunt, and the
+        # block kept dragging him off the bait during low passes).
         if not moveSet and g.fire and g.carrying is None and b.cfg != BOSS_KG \
-                and b.st not in (7, 8) and not (b.cfg == BOSS_GALE and b.yOff < -6.5):
+                and b.cfg != BOSS_GALE and b.st not in (7, 8):
             fx = s.boss_fire_x(g, b)
             if abs(fx - hcx) > 1.2:
                 goR, goL, jump, full = s.boss_move_toward(g, fx, GY)
@@ -3094,6 +3187,43 @@ class BrainNew(BrainBase):
             else:
                 goR = bcx > hcx; goL = not goR
             moveSet = True
+        # ---------- ATTACK: Galehawk's CRASH STUN (v2.3-beta7) ----------
+        # He only ever crashes AT the mast, and the bait spot is ~4
+        # cells out — inside the generic long dive's dead zone, and
+        # from the right the dive dies on the mast/perch geometry
+        # (beta6 probes: unlit conversion 3/3 from the left, 0/3 from
+        # the right). bossHit ends the stun, so a window holds exactly
+        # ONE hit — spend it on the surest play: a carried shell thrown
+        # point-blank, a lit ball from right where he stands (from
+        # either side the ball meets the span's edge a step before the
+        # mast box can wall it — probe-verified), or the perch drop:
+        # climb the perch on the hero's side of the mast and let the
+        # generic open-core branch walk him off its edge next ticks.
+        # Anything else (airborne, or the window nearly closed) falls
+        # through to the generic branch untouched.
+        if not moveSet and b.cfg == BOSS_GALE and b.st == 3:
+            galeStunPlay = False
+            if g.carrying is not None:
+                galeStunPlay = True
+                if abs(bcx - hcx) < 15:
+                    if (bcx > hcx) == g.hFace: g.press_b(); wait = True
+                    else: goR = bcx > hcx; goL = not goR
+                else:
+                    s.bossGoalX = bcx
+                    goR, goL, jump, full = s.boss_move_toward_gale(g, bcx, GY)
+            elif g.fire and g.hy > GY - 1.0:
+                galeStunPlay = True
+                if (bcx > hcx) == g.hFace: g.press_b(); wait = True
+                else: goR = bcx > hcx; goL = not goR
+            # unlit + empty-handed on the floor: FALL THROUGH to
+            # the generic core-open attack — scripted probes
+            # (diag_gale9) show it converts from the bait offsets.
+            # NO climb: the perch drop mistimed by ~0.3 cells of
+            # fallPrevFeet, and the mast's own 34-step stands
+            # INSIDE the crashed boss's contact box (span
+            # 216.75..222.25 covers the whole mast) — every climb
+            # tested cost hearts instead of converting.
+            if galeStunPlay: moveSet = True
         # ---------- ATTACK: the core is open — stomp it (P2+ King Gear: shell it) ----------
         if not moveSet and coreOpen:
             shell = s.boss_floor_shell(g)
@@ -3184,26 +3314,86 @@ class BrainNew(BrainBase):
                     goR = hcx > bcx; goL = not goR   # keep clear of the discharge
                 else: wait = True
             moveSet = True
-        # ---------- ATTACK: Galehawk's TAUNT is GOLD — shells only, never a stomp ----------
+        # ---------- ATTACK: Galehawk's TAUNT is GOLD — shells and fire only (v2.3-beta7) ----------
+        # beta6 probes: 0 conversions in 8 scripted setups and 0/11 in
+        # full fights. The generic firing spot lands INSIDE the mast
+        # for a wall taunt (fx = bcx ± 10.5 = the mast column — he
+        # pressed against it and never fired a shot), boss_shell_play
+        # stages on the boss's side of the shell and walks away from
+        # it (into him at a mast taunt: 2 hearts), and a carried shell
+        # was never thrown. The plays here are his alone: fire from
+        # his own side of the mast, throw the carried shell, or kick
+        # a floor shell in with the staging on the FAR side of the
+        # shell from him, so the walk-through kick flies toward him.
         if not moveSet and b.cfg == BOSS_GALE and b.st == 12:
-            shell = s.boss_floor_shell(g)
-            if shell is not None:
-                goR, goL = s.boss_shell_play(g, b, shell)
-            else:
-                turtle = None
-                for e in g.w.enemies:
-                    if e.state == 0 and abs(e.surfY - GY) < 2: turtle = e; break
-                if turtle is not None and abs((turtle.x + 2.2) - hcx) < 8:
-                    s.bossStompX = turtle.x + 2.2
-                    d = (turtle.x + 2.2) - hcx
-                    if abs(d) > 2.2: goR = d > 0; goL = d < 0
-                    if abs(d) < 5.5: jump = True; full = True
-                elif abs(bcx - hcx) < 7:
-                    goR = hcx > bcx; goL = not goR
+            mastCx = b.mastX + 1.5
+            if b.yOff < -1.0:
+                # v2.3-beta7: still descending to the taunt — a
+                # falling GOLD body. Never cross his column mid-air:
+                # step out of the landing column, else hold.
+                if abs(hcx - bcx) < 4.5:
+                    tgt = mastCx + (5.2 if hcx >= mastCx else -5.2)
+                    s.bossGoalX = tgt
+                    goR, goL, jump, full = s.boss_move_toward_gale(g, tgt, GY)
                 else: wait = True
+            elif g.fire and g.carrying is None:
+                fx = bcx + (-9.5 if hcx < bcx else 9.5)
+                fx = max(b.gateX + 3.0, min(b.wallX - 4.5, fx))
+                if bcx < mastCx - 3.5: fx = min(fx, b.mastX - 2.5)
+                elif bcx > mastCx + 3.5: fx = max(fx, b.mastX + 5.5)
+                if abs(fx - hcx) > 1.2:
+                    s.bossGoalX = fx
+                    goR, goL, jump, full = s.boss_move_toward_gale(g, fx, GY)
+                elif (bcx > hcx) == g.hFace: g.press_b(); wait = True
+                else: goR = bcx > hcx; goL = not goR
+            elif g.carrying is not None:
+                if abs(bcx - hcx) < 15:
+                    if (bcx > hcx) == g.hFace: g.press_b(); wait = True
+                    else: goR = bcx > hcx; goL = not goR
+                else:
+                    s.bossGoalX = bcx + (-10.0 if hcx < bcx else 10.0)
+                    goR, goL, jump, full = s.boss_move_toward_gale(g, s.bossGoalX, GY)
+            else:
+                shell = s.boss_floor_shell(g)
+                # a kicked shell only reaches him if it never has to
+                # cross the mast (it reverses on the column) — his
+                # side of it, or he taunts AT the mast, where the
+                # span's edge meets the shell before the column does;
+                # and the staging walk must not pass THROUGH him
+                # (GOLD contact) to reach the shell's far side
+                scx = shell.x + 2.2 if shell is not None else 0.0
+                stageX = scx + 5.4 if bcx < scx else scx - 5.4
+                shellOk = shell is not None and (
+                    ((scx < mastCx) == (bcx < mastCx)) or abs(bcx - mastCx) <= 3.5) \
+                    and not ((bcx - hcx) * (stageX - bcx) > 0) \
+                    and (stageX - mastCx) * (hcx - mastCx) >= 0   # staging must not cross the mast either (its steps stand in the grounded boss's contact band)
+                if shellOk:
+                    if abs(stageX - hcx) > 1.3:
+                        s.bossGoalX = stageX
+                        goR, goL, jump, full = s.boss_move_toward_gale(g, stageX, GY)
+                    else: goR = bcx > scx; goL = not goR
+                else:
+                    turtle = None
+                    for e in g.w.enemies:
+                        if e.state == 0 and abs(e.surfY - GY) < 2: turtle = e; break
+                    if turtle is not None and abs((turtle.x + 2.2) - hcx) < 8:
+                        s.bossStompX = turtle.x + 2.2
+                        d = (turtle.x + 2.2) - hcx
+                        if abs(d) > 2.2: goR = d > 0; goL = d < 0
+                        if abs(d) < 5.5: jump = True; full = True
+                    elif abs(bcx - hcx) < 7:
+                        goR = hcx > bcx; goL = not goR
+                    else: wait = True
             moveSet = True
         # ---------- ATTACK: shells and minions while he walks ----------
-        if not moveSet and b.st in (0, 10) and not (b.cfg == BOSS_GALE and b.yOff < -6.5):
+        # v2.3-beta7: NOT vs Galehawk — he's airborne through both
+        # states, so a patrol shell can never reach him, and the
+        # sport stomp hop's airtime spans his telegraph + dive:
+        # the aggregate showed the dive killing an airborne hero
+        # more than every other source combined. The deck turtle
+        # is still fetched deliberately (the positioning errand)
+        # and walkers are answered by the company block's defence.
+        if not moveSet and b.st in (0, 10) and b.cfg != BOSS_GALE:
             minion = None
             for e in g.w.enemies:
                 if e.kind == EK_WALKER and e.state == 0 and abs(e.surfY - GY) < 2 \
@@ -3221,11 +3411,114 @@ class BrainNew(BrainBase):
                 moveSet = True
         # ---------- POSITIONING: be where the next window finds him ready ----------
         if not moveSet:
-            if b.cfg == BOSS_GALE and b.st in (0, 1, 13):
+            if b.cfg == BOSS_GALE and b.st in (0, 7, 13):
+                # v2.3-beta7 BAIT DISCIPLINE: his telegraph fires on
+                # proximity alone (|hx - cx| < 17; he never moves
+                # during it, so the trigger spot IS the dive start),
+                # and a dive starting >= ~5.1 cells from the mast
+                # always crashes (descent 1.25/cell vs the -6.2 crash
+                # line, from a -12.5..-9.5 start). Proximity is a
+                # resource: stay OUT of range while he crosses the
+                # mast's dead zone, be AT the far-side bait the moment
+                # he clears it — crashes stop being luck (beta6: 3/16
+                # dives crashed on the lit clock, 0/14 unlit).
                 mastCx = b.mastX + 1.5
-                standX = mastCx + 4 if bcx < mastCx else mastCx - 4
-                goR, goL, jump, full = s.boss_move_toward(g, standX, GY)
-                if abs(standX - hcx) <= 1.2: wait = True
+                dMast = abs(bcx - mastCx)
+                bossSide = -1 if bcx < mastCx else 1
+                if dMast < 1.0: bossSide = -1 if b.dir < 0 else 1   # at the mast: the side he is leaving toward
+                baitX = mastCx - bossSide * 5.2   # hcx 5.2 out: hx clears the crashed boss's contact box with margin
+                waitX = max(b.gateX + 2.5, min(b.wallX - 4.5, mastCx - bossSide * 13.5))
+                # v2.3-beta7 FIXED POST: the bait-flip draft had
+                # him crossing the mast zone on every sweep pass,
+                # and the crossing hops (apex feet ~28.7, inside
+                # the patrol contact band) were the fight's top
+                # heart leak (22 of 26 losses in the aggregate
+                # came with the hero elevated). He now PARKS at
+                # the left bait: right-side telegraphs still crash
+                # (dive-start >= 5.1 from the mast), left-side
+                # dives deck harmlessly under the dive block's
+                # evade, and the floor walk under a patrolling
+                # boss is always safe (his band never reaches
+                # the deck).
+                galeTarget = mastCx - 5.2
+                if g.hy < GY - 1.0 and not (b.st == 13 and abs(hcx - bcx) < 4.5 and b.yOff > -7.0):
+                    # elevated (perch / mast top / steps): drop to
+                    # the mast base on the side AWAY from the boss,
+                    # before anything else. The perch is a trap —
+                    # a hero standing on it is inside the patrol's
+                    # contact band for half of every bob cycle
+                    # (bottom edge 27.5 vs his head 27.25 at the
+                    # shallow bob) — and the post's own hcx sits
+                    # INSIDE the left perch's span, so targeting
+                    # the post from the perch "arrives" without
+                    # ever stepping off it. The mast-base target
+                    # forces the inward drop; the floor walk back
+                    # to the post passes under him safely.
+                    s.bossGoalX = mastCx - 2.0 if bcx >= mastCx else mastCx + 2.0
+                    goR, goL, jump, full = s.boss_move_toward_gale(g, s.bossGoalX, GY)
+                elif b.st == 13 and (galeTarget - hcx) * (bcx - hcx) > 0 and abs(hcx - bcx) >= 4.5:
+                    # the rise: never cross his column mid-rise —
+                    # the crossing hop beside the rising body was
+                    # a traced heart. Wait it out on this side;
+                    # the floor walk under the patrol is safe.
+                    wait = True
+                elif b.st == 13 and abs(hcx - bcx) < 4.5 and b.yOff > -7.0:
+                    # his rise column: clear it before anything else —
+                    # he comes up through the deck at the mast or the
+                    # lane end he decked at, and the old code ran the
+                    # hero straight through it toward the bait
+                    clearX = max(b.gateX + 2.5, bcx - 12.0) if hcx < bcx \
+                        else min(b.wallX - 4.5, bcx + 12.0)
+                    s.bossGoalX = clearX
+                    goR, goL, jump, full = s.boss_move_toward_gale(g, clearX, GY)
+                elif b.galeCycles >= 2 and g.carrying is None \
+                        and (dMast < 6.0 or abs(g.hx - bcx) >= 17.0):
+                    # PRE-STAGE: the taunt follows the next dive, and a
+                    # shell chain cannot be built inside its 2.6s — so
+                    # fetch the deck turtle's shell NOW, while no crash
+                    # can be baited this pass, and CARRY it into the
+                    # taunt (the taunt branch throws it point-blank)
+                    staged = s.boss_floor_shell(g)
+                    if staged is not None and abs((staged.x + 2.2) - hcx) >= 8.0:
+                        staged = None   # a shell across the arena is not a fetch — stay at the post
+                    turtle = None
+                    for e in g.w.enemies:
+                        if e.state == 0 and abs(e.surfY - GY) < 2 and abs((e.x + 2.2) - hcx) < 8.0:
+                            turtle = e; break
+                    if staged is not None:
+                        scx = staged.x + 2.2
+                        if abs(scx - g.hx) < 4.4 and abs(staged.surfY - g.hy) < 3.4:
+                            g.press_b(); wait = True
+                        else:
+                            s.bossGoalX = scx
+                            goR, goL, jump, full = s.boss_move_toward_gale(g, scx, staged.surfY)
+                    elif turtle is not None:
+                        s.bossStompX = turtle.x + 2.2
+                        d = (turtle.x + 2.2) - hcx
+                        if abs(d) > 5.5:
+                            goR, goL, jump, full = s.boss_move_toward_gale(g, turtle.x + 2.2, GY)
+                        elif abs(bcx - hcx) < 8.0:
+                            wait = True   # boss about to be overhead: a stomp hop's apex (feet ~28.7) is inside his patrol band — fetch it next pass
+                        else:
+                            if abs(d) > 2.2: goR = d > 0; goL = d < 0
+                            jump = True; full = True
+                    else:
+                        s.bossGoalX = galeTarget
+                        goR, goL, jump, full = s.boss_move_toward_gale(g, galeTarget, GY)
+                        if abs(galeTarget - hcx) <= 1.2: wait = True
+                else:
+                    s.bossGoalX = galeTarget
+                    goR, goL, jump, full = s.boss_move_toward_gale(g, galeTarget, GY)
+                    if abs(galeTarget - hcx) <= 1.2: wait = True
+                # a gust is coming (the warn second) or blowing: do not
+                # be airborne for it — a hop launched now drifts him
+                # out of the bait and into the boss's side (the t~5s
+                # death in the beta7 traces). Hold the floor and let
+                # the gust block's guard anchor him; the rise clearance
+                # above is exempt (the column is the bigger threat)
+                if (b.windWarn or b.windForce != 0) and jump and g.onGround \
+                        and not (b.st == 13 and abs(hcx - bcx) < 4.5 and b.yOff > -7.0):
+                    goR = goL = False; jump = False; wait = True
             elif b.cfg == BOSS_GALE and b.st == 2:
                 wait = True   # mid-dive and no evade fired: hold the bait
             elif b.cfg == BOSS_VOLT and b.st == 0 and g.carrying is None \

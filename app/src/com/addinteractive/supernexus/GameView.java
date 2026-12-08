@@ -120,7 +120,7 @@ import java.util.Set;
 public class GameView extends View {
     // ---------- screens ----------
     static final int S_LOAD = 0, S_MAP = 1, S_LEVEL = 2, S_EDIT = 3;
-    static final String BUILD_VERSION = "2.3-beta6";   // v2.2: shown in Settings + HELP > ABOUT (build.sh stamps the same string)
+    static final String BUILD_VERSION = "2.3-beta7";   // v2.2: shown in Settings + HELP > ABOUT (build.sh stamps the same string)
     int screen = S_LOAD;
     float loadT = 0f;   // v0.6: start-screen clock (was the load timer; the start screen no longer auto-advances)
     static final String[] TIPS = {
@@ -8896,6 +8896,37 @@ public class GameView extends View {
         if (ty < hy - 1.0f && Math.abs(d) < 3.0f) { jump = true; full = true; }
         aiMoveTmp[0] = goR; aiMoveTmp[1] = goL; aiMoveTmp[2] = jump; aiMoveTmp[3] = full;
     }
+    /** v2.3-beta7: aiBossMoveToward with the hop sized to the
+     *  blocking solid. The base helper's ground-target hops are cut
+     *  (~3.3 cells of rise) — USUALLY enough for this arena's 3-high
+     *  steps, but the release timing makes the clearance marginal
+     *  from a step's own top, and its hop window (gap > 0.2) never
+     *  fires at all once the hero is pressed against a face: the two
+     *  halves of the step park that owned the beta6 fight. So: a
+     *  pressed face, or a step taller than the cut's rise, gets a
+     *  FULL hop; everything else keeps the base cut hop (a full hop
+     *  beside the mast reaches the patrol band — the t~15s hurt in
+     *  the beta7 traces was exactly that). Galehawk's branches only;
+     *  the other bosses keep the base helper exactly as tuned. */
+    void aiBossMoveTowardGale(float tx, float ty) {
+        aiBossMoveToward(tx, ty);
+        if (hOnGround && (aiMoveTmp[0] || aiMoveTmp[1])) {
+            float front = hx + 1.2f;
+            float bestGap = 1e9f, bestSy = -1e9f;
+            for (Solid sd : solids) {
+                float gap = aiMoveTmp[0] ? sd.x - front : (hx - 1.2f) - (sd.x + 3f);
+                // the sizing solid is the LOWEST blocking step (the
+                // largest y — the first landing), not the nearest
+                // face: the mast's upper stone must not turn a floor
+                // approach into a full hop into the patrol band
+                if (gap > -1.5f && gap < 4.2f && hy > sd.y - 0.4f && hy - 6.6f < sd.y + 3f
+                        && (sd.y > bestSy || (sd.y == bestSy && gap < bestGap))) { bestGap = gap; bestSy = sd.y; }
+            }
+            if (bestSy > -1e8f && (bestGap <= 0.2f || hy - bestSy > 3.2f)) {
+                aiMoveTmp[2] = true; aiMoveTmp[3] = true;
+            }
+        }
+    }
     /** The ready spot: ~9.5 cells from the boss on the side with room,
      *  clamped inside the arena; Brambleback's spot also steps off any
      *  live vine crack. */
@@ -8957,7 +8988,122 @@ public class GameView extends View {
         return true;
     }
 
+    /** v2.3-beta7: GALEHAWK is driven by the LEGACY generic boss
+     *  plays (the pre-beta5 brain; mirrored by BrainOld in
+     *  hidden_files/ai_sim.py). Measured on identical sim arrivals:
+     *  the legacy plays kill Galehawk in 10/16 fights, the beta5
+     *  per-boss Galehawk plays killed 0/16 — its aggression
+     *  converts the grounded windows (the mast-bait stand, hop-in
+     *  stomps, shell kicks, the gust guard) that the cautious
+     *  plays refused. An earlier beta7 draft's bespoke Galehawk
+     *  branches (bait post, mast climbs, dive guards) measured
+     *  worse still and were removed. Boss behaviour, BOSS_CFG and
+     *  the other bosses' beta5 plays are untouched. */
+    void aiBossDriveGaleLegacy() {
+        boolean goR = false, goL = false, jump = false, full = true, guard = false;
+        float bcx = boss.cx();
+        boolean coreOpen = boss.st == 3 || boss.st == 6 || (boss.st == 5 && boss.slamPh == 1);
+        // ---------- airborne: steer onto the open core ----------
+        if (!hOnGround) {
+            if (coreOpen) {
+                float d = bcx - hx;
+                if (Math.abs(d) > 1.2f) { goR = d > 0; goL = d < 0; }
+            }
+            padL = goL; padR = goR && !goL; padD = false;
+            if (aiHoldFull && hvy > 3f) releaseJump();
+            return;
+        }
+        // ---------- survival: shockwaves ----------
+        for (Wave w : bossWaves) {
+            float d = (hx + 1f) - w.x;
+            float sgn = d == 0f ? 0f : (d > 0 ? 1f : -1f);
+            if ((sgn == w.dir && Math.abs(d) < 3.2f) || Math.abs(d) < 1.2f) { jump = true; break; }
+        }
+        // ---------- survival: tossed shots ----------
+        boolean gearGuard = false;
+        if (!jump) for (BossShot sh : bossShots) {
+            float sx = sh.x, sy = sh.y, svy = sh.vy, svx = sh.vx, tLand = -1f, lx = sx;
+            for (float t = 0.05f; t < 1.2f; t += 0.05f) {   // step the arc to the floor
+                svy += 62f * 0.05f; sx += svx * 0.05f; sy += svy * 0.05f;
+                if (sy >= groundY) { tLand = t; lx = sx; break; }
+            }
+            if (tLand > 0f && tLand <= 0.35f && Math.abs(lx - (hx + 1f)) < 3f) {
+                if (heroChar == CH_GEAR && boss.st == 2) gearGuard = true;   // a jump would land in the dive lane: GUARD it
+                else if (heroChar == CH_BOLT) { jump = true; full = false; }   // hover out of the spot
+                else { float d = (hx + 1f) - lx; goR = d > 0; goL = d < 0; jump = Math.abs(d) < 1.2f; }
+                break;
+            }
+        }
+        if (gearGuard) { padL = false; padR = false; padD = true; return; }
+        // ---------- attack / positioning ----------
+        if (!jump && coreOpen) {
+            Enemy shell = aiBossFloorShell();
+            if (shell != null && bossPhase() >= 2 && Math.abs(shell.x - boss.x) < 13f) {
+                float scx = shell.x + 2.2f;
+                float standX = bcx < scx ? scx - 5.4f : scx + 5.4f;
+                float d = standX - hx;
+                if (Math.abs(d) > 1.3f) { goR = d > 0; goL = d < 0; }
+                else { goR = bcx > scx; goL = bcx < scx; }
+            } else {
+                float d = bcx - hx;
+                if (Math.abs(d) > 2.4f) { goR = d > 0; goL = d < 0; }
+                if (Math.abs(d) < 6f) jump = true;
+            }
+        } else if (!jump && boss.st == 5) {
+            float mid = (boss.arenaX0 + boss.arenaX1) / 2f;
+            float d = hx - mid;
+            float want = d >= 0 ? mid + 10f : mid - 10f;
+            float dd = want - hx;
+            if (Math.abs(dd) > 1.5f) { goR = dd > 0; goL = dd < 0; }
+        } else if (!jump && (boss.st == 2 || boss.st == 9)) {
+            // the dive: run away from him, hop if he's close
+            float d = hx - bcx;
+            goR = d > 0; goL = d < 0;
+            if (heroChar == CH_VEX && (hx < boss.arenaX0 + 7f || hx > boss.arenaX1 + 1f)) pressB();
+            else if (Math.abs(d) < 7f) { jump = true; if (heroChar == CH_BOLT) full = false; }
+        } else if (!jump) {
+            Enemy minion = null;
+            for (Enemy e : enemies) {
+                if (e.kind == EK_WALKER && e.state == 0 && Math.abs(e.surfY - groundY) < 2f
+                        && ((e.x - hx) > 0) == ((bcx - hx) > 0) && Math.abs(e.x - hx) < Math.abs(bcx - hx)) { minion = e; break; }
+            }
+            Enemy shell = aiBossFloorShell();
+            if (minion != null) {
+                float d = (minion.x + 2.2f) - hx;
+                if (Math.abs(d) > 2.2f) { goR = d > 0; goL = d < 0; }
+                if (Math.abs(d) < 5.5f) jump = true;
+            } else if (shell != null && boss.st != 1 && boss.st != 10) {
+                float scx = shell.x + 2.2f;
+                float standX = bcx < scx ? scx - 5.4f : scx + 5.4f;
+                float d = standX - hx;
+                if (Math.abs(d) > 1.3f) { goR = d > 0; goL = d < 0; }
+                else { goR = bcx > scx; goL = bcx < scx; }
+            } else if (boss.st == 0 || boss.st == 1) {
+                // the legacy mast bait: stand 4 past the mast on
+                // the side away from him — the dive crosses the
+                // mast at crash height or decks short of the post
+                float mastCx = boss.mastX + 1.5f;
+                float standX = boss.cx() < mastCx ? mastCx + 4f : mastCx - 4f;
+                float d = standX - hx;
+                if (Math.abs(d) > 1.3f) { goR = d > 0; goL = d < 0; }
+            } else {
+                float mid = (boss.arenaX0 + boss.arenaX1) / 2f + 4f;
+                float d = mid - hx;
+                if (Math.abs(d) > 3f) { goR = d > 0; goL = d < 0; }
+                if (Math.abs(bcx - hx) < 6f) { goR = hx > bcx; goL = hx < bcx; }
+            }
+        }
+        // ---------- gusts: Gearbeard guards, others run with the wind ----------
+        if (boss.windForce != 0f && !coreOpen) {
+            if (heroChar == CH_GEAR) { goR = false; goL = false; guard = true; jump = false; }
+            else if (((bcx - hx) > 0) == (boss.windForce > 0)) { goR = boss.windForce > 0; goL = !goR; }
+        }
+        padL = goL; padR = goR && !goL; padD = guard;
+        if (jump) { pressJump(); aiHoldFull = full; }
+    }
+
     void aiBossDrive() {
+        if (boss.cfg == BOSS_GALE) { aiBossDriveGaleLegacy(); return; }   // v2.3-beta7: see above
         boolean goR = false, goL = false, jump = false, full = true, guard = false;
         boolean wait = false;          // deliberate wait: zeroes the stall clock
         float bcx = boss.cx();
@@ -8981,6 +9127,23 @@ public class GameView extends View {
                 if (heroChar == CH_PAX && !djUsed && hvy > -3f) {
                     pressJump(); aiHoldFull = true;   // Nando's second jump rides the bounce clear
                 }
+            } else if (boss.cfg == BOSS_GALE && (boss.st == 1 || boss.st == 2)) {
+                // v2.3-beta7: a dive caught him mid-hop — steer by the
+                // dive prediction, not a stale conversion goal (the
+                // old steering set him down on the mast top, inside
+                // the dive's kill band at the crossing)
+                float mastCx = boss.mastX + 1.5f;
+                float heading = hcx > bcx ? 1f : -1f;
+                boolean mastAhead = (mastCx - bcx) * heading > 0f;
+                boolean crash = mastAhead && (boss.yOff + 1.25f * Math.abs(mastCx - bcx)) > -6.2f;
+                if (crash) tgt = mastCx + 5.2f * heading;
+                else tgt = mastCx;   // flyover: hug the mast — its base is safe from any flyover; steering "past" it walked him back into the decking segment
+            } else if (boss.cfg == BOSS_GALE && boss.st == 12 && boss.yOff < -1f) {
+                // v2.3-beta7: the taunt's descent — a falling GOLD
+                // body over the mast. Steer down to his OWN side's
+                // floor spot, never across the landing column.
+                float mastCx = boss.mastX + 1.5f;
+                tgt = mastCx + (hcx >= mastCx ? 5.2f : -5.2f);
             } else if (aiBossStompX > -999f && boss.cfg == BOSS_VOLT && boss.st == 3) tgt = aiBossStompX;   // v2.3: during Voltclaw's backfire stun only, a foe stomp already committed outranks the core target — steering to the core mid-stomp stranded the fall on the perch that shields him, and the window died
             else if (coreOpen) tgt = bcx;
             else if (aiBossStompX > -999f) tgt = aiBossStompX;
@@ -9142,22 +9305,38 @@ public class GameView extends View {
         // lane. Crash coming: hold the far side. Anything else: run
         // UNDER him toward the mast while he is still high (safe while
         // yOff < -4.7).
-        if (!moveSet && boss.cfg == BOSS_GALE && (boss.st == 1 || boss.st == 2) && hy > groundY - 1f) {
+        if (!moveSet && boss.cfg == BOSS_GALE && (boss.st == 1 || boss.st == 2) && hOnGround) {
             float mastCx = boss.mastX + 1.5f;
             float heading = hcx > bcx ? 1f : -1f;
             boolean mastAhead = (mastCx - bcx) * heading > 0f;
             boolean crash = mastAhead && (boss.yOff + 1.25f * Math.abs(mastCx - bcx)) > -6.2f;
-            if (crash) {
-                if ((hcx - mastCx) * heading > 0f) {
-                    wait = true; moveSet = true;   // already far side: hold the bait
+            if (hy < groundY - 1f) {
+                // caught elevated (perch / mast top / steps): DROP
+                // INWARD to the floor beside the mast — the dive is
+                // still high there (or crashes), and inward travel
+                // can never eject him over the gate stack (a guard
+                // push-out on the left perch could: out is lost —
+                // the 9-high stack can't be re-jumped from outside).
+                float tgt;
+                if (standPlat == null && Math.abs(hcx - mastCx) < 2.5f) tgt = mastCx + 5.2f * heading;   // on the mast top: off toward the bait side
+                else tgt = mastCx;
+                aiBossGoalX = tgt;
+                aiBossMoveTowardGale(tgt, groundY);
+                goR = aiMoveTmp[0]; goL = aiMoveTmp[1]; jump = aiMoveTmp[2]; full = aiMoveTmp[3];
+                moveSet = true;
+            } else if (crash) {
+                if ((hcx - mastCx) * heading > 0f && Math.abs(hcx - mastCx) >= 5.2f) {
+                    wait = true; moveSet = true;   // far side, clear of the crashed boss's contact box: hold the bait
                 } else {
-                    aiBossMoveToward(mastCx + 4f * heading, groundY);
+                    aiBossGoalX = mastCx + 5.2f * heading;
+                    aiBossMoveTowardGale(mastCx + 5.2f * heading, groundY);
                     goR = aiMoveTmp[0]; goL = aiMoveTmp[1]; jump = aiMoveTmp[2]; full = aiMoveTmp[3];
                     moveSet = true;
                 }
             } else {
                 if (Math.abs(hcx - mastCx) > 2f) {
-                    aiBossMoveToward(mastCx, groundY);
+                    aiBossGoalX = mastCx;
+                    aiBossMoveTowardGale(mastCx, groundY);
                     goR = aiMoveTmp[0]; goL = aiMoveTmp[1]; jump = aiMoveTmp[2]; full = aiMoveTmp[3];
                     moveSet = true;
                 } else {
@@ -9291,9 +9470,14 @@ public class GameView extends View {
         // over again the moment fire is lost. King Gear is immune and a
         // high Galehawk is beyond a floor ball's reach, so neither is
         // engaged this way. Survival above still outranks shooting.
+        // v2.3-beta7: Galehawk leaves this block entirely — his fire
+        // lives in his own crash-stun/taunt branches below, the only
+        // windows where a ball demonstrably connects (the generic
+        // firing spot lands inside his mast for a wall taunt, and the
+        // block kept dragging him off the bait during low passes).
         if (!moveSet && firePower && carrying == null && boss.cfg != BOSS_KG
-                && boss.st != 7 && boss.st != 8
-                && !(boss.cfg == BOSS_GALE && boss.yOff < -6.5f)) {
+                && boss.cfg != BOSS_GALE
+                && boss.st != 7 && boss.st != 8) {
             float fx = aiBossFireX();
             if (Math.abs(fx - hcx) > 1.2f) {
                 aiBossMoveToward(fx, groundY);
@@ -9302,6 +9486,53 @@ public class GameView extends View {
                 pressB(); wait = true;
             } else { goR = bcx > hcx; goL = !goR; }
             moveSet = true;
+        }
+        // ---------- ATTACK: Galehawk's CRASH STUN (v2.3-beta7) ----------
+        // He only ever crashes AT the mast, and the bait spot is ~4
+        // cells out — inside the generic long dive's dead zone, and
+        // from the right the dive dies on the mast/perch geometry
+        // (beta6 probes: unlit conversion 3/3 from the left, 0/3 from
+        // the right). bossHit ends the stun, so a window holds exactly
+        // ONE hit — spend it on the surest play: a carried shell thrown
+        // point-blank, a lit ball from right where he stands (from
+        // either side the ball meets the span's edge a step before the
+        // mast box can wall it — probe-verified), or the perch drop:
+        // climb the perch on the hero's side of the mast and let the
+        // generic open-core branch walk him off its edge next ticks.
+        // Anything else (airborne, or the window nearly closed) falls
+        // through to the generic branch untouched.
+        if (!moveSet && boss.cfg == BOSS_GALE && boss.st == 3) {
+            boolean galeStunPlay = false;
+            if (carrying != null) {
+                galeStunPlay = true;
+                if (Math.abs(bcx - hcx) < 15f) {
+                    if ((bcx > hcx) == hFace) { pressB(); wait = true; }
+                    else { goR = bcx > hcx; goL = !goR; }
+                } else {
+                    aiBossMoveTowardGale(bcx, groundY);
+                    goR = aiMoveTmp[0]; goL = aiMoveTmp[1]; jump = aiMoveTmp[2]; full = aiMoveTmp[3];
+                }
+            } else if (firePower && hy > groundY - 1f) {
+                galeStunPlay = true;
+                if ((bcx > hcx) == hFace) { pressB(); wait = true; }
+                else { goR = bcx > hcx; goL = !goR; }
+            } else if (hy > groundY - 1f && boss.stT > 0.55f) {
+                float mastCx = boss.mastX + 1.5f;
+                Plat perch = null;
+                for (Plat pl : plats) {
+                    if (pl.dyn != 0 || pl.ghost || pl.cracked) continue;
+                    if (pl.y < groundY - 8f || pl.y > groundY - 5f) continue;
+                    float pc = pl.x + pl.w / 2f;
+                    if ((pc < mastCx) == (hcx < mastCx)) { perch = pl; break; }
+                }
+                if (perch != null) {
+                    galeStunPlay = true;
+                    aiBossGoalX = perch.x + perch.w / 2f;
+                    aiBossMoveTowardGale(aiBossGoalX, perch.y);
+                    goR = aiMoveTmp[0]; goL = aiMoveTmp[1]; jump = aiMoveTmp[2]; full = aiMoveTmp[3];
+                }
+            }
+            if (galeStunPlay) moveSet = true;
         }
         // ---------- ATTACK: the core is open — stomp it (P2+ King Gear: shell it) ----------
         if (!moveSet && coreOpen) {
@@ -9403,23 +9634,77 @@ public class GameView extends View {
             }
             moveSet = true;
         }
-        // ---------- ATTACK: Galehawk's TAUNT is GOLD — shells only, never a stomp ----------
+        // ---------- ATTACK: Galehawk's TAUNT is GOLD — shells and fire only (v2.3-beta7) ----------
+        // beta6 probes: 0 conversions in 8 scripted setups and 0/11 in
+        // full fights. The generic firing spot lands INSIDE the mast
+        // for a wall taunt (fx = bcx ± 10.5 = the mast column — he
+        // pressed against it and never fired a shot), aiBossShellPlay
+        // stages on the boss's side of the shell and walks away from
+        // it (into him at a mast taunt: 2 hearts), and a carried shell
+        // was never thrown. The plays here are his alone: fire from
+        // his own side of the mast, throw the carried shell, or kick
+        // a floor shell in with the staging on the FAR side of the
+        // shell from him, so the walk-through kick flies toward him.
         if (!moveSet && boss.cfg == BOSS_GALE && boss.st == 12) {
-            Enemy shell = aiBossFloorShell();
-            if (shell != null) {
-                int dir = aiBossShellPlay(shell);
-                goR = dir > 0; goL = dir < 0;
-            } else {
-                Enemy turtle = null;
-                for (Enemy e : enemies) if (e.state == 0 && Math.abs(e.surfY - groundY) < 2f) { turtle = e; break; }
-                if (turtle != null && Math.abs((turtle.x + 2.2f) - hcx) < 8f) {
-                    aiBossStompX = turtle.x + 2.2f;
-                    float d = (turtle.x + 2.2f) - hcx;
-                    if (Math.abs(d) > 2.2f) { goR = d > 0; goL = d < 0; }
-                    if (Math.abs(d) < 5.5f) { jump = true; full = true; }
-                } else if (Math.abs(bcx - hcx) < 7f) {
-                    goR = hcx > bcx; goL = !goR;
+            float mastCx = boss.mastX + 1.5f;
+            if (boss.yOff < -1f) {
+                // v2.3-beta7: still descending to the taunt — a
+                // falling GOLD body. Never cross his column mid-air:
+                // step out of the landing column, else hold.
+                if (Math.abs(hcx - bcx) < 4.5f) {
+                    aiBossGoalX = mastCx + (hcx >= mastCx ? 5.2f : -5.2f);
+                    aiBossMoveTowardGale(aiBossGoalX, groundY);
+                    goR = aiMoveTmp[0]; goL = aiMoveTmp[1]; jump = aiMoveTmp[2]; full = aiMoveTmp[3];
                 } else wait = true;
+            } else if (firePower && carrying == null) {
+                float fx = bcx + (hcx < bcx ? -9.5f : 9.5f);
+                fx = Math.max(boss.gateX + 3f, Math.min(boss.wallX - 4.5f, fx));
+                if (bcx < mastCx - 3.5f) fx = Math.min(fx, boss.mastX - 2.5f);
+                else if (bcx > mastCx + 3.5f) fx = Math.max(fx, boss.mastX + 5.5f);
+                if (Math.abs(fx - hcx) > 1.2f) {
+                    aiBossGoalX = fx;
+                    aiBossMoveTowardGale(fx, groundY);
+                    goR = aiMoveTmp[0]; goL = aiMoveTmp[1]; jump = aiMoveTmp[2]; full = aiMoveTmp[3];
+                } else if ((bcx > hcx) == hFace) { pressB(); wait = true; }
+                else { goR = bcx > hcx; goL = !goR; }
+            } else if (carrying != null) {
+                if (Math.abs(bcx - hcx) < 15f) {
+                    if ((bcx > hcx) == hFace) { pressB(); wait = true; }
+                    else { goR = bcx > hcx; goL = !goR; }
+                } else {
+                    aiBossMoveTowardGale(bcx + (hcx < bcx ? -10f : 10f), groundY);
+                    goR = aiMoveTmp[0]; goL = aiMoveTmp[1]; jump = aiMoveTmp[2]; full = aiMoveTmp[3];
+                }
+            } else {
+                Enemy shell = aiBossFloorShell();
+                // a kicked shell only reaches him if it never has to
+                // cross the mast (it reverses on the column) — his
+                // side of it, or he taunts AT the mast, where the
+                // span's edge meets the shell before the column does;
+                // and the staging walk must not pass THROUGH him
+                // (GOLD contact) to reach the shell's far side
+                float scx = shell != null ? shell.x + 2.2f : 0f;
+                float stageX = bcx < scx ? scx + 5.4f : scx - 5.4f;
+                boolean shellOk = shell != null
+                        && ((scx < mastCx) == (bcx < mastCx) || Math.abs(bcx - mastCx) <= 3.5f)
+                        && !((bcx - hcx) * (stageX - bcx) > 0f);
+                if (shellOk) {
+                    if (Math.abs(stageX - hcx) > 1.3f) {
+                        aiBossMoveTowardGale(stageX, groundY);
+                        goR = aiMoveTmp[0]; goL = aiMoveTmp[1]; jump = aiMoveTmp[2]; full = aiMoveTmp[3];
+                    } else { goR = bcx > scx; goL = !goR; }
+                } else {
+                    Enemy turtle = null;
+                    for (Enemy e : enemies) if (e.state == 0 && Math.abs(e.surfY - groundY) < 2f) { turtle = e; break; }
+                    if (turtle != null && Math.abs((turtle.x + 2.2f) - hcx) < 8f) {
+                        aiBossStompX = turtle.x + 2.2f;
+                        float d = (turtle.x + 2.2f) - hcx;
+                        if (Math.abs(d) > 2.2f) { goR = d > 0; goL = d < 0; }
+                        if (Math.abs(d) < 5.5f) { jump = true; full = true; }
+                    } else if (Math.abs(bcx - hcx) < 7f) {
+                        goR = hcx > bcx; goL = !goR;
+                    } else wait = true;
+                }
             }
             moveSet = true;
         }
@@ -9445,12 +9730,85 @@ public class GameView extends View {
         }
         // ---------- POSITIONING: be where the next window finds him ready ----------
         if (!moveSet) {
-            if (boss.cfg == BOSS_GALE && (boss.st == 0 || boss.st == 1 || boss.st == 13)) {
+            if (boss.cfg == BOSS_GALE && (boss.st == 0 || boss.st == 7 || boss.st == 13)) {
+                // v2.3-beta7 BAIT DISCIPLINE: his telegraph fires on
+                // proximity alone (|hx - cx| < 17; he never moves
+                // during it, so the trigger spot IS the dive start),
+                // and a dive starting >= ~5.1 cells from the mast
+                // always crashes (descent 1.25/cell vs the -6.2 crash
+                // line, from a -12.5..-9.5 start). Proximity is a
+                // resource: stay OUT of range while he crosses the
+                // mast's dead zone, be AT the far-side bait the moment
+                // he clears it — crashes stop being luck (beta6: 3/16
+                // dives crashed on the lit clock, 0/14 unlit).
                 float mastCx = boss.mastX + 1.5f;
-                float standX = bcx < mastCx ? mastCx + 4f : mastCx - 4f;
-                aiBossMoveToward(standX, groundY);
-                goR = aiMoveTmp[0]; goL = aiMoveTmp[1]; jump = aiMoveTmp[2]; full = aiMoveTmp[3];
-                if (Math.abs(standX - hcx) <= 1.2f) wait = true;
+                float dMast = Math.abs(bcx - mastCx);
+                int bossSide = bcx < mastCx ? -1 : 1;
+                if (dMast < 1f) bossSide = boss.dir < 0 ? -1 : 1;   // at the mast: the side he is leaving toward
+                float baitX = mastCx - bossSide * 5.2f;   // hcx 5.2 out: hx clears the crashed boss's contact box with margin
+                float waitX = Math.max(boss.gateX + 2.5f, Math.min(boss.wallX - 4.5f, mastCx - bossSide * 13.5f));
+                float galeTarget = dMast >= 6f ? baitX : waitX;
+                if (boss.st == 13 && Math.abs(hcx - bcx) < 4.5f && boss.yOff > -7f) {
+                    // his rise column: clear it before anything else —
+                    // he comes up through the deck at the mast or the
+                    // lane end he decked at, and the old code ran the
+                    // hero straight through it toward the bait
+                    float clearX = hcx < bcx ? Math.max(boss.gateX + 2.5f, bcx - 12f)
+                                             : Math.min(boss.wallX - 4.5f, bcx + 12f);
+                    aiBossMoveTowardGale(clearX, groundY);
+                    goR = aiMoveTmp[0]; goL = aiMoveTmp[1]; jump = aiMoveTmp[2]; full = aiMoveTmp[3];
+                } else if (boss.galeCycles >= 2 && carrying == null
+                        && (dMast < 6f || Math.abs(hx - bcx) >= 17f)) {
+                    // PRE-STAGE: the taunt follows the next dive, and a
+                    // shell chain cannot be built inside its 2.6s — so
+                    // fetch the deck turtle's shell NOW, while no crash
+                    // can be baited this pass, and CARRY it into the
+                    // taunt (the taunt branch throws it point-blank)
+                    Enemy staged = aiBossFloorShell();
+                    if (staged != null && Math.abs((staged.x + 2.2f) - hcx) >= 8f) staged = null;   // a shell across the arena is not a fetch — stay at the post
+                    Enemy turtle = null;
+                    for (Enemy e : enemies) if (e.state == 0 && Math.abs(e.surfY - groundY) < 2f
+                            && Math.abs((e.x + 2.2f) - hcx) < 8f) { turtle = e; break; }
+                    if (staged != null) {
+                        float scx = staged.x + 2.2f;
+                        if (Math.abs(scx - hx) < 4.4f && Math.abs(staged.surfY - hy) < 3.4f) { pressB(); wait = true; }
+                        else {
+                            aiBossGoalX = scx;
+                            aiBossMoveTowardGale(scx, staged.surfY);
+                            goR = aiMoveTmp[0]; goL = aiMoveTmp[1]; jump = aiMoveTmp[2]; full = aiMoveTmp[3];
+                        }
+                    } else if (turtle != null) {
+                        aiBossStompX = turtle.x + 2.2f;
+                        float d = (turtle.x + 2.2f) - hcx;
+                        if (Math.abs(d) > 5.5f) {
+                            aiBossMoveTowardGale(turtle.x + 2.2f, groundY);
+                            goR = aiMoveTmp[0]; goL = aiMoveTmp[1]; jump = aiMoveTmp[2]; full = aiMoveTmp[3];
+                        } else {
+                            if (Math.abs(d) > 2.2f) { goR = d > 0; goL = d < 0; }
+                            jump = true; full = true;
+                        }
+                    } else {
+                        aiBossGoalX = galeTarget;
+                        aiBossMoveTowardGale(galeTarget, groundY);
+                        goR = aiMoveTmp[0]; goL = aiMoveTmp[1]; jump = aiMoveTmp[2]; full = aiMoveTmp[3];
+                        if (Math.abs(galeTarget - hcx) <= 1.2f) wait = true;
+                    }
+                } else {
+                    aiBossGoalX = galeTarget;
+                    aiBossMoveTowardGale(galeTarget, groundY);
+                    goR = aiMoveTmp[0]; goL = aiMoveTmp[1]; jump = aiMoveTmp[2]; full = aiMoveTmp[3];
+                    if (Math.abs(galeTarget - hcx) <= 1.2f) wait = true;
+                }
+                // a gust is coming (the warn second) or blowing: do not
+                // be airborne for it — a hop launched now drifts him
+                // out of the bait and into the boss's side (the t~5s
+                // death in the beta7 traces). Hold the floor and let
+                // the gust block's guard anchor him; the rise clearance
+                // above is exempt (the column is the bigger threat)
+                if ((boss.windWarn || boss.windForce != 0f) && jump && hOnGround
+                        && !(boss.st == 13 && Math.abs(hcx - bcx) < 4.5f && boss.yOff > -7f)) {
+                    goR = false; goL = false; jump = false; wait = true;
+                }
             } else if (boss.cfg == BOSS_GALE && boss.st == 2) {
                 wait = true;   // mid-dive and no evade fired: hold the bait
             } else if (boss.cfg == BOSS_VOLT && boss.st == 0 && carrying == null
