@@ -13,7 +13,7 @@ SHOULDs, asserted by source inspection in the house style:
   MUST-3  level-code import inflation is capped at 2 MB.
   MUST-4  exit instructions exist (HELP > GAME SYSTEMS + onboarding).
   MUST-5  build.sh fails loudly on a missing keystore (SNB_ALLOW_KEYGEN
-          is the only way back), the version stamp is 2.3-beta9/43, and
+          is the only way back), the version stamp is 2.3-beta10/44, and
           the backed-up keystore matches the live one byte for byte.
   MUST-6  the notification disclosure is on the onboarding card and in
           HELP > GAME SYSTEMS.
@@ -113,9 +113,17 @@ check("MUST-5: build.sh fails loudly on a missing keystore",
       "SNB_ALLOW_KEYGEN" in BSH and "exit 1" in BSH and "Refusing to generate a new key" in BSH)
 check("MUST-5: keygen survives ONLY behind the override",
       BSH.find("keytool -genkeypair") > BSH.find('SNB_ALLOW_KEYGEN'))
-check("BETA: build.sh stamps 2.3-beta9 / code 43",
-      "--version-code 43" in BSH and "--version-name 2.3-beta9" in BSH)
-check("BETA: GameView BUILD_VERSION matches", 'BUILD_VERSION = "2.3-beta9"' in GV)
+check("BETA: build.sh stamps 2.3-beta10 / code 44",
+      "--version-code 44" in BSH and "--version-name 2.3-beta10" in BSH)
+check("BETA: GameView BUILD_VERSION matches", 'BUILD_VERSION = "2.3-beta10"' in GV)
+check("BETA10: play renders at 1.5x behind a vertical camera (render-only)",
+      "PLAY_SCALE = 1.5f" in GV and "float camY = 0f;" in GV and "snapCamY()" in GV
+      and "cv.scale(PLAY_SCALE, PLAY_SCALE)" in body(GV, "void drawLevel(Canvas cv)")
+      and "drawSceneBack(cv, false)" in body(GV, "void drawLevel(Canvas cv)")
+      and "drawSceneWorld(cv, false)" in body(GV, "void drawLevel(Canvas cv)"))
+check("BETA10: editor vertical pan — clamp, touch inversion, view drag, edge pan",
+      "float clampEdCamY(float v)" in GV and "+ edCamY" in body(GV, "float edCellY(float py)")
+      and "edViewPan" in GV and "clampEdCamY(edCamY" in GV)
 check("BETA9: the editor world clip closes before the deck draws",
       "int edSave = cv.save();" in GV and "cv.restoreToCount(edSave);" in GV
       and GV.find("cv.restoreToCount(edSave);") < GV.find("drawEditorDeck(cv);"))
@@ -234,10 +242,10 @@ check("BETA3-BG: levelBg is lazy + single-resident (recycles the previous level)
       "bgLevelBmp.recycle()" in lb and "decode(BG_LEVEL_RES[idx])" in lb)
 check("BETA3-BG: ART: REDUCED never decodes level art (zone art instead)",
       "artDegraded ? null : decode(BG_LEVEL_RES[idx])" in lb)
-dsn = body(GV, "void drawScene(")
-check("BETA3-BG: drawScene prefers the level backdrop, zone art is the fallback",
+dsn = body(GV, "void drawSceneBack(")
+check("BETA3-BG: drawSceneBack prefers the level backdrop, zone art is the fallback",
       "levelBg(curLevel)" in dsn and "if (bg == null) bg = bgZone[zone];" in dsn)
-check("BETA3-BG: customs + the editor canvas keep the zone backdrop",
+check("BETA3-BG: customs + the editor canvas keep the zone backdrop (in drawSceneBack)",
       "!edit && !curCustom ? levelBg(curLevel) : null" in dsn)
 check("BETA3-BG: the zone five are still decoded at init (fallback is real)",
       "bgZone[i] = decode(BG_RES[i])" in GV)
@@ -246,4 +254,4 @@ print()
 if fails:
     print("verify_beta: FAIL — " + ", ".join(fails))
     sys.exit(1)
-print("verify_beta v2.3-beta9: PASS — keep-awake scoped to play, init cannot die silently, import capped, exit + disclosure words in place, keystore guarded + backed up, cheap SHOULDs done, wheel icons 2x, usage order surfaced + unstuck, AUTO fights bosses + collects, a background per level with the zone art as fallback, wall-side perches slid inward off the boss stuns, fireballs burn the four sub-bosses (King Gear immune), AUTO starts FROM START or CONTINUEs at its furthest-level record and a touch-interruption can be resumed, the flag is a full-height crossing gate, Galehawk is fought with the legacy generic boss plays (measured 10/16 sim kills on identical arrivals vs the beta5 per-boss plays' 0/16), the builder's LIBRARY/TEST/WATCH buttons live in door rooms too (beta7's room layout zeroed them), with the library opening fresh on every builder entry, and the builder's deck paints again — drawEditor's world clip is closed with restoreToCount before the deck draws (beta8 left it open and clipped the whole deck away), guarded by verify_editor's canvas-discipline lint")
+print("verify_beta v2.3-beta10: PASS — keep-awake scoped to play, init cannot die silently, import capped, exit + disclosure words in place, keystore guarded + backed up, cheap SHOULDs done, wheel icons 2x, usage order surfaced + unstuck, AUTO fights bosses + collects, a background per level with the zone art as fallback, wall-side perches slid inward off the boss stuns, fireballs burn the four sub-bosses (King Gear immune), AUTO starts FROM START or CONTINUEs at its furthest-level record and a touch-interruption can be resumed, the flag is a full-height crossing gate, Galehawk is fought with the legacy generic boss plays (measured 10/16 sim kills on identical arrivals vs the beta5 per-boss plays' 0/16), the builder's LIBRARY/TEST/WATCH buttons live in door rooms too (beta7's room layout zeroed them), with the library opening fresh on every builder entry, and the builder's deck paints again — drawEditor's world clip is closed with restoreToCount before the deck draws (beta8 left it open and clipped the whole deck away), guarded by verify_editor's canvas-discipline lint, and the game is BIGGER — play renders the world at 1.5x behind a smooth vertical camera (render-only: physics, AI and level data untouched; the painted backdrop is drawn 1.5x tall and slides with the camera, bottom-anchored at ground level), and the builder's zoom can finally scroll to the bottom rows (an editor vertical camera with a zoom-aware clamp, empty-canvas drag pan, and vertical edge auto-pan)")

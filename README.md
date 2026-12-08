@@ -2166,6 +2166,41 @@ read-only: its only state is view state, and it touches no gameplay
 code path. All nine harnesses pass (gen / ai / migration / enemy
 physics / gear / boot / editor / beatability / help).
 
+## v2.3-beta10 — THE BIGGER GAME (2026-12-08)
+
+Jeff, in the builder at 1.5x zoom: "I feel this is a better size for
+the game all together. The characters are so small with all the screen
+space — increase the size of the game." Done: **the whole game now
+plays at 1.5x.** Every hero, enemy, block, coin and flag is half again
+as big on screen, and you see a smaller, closer slice of the course at
+a time — the same view the builder's 1.5x zoom always gave.
+
+Because a closer view can't show the whole height of a course at
+once, the camera now follows you **up and down** as well as left and
+right: it frames the ground when you're on it, climbs with you up the
+towers, and settles back down as you drop — same smooth follow as the
+sideways camera. Boss arenas still read whole: fights live at ground
+level, where the camera's window already covers the arena's full
+height. The painted level backdrops were reworked for the closer
+view: each is drawn taller and slides with the vertical camera,
+anchored so the painting's ground sits at the screen's foot when
+you're on the ground — no edges, no swimming. The HUD and the
+controller deck are unchanged (they were never part of the world).
+
+This is a rendering change only: physics, jumps, enemies, AUTO and
+the level designs are byte-for-byte the same game in cell space —
+everything you could do before, you can do now, just bigger.
+
+Also fixed, from the same builder visit: **zoomed-in builders can
+scroll down again.** Zooming used to strand the bottom rows of a
+level behind the deck with no way to reach them — the builder only
+had a sideways camera. It has a vertical one now, clamped from the
+zoomed world's real extents so the bottom row can always be brought
+to the viewport's bottom edge (and the world can never be panned
+off-screen). Drag on empty canvas to pan the view, or hold an object
+or library item against the top/bottom edge to auto-scroll, same as
+the sideways edge-scroll.
+
 ## v2.3-beta9 — THE BUILDER'S DECK PAINTS AGAIN (2026-12-08)
 
 One fix, from Jeff's phone — a screenshot this time: open the level

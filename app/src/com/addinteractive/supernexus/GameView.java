@@ -120,7 +120,7 @@ import java.util.Set;
 public class GameView extends View {
     // ---------- screens ----------
     static final int S_LOAD = 0, S_MAP = 1, S_LEVEL = 2, S_EDIT = 3;
-    static final String BUILD_VERSION = "2.3-beta9";   // v2.2: shown in Settings + HELP > ABOUT (build.sh stamps the same string)
+    static final String BUILD_VERSION = "2.3-beta10";   // v2.2: shown in Settings + HELP > ABOUT (build.sh stamps the same string)
     int screen = S_LOAD;
     float loadT = 0f;   // v0.6: start-screen clock (was the load timer; the start screen no longer auto-advances)
     static final String[] TIPS = {
@@ -400,6 +400,7 @@ public class GameView extends View {
     final Paint tp = new Paint();
     float W, H, C;            // view size + pixel cell size (cells across = 54)
     static final int COLS = 54;
+    static final float PLAY_SCALE = 1.5f;   // v2.3-beta10: the play world renders at 1.5x cell size (Jeff: the builder's 1.5x zoom is the right size for the game) — RENDER ONLY; physics, AI and level data stay in cell space
     int rows;                 // rows inside the GAME VIEWPORT (play + editor)
     int rowsFull;             // rows across the full screen (load / map screens)
     float viewH, deckH;       // v0.4: game viewport height + control-deck height (px)
@@ -1264,6 +1265,7 @@ public class GameView extends View {
     final List<float[]> lavaPits = new ArrayList<>();    // pits with a lava floor (visual)
     List<float[]> wideSegs = null, wideLava = null;      // filled by genWide for buildForPlay
     float camX = 0f;                           // camera left edge, in cells
+    float camY = 0f;                           // v2.3-beta10: vertical play camera — top row of the visible window, in cells
     float lastSafeX = 5, lastSafeY = 0, safeClock = 0f;  // pit-fall respawn point
     float flagX, flagY;
     float prevHx = 0f;   // v2.3-beta6: hero centre-x at the last flag test — the crossing latch sweeps prevHx -> hx
@@ -1455,6 +1457,8 @@ public class GameView extends View {
     float appTrayScroll = 0f;
     // ---------- v0.5 editor: wide world + deck chrome ----------
     float edCamX = 0f;                 // editor camera (cells) for wide levels
+    float edCamY = 0f;                 // v2.3-beta10: editor VERTICAL camera (cells) — at zoom > 1 the band's bottom rows leave the viewport; edCamY pans them back (see clampEdCamY)
+    boolean edViewPan = false; float edPanLastX = 0f, edPanLastY = 0f;   // v2.3-beta10: empty-canvas drag pans the editor view (PLACE tool, nothing armed, no hit)
     float edWorldW = COLS;             // width of the level being edited
     int edPanDir = 0;                  // -1/0/+1 while a PAN button is held
     final RectF edBtnLib = new RectF(), edBtnWatch = new RectF(), edBtnDone = new RectF(),
@@ -1616,7 +1620,7 @@ public class GameView extends View {
         }
         prevHy = hy; hvx = 0; hvy = 0; hOnGround = true; standPlat = null;
         lastSafeX = hx; lastSafeY = hy;
-        camX = inRoom ? roomX0 : Math.max(0, Math.min(Math.max(0, worldW - COLS), hx - COLS * 0.40f));
+        camX = snapCamX(); camY = snapCamY();   // v2.3-beta10: snapCamX() is this formula, re-windowed for 1.5x
         return true;
     }
     // ---- SETTINGS (§3.9) ----
@@ -6489,6 +6493,7 @@ public class GameView extends View {
         }
         for (int i = 0; i < 140; i++) stars.add(new float[]{ r.nextFloat() * worldW, r.nextFloat() * rows * 0.6f, r.nextFloat() });
         hx = startX; hy = startY; prevHy = hy; prevHx = hx; hvy = 0; hvx = 0; hTargetClear();
+        camY = snapCamY();   // v2.3-beta10: open framed on the hero (buildRuntime zeroed camX; the follow settles the rest)
         lastSafeX = startX; lastSafeY = startY; safeClock = 0f;
         hOnGround = true; hFace = true; standPlat = null;
         coyoteT = 0; jumpBufT = 0; invT = 0; spawnFxT = 0.9f;
@@ -6614,7 +6619,7 @@ public class GameView extends View {
             dropCarriedShell(hx, hy);
             hx = d.x + 0.2f; hy = d.y; prevHy = hy; hvx = 0; hvy = 0; hOnGround = true; standPlat = null;
             lastSafeX = hx; lastSafeY = hy;
-            camX = inRoom ? roomX0 : Math.max(0, Math.min(Math.max(0, worldW - COLS), hx - COLS * 0.40f));
+            camX = snapCamX(); camY = snapCamY();
             sfx(Snd.WHOOSH);
             return;
         }
@@ -6629,7 +6634,7 @@ public class GameView extends View {
             break;
         }
         lastSafeX = hx; lastSafeY = hy;
-        camX = inRoom ? roomX0 : Math.max(0, Math.min(Math.max(0, worldW - COLS), hx - COLS * 0.40f));
+        camX = snapCamX(); camY = snapCamY();
         sfx(Snd.WHOOSH);
         showToast("WARP! " + LEVELS[dest].name.toUpperCase(Locale.US));
     }
@@ -6680,6 +6685,7 @@ public class GameView extends View {
         hOnGround = true; standPlat = null;
         lastSafeX = hx; lastSafeY = hy; safeClock = 0f; roomEntryX = hx;
         camX = roomX0;
+        camY = snapCamY();   // v2.3-beta10: room strips sit at ground level — frame the ground
         roomDark = !curCustom && curLevel == 6 && roomId == 0;   // the L7 Dark Gauntlet (§3.4)
         arenaWave = 0; arenaT = 0f; roomLock.clear();
         if (!curCustom && (curLevel == 13 || curLevel == 17) && roomId == 0 && !roomDone(curLevel, 0)) { arenaWave = 1; arenaT = 1.0f; }
@@ -6691,7 +6697,7 @@ public class GameView extends View {
         carrying = null;
         hx = roomReturnX; hy = roomReturnY; prevHy = hy; hvy = 0f; hvx = 0f;
         hOnGround = true; standPlat = null;
-        camX = Math.max(0, Math.min(Math.max(0, worldW - COLS), hx - COLS * 0.40f));
+        camX = snapCamX(); camY = snapCamY();
         sfx(Snd.TAP);
     }
 
@@ -8131,14 +8137,22 @@ public class GameView extends View {
         // ----- camera follows the hero (snaps instantly after a respawn) -----
         // v1.3: in a room the camera pins to the strip (a room is exactly
         // one screen wide, §3.2); on the course it follows as before.
-        float camTarget = inRoom ? roomX0 : Math.max(0, Math.min(Math.max(0, worldW - COLS), hx - COLS * 0.40f));
+        float camTarget = inRoom ? roomX0 : Math.max(0, Math.min(Math.max(0, worldW - visCols()), hx - visCols() * 0.40f));
         // v1.1 (BOSS_DESIGN §1.2): while the fight is live the camera is
         // clamped to the pit — gate entrance at the left edge to the flag at
         // the right — so no phase of the fight ever scrolls away.
         if (!inRoom && boss.present && boss.active && !boss.dead && hx > boss.gateX - 6f)
-            camTarget = Math.max(boss.gateX - 4f, Math.min(boss.wallX + 6f - COLS, camTarget));
+            camTarget = Math.max(boss.gateX - 4f, Math.min(boss.wallX + 6f - visCols(), camTarget));
         camX += (camTarget - camX) * Math.min(1f, dt * 7f);
-        if (worldW <= COLS && !inRoom) camX = 0f;
+        if (worldW <= visCols() && !inRoom) camX = 0f;
+        // v2.3-beta10: the vertical camera — the same exponential follow
+        // as camX (dt*7), aimed at snapCamY's framing. Boss fights need
+        // no special case: they live at ground level, where the target
+        // is already camYMax (window bottom = the ground line), so the
+        // whole arena height stays in frame while the hero is down
+        // there, and the follow brings the boss back into frame as the
+        // hero drops from any climb.
+        camY += (snapCamY() - camY) * Math.min(1f, dt * 7f);
         // ----- v0.5: sliding shells defeat the enemies they roll through -----
         shellVsEnemies();
         // ----- blocks anim, coins, hazards, enemies -----
@@ -8492,7 +8506,15 @@ public class GameView extends View {
     /** Fell into a pit: lose a heart, respawn at the last safe ground spot with
      *  brief invincibility and a camera snap. 0 hearts = full level restart. */
     /** v1.3: camera snap that respects the room strip (§3.2). */
-    float snapCamX() { return inRoom ? roomX0 : Math.max(0, Math.min(Math.max(0, worldW - COLS), hx - COLS * 0.40f)); }
+    float visCols() { return COLS / PLAY_SCALE; }          // v2.3-beta10: world columns visible at 1.5x
+    float visRows() { return rows / PLAY_SCALE; }          // v2.3-beta10: world rows visible at 1.5x
+    float camYMax() { return Math.max(0f, rows - visRows()); }
+    float snapCamX() { return inRoom ? roomX0 : Math.max(0, Math.min(Math.max(0, worldW - visCols()), hx - visCols() * 0.40f)); }
+    /** v2.3-beta10: the vertical camera's rest position for the hero's
+     *  current height — hero centre framed at 55% of the window,
+     *  clamped so the window never leaves the band (camY max puts the
+     *  window's bottom row exactly on the ground line). */
+    float snapCamY() { return Math.max(0f, Math.min(camYMax(), (hy - 2.45f) - visRows() * 0.55f)); }
 
     void pitFall() {
         // v1.2 G7 SECOND-STAR ANCHOR: one free pit rescue per run — the
@@ -8508,7 +8530,7 @@ public class GameView extends View {
             hx = lastSafeX; hy = lastSafeY; prevHy = hy;
             hvx = 0; hvy = 0; hOnGround = true; standPlat = null;
             invT = 1.5f; spawnFxT = 0.9f;
-            camX = snapCamX();
+            camX = snapCamX(); camY = snapCamY();
             clearPad();
             return;
         }
@@ -8540,7 +8562,7 @@ public class GameView extends View {
         hx = lastSafeX; hy = lastSafeY; prevHy = hy;
         hvx = 0; hvy = 0; hOnGround = true; standPlat = null;
         invT = 1.5f; spawnFxT = 0.9f;
-        camX = snapCamX();
+        camX = snapCamX(); camY = snapCamY();
         clearPad();
     }
 
@@ -8559,7 +8581,7 @@ public class GameView extends View {
         hvx = 0; hvy = 0; hOnGround = true; standPlat = null;
         lastSafeX = hx; lastSafeY = groundY;
         invT = 1.5f; spawnFxT = 0.9f;
-        camX = Math.max(0, Math.min(Math.max(0, worldW - COLS), hx - COLS * 0.40f));
+        camX = snapCamX(); camY = snapCamY();
         clearPad();
         // v1.4 (§2.0): sub-boss kindness is one step stingier than the
         // finale's — the Heart Capsule lands on the THIRD death and no
@@ -13407,7 +13429,7 @@ public class GameView extends View {
         // deep tab left over from an earlier builder visit in the same
         // session used to greet the next entry with an empty tray.
         edCat = CAT_LAND; libQuery = ""; trayScroll = 0f; appTrayScroll = 0f;
-        edCamX = 0f; edPanDir = 0; miniDrag = false;
+        edCamX = 0f; edCamY = 0f; edPanDir = 0; miniDrag = false;
         editorRebuild();
         screen = S_EDIT;
         checkDraftResume(idx);   // v1.8 (§3.13): an unsaved draft asks, via the mascot modal
@@ -13535,7 +13557,21 @@ public class GameView extends View {
     // about the viewport centre; these invert it for touch.
     float edVisibleCells() { return COLS / edZoom; }
     float edCellX(float px) { float fx = W / 2f; return (fx + (px - fx) / edZoom) / C + edCamX; }
-    float edCellY(float py) { float fy = viewH / 2f; return (fy + (py - fy) / edZoom) / C; }
+    float edCellY(float py) { float fy = viewH / 2f; return (fy + (py - fy) / edZoom) / C + edCamY; }
+    /** v2.3-beta10: clamp the editor's vertical camera. The zoom
+     *  transform centres the window on the viewport, so the visible
+     *  window (rows/edZoom tall) sits at [edCamY + half, edCamY + rows
+     *  - half] with half = (rows/2)(1 - 1/zoom). The world extent is
+     *  [-16, rows] — 16 cells of headroom above the band for flag tops
+     *  and tall stacks. The clamp keeps the window inside the extent,
+     *  so at max pan down the band's bottom row lands exactly on the
+     *  viewport's bottom edge — above the deck, never behind it — and
+     *  the world can never be panned off-screen either. */
+    float clampEdCamY(float v) {
+        float half = Math.max(0f, (rows / 2f) * (1f - 1f / edZoom));
+        float lo = -16f - half, hi = half;
+        return Math.max(lo, Math.min(hi, v));
+    }
 
     float snap(float v) { return Math.round(v * 2f) / 2f; }
 
@@ -14116,7 +14152,7 @@ public class GameView extends View {
                 if (edBtnZoomOut.contains(x, y)) { stepZoom(-1); return true; }
                 if (edZoomBox.contains(x, y)) {
                     long nowMs = System.currentTimeMillis();
-                    if (nowMs - lastZoomTapMs < 350) { edZoom = 1f; edCamX = clampEdCam(edCamX); edTap(); }   // double-tap resets (§3.6)
+                    if (nowMs - lastZoomTapMs < 350) { edZoom = 1f; edCamX = clampEdCam(edCamX); edCamY = 0f; edTap(); }   // double-tap resets (§3.6)
                     lastZoomTapMs = nowMs;
                     return true;
                 }
@@ -14267,6 +14303,11 @@ public class GameView extends View {
                         dragPx = x; dragPy = y;
                     } else {
                         clearEdSel();
+                        // v2.3-beta10: an empty-canvas drag in the PLACE
+                        // tool (nothing armed, nothing hit) pans the
+                        // view — how you reach the band's bottom rows at
+                        // zoom without dragging an object there first.
+                        edViewPan = true; edPanLastX = x; edPanLastY = y;
                     }
                 }
                 return true;
@@ -14283,25 +14324,36 @@ public class GameView extends View {
                         if (d > 0 && pinchD0 > 0) {
                             edZoom = Math.max(0.6f, Math.min(2.2f, pinchZ0 * d / pinchD0));
                             edCamX = clampEdCam(edCamX);
+                            edCamY = clampEdCamY(edCamY);
                         }
                     }
                     return true;
                 }
                 if (Math.abs(x - downX) > C * 0.5f || Math.abs(y - downY) > C * 0.5f) dragged = true;
+                if (edViewPan) {   // v2.3-beta10: drag = pan the view (both axes, zoom-corrected)
+                    edCamX = clampEdCam(edCamX - (x - edPanLastX) / (edZoom * C));
+                    edCamY = clampEdCamY(edCamY - (y - edPanLastY) / (edZoom * C));
+                    edPanLastX = x; edPanLastY = y;
+                    return true;
+                }
                 if (miniDrag) { edCamX = miniToCam(x); return true; }
-                if (mqActive) { mqX1 = edCellX(x); mqY1 = edCellY(y); return true; }
-                if (fillActive) { fillX1 = edCellX(x); fillY1 = edCellY(y); return true; }
+                if (mqActive) { if (y < C * 2.2f) edCamY = clampEdCamY(edCamY - 0.9f); else if (y > viewH - C * 2.2f) edCamY = clampEdCamY(edCamY + 0.9f); mqX1 = edCellX(x); mqY1 = edCellY(y); return true; }   // v2.3-beta10: vertical edge auto-pan
+                if (fillActive) { if (y < C * 2.2f) edCamY = clampEdCamY(edCamY - 0.9f); else if (y > viewH - C * 2.2f) edCamY = clampEdCamY(edCamY + 0.9f); fillX1 = edCellX(x); fillY1 = edCellY(y); return true; }   // v2.3-beta10: vertical edge auto-pan
                 if (dragMode == 1 || dragMode == 3) {
                     dragPx = x; dragPy = y;
                     if (y < viewH) dragMoved = true;
                     // edge auto-pan while dragging an item out
                     if (x < C * 2.2f) edCamX = clampEdCam(edCamX - 0.9f);
                     else if (x > W - C * 2.2f) edCamX = clampEdCam(edCamX + 0.9f);
+                    if (y < C * 2.2f) edCamY = clampEdCamY(edCamY - 0.9f);
+                    else if (y > viewH - C * 2.2f) edCamY = clampEdCamY(edCamY + 0.9f);   // v2.3-beta10: vertical edge auto-pan
                 } else if (dragMode == 2 && dragObjIdx >= 0 && dragObjIdx < edObjs.size()) {
                     if (!dragMoved) { pushUndo(); dragMoved = true; }
                     // edge auto-pan while dragging an object
                     if (x < C * 2.2f) edCamX = clampEdCam(edCamX - 0.9f);
                     else if (x > W - C * 2.2f) edCamX = clampEdCam(edCamX + 0.9f);
+                    if (y < C * 2.2f) edCamY = clampEdCamY(edCamY - 0.9f);
+                    else if (y > viewH - C * 2.2f) edCamY = clampEdCamY(edCamY + 0.9f);   // v2.3-beta10: vertical edge auto-pan
                     LObj o = edObjs.get(dragObjIdx);
                     float txp = Math.max(-2, Math.min(edWorldW - 1, snap(edCellX(x) - dragOffX)));
                     float typ = o.type == O_GROUND ? groundY : Math.max(3, Math.min(rows, snap(edCellY(y) - dragOffY)));
@@ -14336,6 +14388,7 @@ public class GameView extends View {
                     if (dragMode == 2) restoreDragStarts();
                     dragMode = 0; dragLib = null; dragApp = null; dragObjIdx = -1;
                     mqActive = false; fillActive = false;
+                    edViewPan = false;
                     pinchActive = true;
                     pinchD0 = pointerDist(e); pinchZ0 = edZoom;
                     setTip(TIP_ZOOM);
@@ -14343,11 +14396,11 @@ public class GameView extends View {
                 return true;
             }
             case MotionEvent.ACTION_POINTER_UP: {
-                if (pinchActive) { pinchActive = false; edCamX = clampEdCam(edCamX); }
+                if (pinchActive) { pinchActive = false; edCamX = clampEdCam(edCamX); edCamY = clampEdCamY(edCamY); }
                 return true;
             }
             case MotionEvent.ACTION_UP: case MotionEvent.ACTION_CANCEL: {
-                edPanDir = 0; miniDrag = false; pinchActive = false;
+                edPanDir = 0; miniDrag = false; pinchActive = false; edViewPan = false;
                 if (modal != null) { handleModalTap(x, y); return true; }
                 if (edSettingsOpen) return settingsTouch(act, x, y);   // v1.9 panels
                 if (pickerOpen) return pickerTouch(act, x, y);
@@ -14420,6 +14473,7 @@ public class GameView extends View {
         int ni = Math.max(0, Math.min(steps.length - 1, best + dir));
         edZoom = steps[ni];
         edCamX = clampEdCam(edCamX);
+        edCamY = clampEdCamY(edCamY);
         setTip(TIP_ZOOM);
         edTap();
     }
@@ -16166,7 +16220,28 @@ public class GameView extends View {
         }
     }
 
-    void drawScene(Canvas cv, boolean edit) {        LevelDef d = runDef != null ? runDef : LEVELS[curLevel];   // v1.9 (§3.9): a meta theme swaps the palette + backdrop
+    /** v2.3-beta10: the scene draws in two halves so PLAY can put its
+     *  1.5x world transform between them — drawSceneBack is SCREEN space
+     *  (backdrop + gradient sky + time-of-day), drawSceneWorld is WORLD
+     *  space (parallax layers + the course). The editor and the start
+     *  screen call drawScene() exactly as before and never transform. */
+    void drawScene(Canvas cv, boolean edit) {
+        drawSceneBack(cv, edit);
+        drawSceneWorld(cv, edit);
+    }
+
+    /** Backdrop half (screen space): the level's painted backdrop — in
+     *  play it is drawn PLAY_SCALE tall and slides with the vertical
+     *  camera, bottom-anchored: camY = camYMax puts the painting's foot
+     *  exactly on the viewport's bottom edge, camY = 0 puts its top on
+     *  the top edge, and the slide between them exactly consumes the
+     *  (PLAY_SCALE-1)*viewH overflow, so no edge ever shows and the
+     *  ground-level framing keeps the painting's ground at the screen's
+     *  foot as it always has. The editor + start screen keep the exact
+     *  v0.97 framing. Then the gradient-sky fallback's bands + sun, and
+     *  the time-of-day sky (play only). */
+    void drawSceneBack(Canvas cv, boolean edit) {
+        LevelDef d = runDef != null ? runDef : LEVELS[curLevel];   // v1.9 (§3.9): a meta theme swaps the palette + backdrop
         int zone = runZone >= 0 ? runZone : curLevel / 4;
         float cam = edit ? edCamX : camX;   // v0.5: the editor has its own camera for wide levels
         // v1.1: stun-slam screen shake (§6.2) — ±0.15 cells, decaying with
@@ -16193,11 +16268,49 @@ public class GameView extends View {
             // README v0.97 — so the content also lines up across the join.)
             float tx = Math.round(-m - shift);
             bmpSrc.set(0, 0, bg.getWidth(), bg.getHeight());
-            bmpDst.set(tx, 0, tx + bw, viewH + 1);
+            // v2.3-beta10: in PLAY the backdrop is drawn PLAY_SCALE tall
+            // and slid by the vertical camera (see drawSceneBack above);
+            // the editor + start screen keep the exact v0.97 framing.
+            boolean playBg = !edit && screen == S_LEVEL;
+            float bgTop = playBg ? -camY * C * PLAY_SCALE : 0f;
+            float bgBot = playBg ? bgTop + viewH * PLAY_SCALE + 1 : viewH + 1;
+            bmpDst.set(tx, bgTop, tx + bw, bgBot);
             cv.drawBitmap(bg, bmpSrc, bmpDst, bmpPaint);
-            bmpDst.set(tx + bw - 1, 0, tx + 2 * bw - 1, viewH + 1);
+            bmpDst.set(tx + bw - 1, bgTop, tx + 2 * bw - 1, bgBot);
             cv.drawBitmap(bg, bmpSrc, bmpDst, bmpPaint);
             rect(cv, 0, 0, COLS, rows, 0x14000000);
+        } else {
+            int bands = 14;
+            for (int i = 0; i < bands; i++) {
+                float f = i / (float) bands;
+                int col = Color.rgb(
+                        (int) (Color.red(d.skyA) + (Color.red(d.skyB) - Color.red(d.skyA)) * f),
+                        (int) (Color.green(d.skyA) + (Color.green(d.skyB) - Color.green(d.skyA)) * f),
+                        (int) (Color.blue(d.skyA) + (Color.blue(d.skyB) - Color.blue(d.skyA)) * f));
+                rect(cv, 0, i * rows / bands, COLS, rows / bands + 1.2f, col);
+            }
+            if (curLevel < 4) {
+                rect(cv, COLS - 10, 7, 5, 5, 0xFFFFD23F); rect(cv, COLS - 9.3f, 7.7f, 3.6f, 3.6f, 0xFFFFE97A);
+            }
+        }
+        if (!edit) drawTodSky(cv, d);   // v0.8: time-of-day blend + sun/moon (editor excluded)
+    }
+
+    /** World half of the scene (world space): the three parallax layers
+     *  and the course itself. In play this runs under drawLevel's 1.5x
+     *  transform; in the editor under the zoom transform; on the start
+     *  screen untransformed — the draws are identical either way. */
+    void drawSceneWorld(Canvas cv, boolean edit) {
+        LevelDef d = runDef != null ? runDef : LEVELS[curLevel];   // v1.9 (§3.9): a meta theme swaps the palette + backdrop
+        int zone = runZone >= 0 ? runZone : curLevel / 4;
+        float cam = edit ? edCamX : camX;   // v0.5: the editor has its own camera for wide levels
+        // v1.1: stun-slam screen shake (§6.2) — ±0.15 cells, decaying with
+        // bossShakeT. World steps are NOT gated (draws never skip, v0.95).
+        if (!edit && bossShakeT > 0f)
+            cam += (float) (Math.random() - 0.5) * 0.3f * Math.min(1f, bossShakeT / 0.15f);
+        Bitmap bg = !edit && !curCustom ? levelBg(curLevel) : null;
+        if (bg == null) bg = bgZone[zone];
+        if (bg != null) {
             // v0.98 THREE-LAYER WORLD: FAR deco + icon clouds ride with the
             // zone art, MID silhouettes at 0.5x carry their own clouds, and
             // the NEAR framing silhouettes at 0.85x close the depth stack.
@@ -16213,18 +16326,6 @@ public class GameView extends View {
             drawDecoLayer(cv, 2, cam);
             if (!edit) drawIconLayer(cv, 2, cam);
         } else {
-            int bands = 14;
-            for (int i = 0; i < bands; i++) {
-                float f = i / (float) bands;
-                int col = Color.rgb(
-                        (int) (Color.red(d.skyA) + (Color.red(d.skyB) - Color.red(d.skyA)) * f),
-                        (int) (Color.green(d.skyA) + (Color.green(d.skyB) - Color.green(d.skyA)) * f),
-                        (int) (Color.blue(d.skyA) + (Color.blue(d.skyB) - Color.blue(d.skyA)) * f));
-                rect(cv, 0, i * rows / bands, COLS, rows / bands + 1.2f, col);
-            }
-            if (curLevel < 4) {
-                rect(cv, COLS - 10, 7, 5, 5, 0xFFFFD23F); rect(cv, COLS - 9.3f, 7.7f, 3.6f, 3.6f, 0xFFFFE97A);
-            }
             // mid hills layer at 0.6x parallax
             cv.save();
             cv.translate(-cam * 0.6f * C, 0);
@@ -16247,7 +16348,6 @@ public class GameView extends View {
             drawDecoLayer(cv, 2, cam);
             if (!edit) drawIconLayer(cv, 2, cam);
         }
-        if (!edit) drawTodSky(cv, d);   // v0.8: time-of-day blend + sun/moon (editor excluded)
         // ---- world layer (1.0x) ----
         cv.save();
         cv.translate(-cam * C, 0);
@@ -16671,13 +16771,27 @@ public class GameView extends View {
         // ---- game viewport (top ~76%): world rendering is clipped to this rect ----
         cv.save();
         cv.clipRect(0, 0, W, viewH);
-        drawScene(cv, false);
+        // v2.3-beta10 THE BIGGER GAME: the backdrop half draws in
+        // screen space (it slides with camY itself, in drawSceneBack),
+        // then the world half + the hero and every world-space overlay
+        // draw under the 1.5x transform: screen = PLAY_SCALE * (worldPx
+        // - (0, camY*C)). The world draws compute px from cell coords
+        // with C and camX exactly as they always have — the transform
+        // does the scaling — so physics, AI and level data are
+        // untouched. HUD + the controller deck below stay screen space
+        // at their usual sizes.
+        drawSceneBack(cv, false);
+        int playSave = cv.save();
+        cv.scale(PLAY_SCALE, PLAY_SCALE);
+        cv.translate(0, -camY * C);
+        drawSceneWorld(cv, false);
         drawPlayHero(cv);
         drawHints(cv);          // v0.7: Level 1 teaching plaques (world space, under the clip)
         if (inRoom && roomDark) drawDarkness(cv);   // v1.3: the Dark Gauntlet's light (§3.4/§8)
         if (bossDarkLive()) drawBossDarkness(cv);   // v1.4: Voltclaw's dark (§2.2)
         drawPrompts(cv);        // v1.3: "▲ ENTER" / "▲ OPEN" over hot doors + chests (§3.1/§3.3)
-        drawEdgeArrow(cv);
+        cv.restoreToCount(playSave);
+        drawEdgeArrow(cv);      // v2.3-beta10: screen space, on the new camera mapping
         cv.restore();
         // ---- screen space: HUD + the dedicated controller deck below ----
         drawHUD(cv);
@@ -16772,7 +16886,7 @@ public class GameView extends View {
     /** Belt-and-braces: if the hero is ever off the visible viewport, point at him.
      *  (Mostly the pit-fall case now: he drops below the viewport bottom.) */
     void drawEdgeArrow(Canvas cv) {
-        float hxPx = (hx - camX) * C, hyPx = hy * C;
+        float hxPx = (hx - camX) * C * PLAY_SCALE, hyPx = (hy - camY) * C * PLAY_SCALE;   // v2.3-beta10: the 1.5x camera mapping
         if (hxPx >= 0 && hxPx <= W && hyPx >= 0 && hyPx <= viewH) return;
         float ax = Math.max(C * 1.5f, Math.min(W - C * 1.5f, hxPx));
         float ay = Math.max(C * 6f, Math.min(viewH - C * 2.5f, hyPx));
@@ -17910,10 +18024,11 @@ public class GameView extends View {
         cv.translate(W / 2f, viewH / 2f);
         cv.scale(edZoom, edZoom);
         cv.translate(-W / 2f, -viewH / 2f);
+        cv.translate(0, -edCamY * C);   // v2.3-beta10: the vertical pan rides the same zoom transform (edCellY inverts it)
         drawScene(cv, true);
         // half-cell grid overlay (verticals track the editor camera)
         p.setColor(0x14FFFFFF); p.setStyle(Paint.Style.FILL);
-        for (float gx = (float) Math.floor(edCamX); gx <= edCamX + edVisibleCells(); gx += 2) rectPx(cv, (gx - edCamX) * C, 0, 1, viewH / edZoom + C, 0x14FFFFFF);
+        for (float gx = (float) Math.floor(edCamX); gx <= edCamX + edVisibleCells(); gx += 2) rectPx(cv, (gx - edCamX) * C, -24 * C, 1, viewH + 48 * C, 0x14FFFFFF);   // v2.3-beta10: the span covers every edCamY pan position
         for (float gy = 6; gy <= rows; gy += 2) rectPx(cv, -C, gy * C, W + 2 * C, 1, 0x10FFFFFF);
         // selection outlines (world coords, editor camera): the primary in
         // gold, every other set member in the zone accent (§3.2)
