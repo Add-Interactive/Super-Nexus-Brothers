@@ -260,8 +260,8 @@ check('if (genSecrets) authorSecrets(idx);' in SRC,
 
 # cloud vaults (§4.1): entry spring + full span inside ONE ground run
 # (the drop home always lands on course ground), steps plain-jumpable.
-VAULTS = {1: (70, 0), 2: (30, 1), 4: (64, 0), 6: (120, 1), 8: (150, 0),
-          10: (60, 1), 12: (58, 0), 14: (130, 1), 16: (140, 0), 18: (56, 1)}
+VAULTS = {1: (234, 0), 2: (234, 1), 4: (226, 0), 6: (222, 1), 8: (150, 0),
+          10: (226, 1), 12: (226, 0), 14: (130, 1), 16: (140, 0), 18: (232, 1)}
 found_vaults = {int(a): (int(b), int(c)) for a, b, c in
                 re.findall(r'case (\d+): dVault\((\d+), (\d+)\);', sec)}
 check(found_vaults == VAULTS, f'v1.3: vault table drifted: {found_vaults}')
@@ -279,7 +279,7 @@ if m:
     steps = [dys[0] - 0] + [dys[i + 1] - dys[i] for i in range(len(dys) - 1)]
     check(all(s <= 5.5 for s in steps[1:]), f'v1.3: vault steps {steps} exceed the plain-jump line')
 # gate levels: the vault must sit PAST its hero gate (never a flyover)
-GATE_PIT_END = {8: 132, 14: 123, 16: 130}   # from PLANS + GATE_W above
+GATE_PIT_END = {8: 132, 14: 123, 16: 132}   # from PLANS + GATE_W above (v2.3-beta2 plans)
 for idx, end in GATE_PIT_END.items():
     check(VAULTS[idx][0] > end, f'v1.3: L{idx+1} vault spring at {VAULTS[idx][0]} does not clear its gate pit (ends {end})')
 
@@ -442,15 +442,24 @@ check('void forgeGrate' in SRC and 'void checkFlare()' in SRC and 'boss.flareHit
       'v1.6: flare grates / one-hit rule missing')
 check('gearOn(G_CHARM)' in SRC, 'v1.6: the Furnace Charm must be vent-family protection (§2.4/§2.5)')
 # warp tubes (§5): the authored table — (level idx, x, y-offset, variant)
-TUBES = [(2, 68, 0, 8), (4, 150, 0, 0), (4, 178, 0, 0), (5, 196, 0, 9),
-         (8, 104, -15, 10), (10, 36, 0, 0), (10, 58, 0, 0), (10, 82, -21, 8),
-         (14, 130, 0, 9), (18, 30, 0, 0), (18, 196, 0, 0)]
+# v2.3-beta2 re-sites: W0 end A moved with L3's course (veil plat at 102,
+# crack at 101, tube at 106); the L5 pair (40, 100), the L11 pair (36, 70)
+# and W0 end B (244, on the moved vault's top plat); the L19 pair (36, 196).
+# W1 (196/130) and W2 (104, roof) are unchanged.
+TUBES = [(2, 106, 0, 8), (4, 40, 0, 0), (4, 100, 0, 0), (5, 196, 0, 9),
+         (8, 104, -15, 10), (10, 36, 0, 0), (10, 70, 0, 0), (10, 244, -21, 8),
+         (14, 130, 0, 9), (18, 36, 0, 0), (18, 180, 0, 0)]
+# scope the literal hunt to the LIVE authorTubes body — the frozen
+# authorTubesV23 still carries the beta1 sites and must not satisfy these
+_mt = re.search(r'void authorTubes\(int idx\) \{(.*?)\n    \}\n', SRC, re.S)
+TUBES_SRC = _mt.group(1) if _mt else ''
+check(_mt is not None, 'v1.6: authorTubes missing')
 for idx, x, dy, var in TUBES:
     if dy == 0:
-        ok = re.search(r'dTube\(%d, groundY, %d\)' % (x, var), SRC) is not None or \
-             re.search(r'LObj\(O_TUBE, %d, groundY\); tb\.variant = %d' % (x, var), SRC) is not None
+        ok = re.search(r'dTube\(%d, groundY, %d\)' % (x, var), TUBES_SRC) is not None or \
+             re.search(r'LObj\(O_TUBE, %d, groundY\); tb\.variant = %d' % (x, var), TUBES_SRC) is not None
     else:
-        ok = re.search(r'dTube\(%d, groundY - %df, %d\)' % (x, -dy, var), SRC) is not None
+        ok = re.search(r'dTube\(%d, groundY - %df, %d\)' % (x, -dy, var), TUBES_SRC) is not None
     check(ok, f'v1.6: tube L{idx+1} x={x} dy={dy} variant={var} missing from authorTubes')
 # footing: ground ends stand inside one ground run with >=3 cells of run
 def in_run(idx, x, w=3):
@@ -462,9 +471,9 @@ def in_run(idx, x, w=3):
 for idx, x, dy, var in TUBES:
     if dy == 0:
         check(in_run(idx, x), f'v1.6: tube L{idx+1} x={x} lacks >=3 cells of footing')
-# the plat ends: L11's vault top plat [73,85] (dVault(60,1)) and L9's
+# the plat ends: L11's vault top plat [239,251] (dVault(226,1)) and L9's
 # climb-shaft roof [100,132] (authored plat) carry their tubes fully
-check(73 <= 82 and 82 + 3 <= 85, 'v1.6: W0 end B must stand fully on the L11 vault plat')
+check(239 <= 244 and 244 + 3 <= 251, 'v1.6: W0 end B must stand fully on the L11 vault plat')
 check('segX0(1) + 42, groundY - 15f, 32' in SRC and 100 <= 104 and 104 + 3 <= 132,
       'v1.6: W2 end A must stand fully on the L9 climb-shaft roof')
 # gate-side rule (§5.4): gate pits per level from the GATES table

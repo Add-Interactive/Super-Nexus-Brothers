@@ -104,6 +104,7 @@ class B:
         self.climbs = []           # (x0, x1, top h, bottom h)
         self.spans = []            # aidNear spans: (x0, x1) of PLAT/MOVING/SPRING/STAIRS/CRACK/CLIMB in dOut
         self.gates = []            # (x0, x1) hero-gate zones (aid suppression)
+        self.dplats = []           # (x, w, dy) authored plats = the Java dPlats list
         self.segs = []
         self.pits = []
         self._link = 0
@@ -113,8 +114,10 @@ class B:
         return len(self.surfs) - 1
     def plat(self, x, dy, w):
         self.surf(x, x + w, dy); self.spans.append((x, x + w))
+        self.dplats.append((x, w, dy))
     def plat_abs_h(self, x, h, w):
         self.surf(x, x + w, h); self.spans.append((x, x + w))
+        self.dplats.append((x, w, h))
     def tier(self, seg, frac, dy, w):
         x = self.seg_x0(seg) + frac * max(4.0, (self.seg_x1(seg) - self.seg_x0(seg)) - w)
         self.plat(x, dy, w)
@@ -172,6 +175,20 @@ class B:
         self.spring(bx + 2.5, 5.5)
         self.plat(bx + 8, 15.5, 10)
         self.plat(bx + 20, 15.5, 9)
+    def stairs(self, x, base_h):
+        # O_STAIRS: three 2-wide treads climbing +1 each (mirrors the sim's
+        # ghost plats and the bridge-stair surface model)
+        for i in range(3):
+            self.surf(x + 2 * i, x + 2 * i + 2, base_h + i + 1)
+        self.spans.append((x, x + 6))
+    def steps(self, x, dy, w, n, dx, ddy):
+        for i in range(n):
+            self.plat(x + i * dx, dy + i * ddy, w)
+    def tower(self, sx):
+        self.spring(sx, 0.0)
+        self.plat(sx - 1, 11.5, 8)
+        self.plat(sx + 6, 16.5, 8)
+        self.plat(sx + 13, 21.0, 12)
     def vault(self, sx):
         self.spring(sx, 0.0)
         self.plat(sx - 1, 11.5, 8)
@@ -206,14 +223,40 @@ def author_level(b, idx):
     P0 = lambda i: b.pit_x0(i)
     P1 = lambda i: b.pit_x1(i)
     if idx == 0:
-        b.tier(0, 0.45, 5.1, 10); b.tier(1, 0.3, 5.1, 9); b.tier(2, 0.5, 5.1, 10)
+        # L1: chain hop, first staircase + high line, springboard, ferry
+        b.tier(0, 0.45, 5.1, 10)
+        b.chain(0)
+        b.steps(38, 5, 8, 3, 9, 5)
+        b.spring(108, 0.0); b.plat(119, 12, 13)
+        b.stack(150, 2)
+        b.chain(4)
+        b.steps(176, 5, 8, 2, 9, 5)
+        b.ferry(5)
+        b.steps(208, 5, 8, 2, 9, 5)
     elif idx == 1:
-        b.bridge(1); b.spring_aid(2); b.sky_route(2, 6)
-        b.tier(0, 0.4, 5.1, 9); b.tier(3, 0.35, 5.1, 10)
+        # L2: brick stairs + traverse, springboard, highway, triple climb
+        b.stairs(38, 0.0); b.steps(45, 8, 8, 2, 9, 0)
+        b.spring(72, 0.0); b.plat(83, 12, 13)
+        b.steps(102, 5, 8, 2, 9, 5); b.plat(121, 10, 10)
+        b.tier(4, 0.35, 5.1, 9)
+        b.chain(4)
+        b.steps(168, 5, 8, 3, 9, 5)
     elif idx == 2:
-        b.tier(0, 0.42, 5.1, 10); b.tier(1, 0.4, 5.1, 9); b.tier(2, 0.45, 5.1, 10)
+        # L3: steps over the shell field, chain, springboard, bridge, ferry
+        b.steps(8, 5, 8, 2, 9, 5)
+        b.tier(1, 0.4, 5.1, 9)
+        b.chain(1)
+        b.spring(74, 0.0); b.plat(85, 12, 13)
+        b.bridge(3)
+        b.steps(136, 5, 8, 2, 9, 5)
+        b.ferry(5)
+        b.steps(202, 5, 8, 2, 9, 5)
     elif idx == 3:
-        b.sky_route(0, 5); b.chain(2); b.tier(1, 0.4, 5.1, 9); b.tier(3, 0.4, 5.1, 10)
+        # L4: stairs + high traverse over both course pits; arena untouched
+        b.stairs(8, 0.0); b.steps(16, 8, 9, 2, 11, 5); b.plat(39, 13, 9)
+        b.spring(64, 0.0); b.plat(75, 13, 13); b.plat(89, 13, 12)
+        b.steps(120, 5, 8, 3, 10, 5); b.plat(150, 15, 9)
+        b.tier(3, 0.18, 5.1, 9)
         a0 = S(3)   # Brambleback arena (genBosses)
         b.plat_abs_h(a0 + 51, 0.0, 10)
         b.solid_h(a0 + 48, 3); b.solid_h(a0 + 50, 3); b.solid_h(a0 + 50, 6)
@@ -222,19 +265,38 @@ def author_level(b, idx):
         b.plat_abs_h(a0 + 70, 6.8, 7)
         b.stack(a0 + 90, 3)
     elif idx == 4:
-        b.ferry(2); b.tier(0, 0.4, 5.1, 10); b.tier(2, 0.35, 5.1, 9)
-        b.mover(S(2) + 30, 10.2, 7, 1)
+        # L5: chain, vent-tower steps, elevator mover, ferry, springboard
+        b.chain(0)
+        b.steps(38, 5, 8, 2, 9, 5)
+        b.mover(76, 10, 7, 1); b.plat(84, 16, 8)
+        b.tier(3, 0.35, 5.1, 9)
+        b.ferry(3)
+        b.steps(133, 5, 8, 2, 9, 5)
+        b.steps(164, 5, 8, 2, 9, 5)
+        b.spring(196, 0.0); b.plat(207, 12, 13)
     elif idx == 5:
+        # L6 (hover gate, plan unchanged): springboard, high line over the
+        # ferry pit, the gate, then a course tower past it
+        b.spring(8, 0.0); b.plat(20, 12, 10); b.plat(32, 7, 8)
         b.ferry(1)
+        b.steps(68, 5, 8, 3, 10, 5); b.plat(102, 15, 12)
         b.plat(E(2) - 5, 2.0, 5)                       # the +2 launch step
         b.gate(P0(2) - 4, P1(2) + 2)
-        b.tier(0, 0.4, 5.1, 10); b.tier(3, 0.4, 5.1, 10)
+        b.tower(206); b.plat(234, 10, 8)
     elif idx == 6:
-        b.chain(2); b.conveyor(2, 0.15, 5.1, 12)
-        b.spring(E(0) - 8, 0.0); b.plat(E(0) - 16, 10.2, 8)
-        b.tier(1, 0.4, 5.1, 9); b.tier(3, 0.4, 5.1, 10)
+        # L7: springboard in, chain, conveyor climb, elevator, bridge
+        b.spring(6, 0.0); b.plat(18, 10, 13)
+        b.chain(1)
+        b.conveyor(2, 0.15, 5.1, 12); b.steps(76, 10, 7, 1, 9, 5)
+        b.mover(102, 10, 7, 1); b.plat(110, 16, 8)
+        b.bridge(4)
+        b.steps(160, 5, 8, 2, 9, 5)
+        b.tier(6, 0.4, 5.1, 9)
     elif idx == 7:
-        b.sky_route(2, 5); b.tier(0, 0.4, 5.1, 9); b.tier(1, 0.55, 10.2, 8)
+        # L8: long stair traverse, springboard highway, steps; arena untouched
+        b.steps(6, 5, 9, 3, 11, 5); b.plat(40, 15, 9)
+        b.spring(60, 0.0); b.plat(71, 13, 13); b.plat(86, 13, 12)
+        b.steps(116, 5, 9, 3, 11, 5); b.plat(149, 15, 9); b.plat(171, 8, 9)
         a0 = S(3)   # Voltclaw arena (genBosses)
         b.plat_abs_h(a0 + 49, 0.0, 12)
         b.solid_h(a0 + 48, 3); b.solid_h(a0 + 50, 3); b.solid_h(a0 + 50, 6)
@@ -243,24 +305,47 @@ def author_level(b, idx):
         b.plat_abs_h(a0 + 70, 6.8, 7)
         b.stack(a0 + 90, 3)
     elif idx == 8:
+        # L9 (climb gate, head unchanged): practice climb + high line, THE
+        # WALL + roof, vault tower, chain, steps out
+        b.steps(6, 5, 9, 2, 11, 5)
         b.climb(S(0) + 30, 8)
         b.climb(S(1) + 42, 15)
         b.plat_abs_h(S(1) + 42, 15.0, 32)              # the roof over the 18-pit
         b.gate(S(1) + 40, P1(1) + 2)
-        b.tier(0, 0.55, 5.1, 9); b.tier(2, 0.4, 5.1, 10); b.tier(3, 0.4, 5.1, 9)
+        b.tier(2, 0.15, 5.1, 8)
+        b.chain(2)
+        b.steps(190, 5, 8, 2, 9, 5)
+        b.tier(4, 0.4, 5.1, 10)
     elif idx == 9:
-        b.ferry(1); b.ferry(3); b.sky_route(2, 5)
-        b.tier(0, 0.4, 5.1, 9); b.tier(4, 0.4, 5.1, 10)
+        # L10 (Sky Circuit): ferry, steps, mover elevator, ferry, sky route
+        b.ferry(0)
+        b.steps(34, 5, 7, 2, 8, 5)
+        b.plat(60, 5, 8); b.mover(68, 11, 6, 1); b.plat(76, 16, 9)
+        b.tier(3, 0.4, 5.1, 8)
+        b.ferry(3)
+        b.steps(116, 5, 7, 2, 8, 5)
+        b.sky_route(5, 4)
+        b.chain(6)
+        b.steps(196, 5, 7, 2, 8, 5)
     elif idx == 10:
+        # L11: spring-aided pit, double tier, springboard, step chains
         b.spring_aid(0)
         b.tier(1, 0.25, 5.1, 8); b.tier(1, 0.6, 10.2, 8)
-        b.tier(3, 0.3, 5.1, 9); b.tier(3, 0.65, 10.2, 8)
+        b.steps(70, 5, 8, 2, 9, 5)
+        b.spring(100, 0.0); b.plat(111, 12, 13)
+        b.steps(133, 5, 8, 2, 9, 5)
+        b.steps(164, 5, 8, 2, 9, 5)
+        b.steps(196, 5, 8, 2, 9, 5)
     elif idx == 11:
+        # L12 (pound gate, plan unchanged): high line in, the crack, an
+        # airship traverse out; arena untouched
+        b.steps(6, 5, 9, 3, 11, 5); b.plat(41, 15, 8)
+        b.steps(62, 5, 9, 2, 11, 5)
         b.crack(P0(1), 14)                             # v2.3 gate fix: crack 16 -> 14 (open span 18 beats the raised jump)
         b.plat_abs_h(P0(1), -3.5, 14)                  # the lower route, exactly under the crack
         b.spring(P0(1) + 12.5, -3.5)                   # bounce out the far side
         b.gate(P0(1) - 2, P1(1) + 2)
-        b.tier(0, 0.4, 5.1, 10); b.tier(2, 0.4, 5.1, 9)
+        b.spring(146, 0.0); b.plat(157, 12, 13); b.plat(172, 17, 9); b.plat(183, 17, 8)
         a0 = S(3)   # Galehawk arena (genBossesD)
         b.solid_h(a0 + 23, 3); b.solid_h(a0 + 23, 6)   # the mast
         b.solid_h(a0 + 8, 3); b.solid_h(a0 + 10, 3); b.solid_h(a0 + 10, 6)
@@ -269,17 +354,39 @@ def author_level(b, idx):
         b.stack(a0 + 48, 3)
         b.spring(a0 + 61, 0.0)                         # corridor return spring
     elif idx == 12:
-        b.conveyor(3, 0.2, 5.1, 12); b.tier(0, 0.4, 5.1, 9); b.tier(4, 0.4, 5.1, 10)
+        # L13: chain, vent-tower steps, springboard over the saw, conveyor
+        b.chain(0)
+        b.steps(36, 5, 9, 2, 9, 5)
+        b.spring(69, 0.0); b.plat(80, 12, 13)
+        b.conveyor(3, 0.2, 5.1, 12); b.plat(108, 10, 14)
+        b.steps(133, 5, 8, 2, 9, 5)
+        b.steps(164, 5, 8, 2, 9, 5)
+        b.ferry(5)
+        b.steps(196, 5, 8, 2, 9, 5)
     elif idx == 13:
-        b.mover(S(1) + 12, 8.0, 7, 1); b.mover(S(3) + 20, 8.0, 7, 1)
-        b.tier(0, 0.4, 5.1, 9); b.tier(2, 0.3, 5.1, 10); b.tier(2, 0.62, 10.2, 8)
-        b.spring(E(2) - 10, 0.0); b.plat(E(2) - 20, 15.5, 9)
+        # L14: chain, piston mover, springboard, piston mover, steps
+        b.chain(0)
+        b.mover(44, 8, 7, 1); b.plat(52, 14, 8)
+        b.spring(68, 0.0); b.plat(79, 13, 13)
+        b.mover(113, 8, 7, 1); b.plat(122, 14, 8)
+        b.steps(130, 5, 8, 2, 9, 5)
+        b.plat(160, 5.1, 24)
+        b.steps(191, 5, 8, 2, 9, 5)
     elif idx == 14:
+        # L15 (dash gate, head unchanged): tier + steps over the chain pit,
+        # the gate, ferry, steps out
+        b.tier(0, 0.4, 5.1, 10)
+        b.steps(28, 5, 9, 2, 11, 5)
+        b.chain(0)
         b.gate(P0(1) - 2, P1(1) + 2)
-        b.tier(0, 0.4, 5.1, 10); b.tier(3, 0.4, 5.1, 9)
+        b.ferry(2)
+        b.steps(177, 5, 8, 2, 9, 5); b.plat(196, 10, 8)
+        b.tier(4, 0.4, 5.1, 9)
     elif idx == 15:
-        b.conveyor(1, 0.2, 5.1, 12)
-        b.tier(0, 0.4, 5.1, 9); b.tier(4, 0.4, 5.1, 10)
+        # L16: steps, conveyor traverse, springboard pair; arena untouched
+        b.steps(6, 5, 9, 3, 11, 5); b.plat(39, 15, 9)
+        b.conveyor(1, 0.2, 5.1, 12); b.steps(74, 10, 9, 2, 11, 0)
+        b.spring(122, 0.0); b.plat(133, 13, 13); b.plat(148, 13, 9)
         a0 = S(3)   # Forgemaster arena (genBossesD; sky route yielded)
         b.solid_h(a0 + 6, 3); b.solid_h(a0 + 8, 3); b.solid_h(a0 + 8, 6)
         b.solid_h(a0 + 37, 3); b.solid_h(a0 + 40, 3); b.solid_h(a0 + 37, 6)
@@ -287,18 +394,41 @@ def author_level(b, idx):
         b.stack(a0 + 43, 3)
         b.spring(a0 + 59, 0.0)
     elif idx == 16:
+        # L17 (double-jump gate, head unchanged): tier + high line in, the
+        # ledge, vault, chain, steps out
+        b.tier(0, 0.4, 5.1, 10)
+        b.steps(28, 10, 9, 2, 10, 5)
         b.plat(P0(1) + 3, 10.5, 14)                    # the double-jump ledge (v2.3: raised 9 -> 10.5)
         b.gate(P0(1) - 2, P1(1) + 2)
-        b.tier(0, 0.4, 5.1, 10); b.tier(2, 0.45, 5.1, 9); b.tier(3, 0.4, 5.1, 10)
+        b.chain(2)
+        b.steps(186, 5, 8, 2, 9, 5); b.plat(205, 10, 9)
+        b.plat(217, 5, 7); b.plat(232, 5.1, 13)
     elif idx == 17:
-        b.ferry(0); b.chain(1); b.bridge(2); b.spring_aid(3)
-        b.tier(1, 0.4, 5.1, 9); b.tier(4, 0.4, 5.1, 10)
+        # L18 gauntlet: ferry, steps, bridge, springboard, spring-aid, steps
+        b.ferry(0); b.steps(36, 5, 8, 2, 9, 5); b.bridge(2)
+        b.spring(97, 0.0); b.plat(108, 12, 13)
+        b.spring_aid(4)
+        b.steps(159, 5, 8, 2, 9, 5)
+        b.tier(6, 0.3, 5.1, 8); b.plat(198, 10, 7)
     elif idx == 18:
-        b.tier(0, 0.4, 5.1, 7); b.tier(1, 0.35, 5.1, 7); b.tier(2, 0.45, 10.2, 7)
-        b.tier(3, 0.4, 5.1, 7); b.tier(4, 0.4, 5.1, 8)
+        # L19: the grand staircase, chain, springboard, elevator, step chains
+        b.steps(4, 5, 7, 3, 7, 5)
+        b.tier(1, 0.4, 5.1, 7)
+        b.chain(1)
+        b.spring(64, 0.0); b.plat(75, 13, 13)
+        b.mover(94, 10, 6, 1); b.plat(102, 16, 8)
+        b.steps(121, 5, 7, 2, 8, 5)
+        b.steps(149, 5, 7, 2, 8, 5)
+        b.tier(6, 0.4, 5.1, 7)
+        b.ferry(6)
+        b.steps(204, 5, 7, 2, 8, 5)
     elif idx == 19:
-        b.chain(0); b.ferry(1); b.bridge(2); b.sky_route(1, 5)
-        b.tier(0, 0.45, 5.1, 9); b.tier(2, 0.4, 5.1, 9)
+        # L20: stair traverse + chain (low), sky route + ferry, steps +
+        # bridge; the Gear Pit untouched
+        b.steps(6, 5, 9, 3, 11, 5); b.plat(40, 15, 9)
+        b.chain(0); b.ferry(1); b.sky_route(1, 5)
+        b.steps(112, 5, 9, 2, 11, 5); b.plat(126, 17, 9)
+        b.bridge(2)
         a0 = S(3)   # THE GEAR PIT
         b.solid_h(a0 + 56, 3); b.solid_h(a0 + 58, 3); b.solid_h(a0 + 58, 6)
         b.plat_abs_h(a0 + 61, 8.5, 8)
@@ -310,15 +440,15 @@ def author_level(b, idx):
         b.spring(a0 + 104 + 2.5, 0.0)                  # corridor return spring
         b.stack(a0 + 104, 3)                           # the flag wall
 
-VAULT_SX = {1: 70, 2: 30, 4: 64, 6: 120, 8: 150, 10: 60, 12: 58, 14: 130, 16: 140, 18: 56}
+VAULT_SX = {1: 234, 2: 234, 4: 226, 6: 222, 8: 150, 10: 226, 12: 226, 14: 130, 16: 140, 18: 232}
 DOOR_LEVELS = (1, 6, 9, 13, 17)
 
 def author_secrets(b, idx):
     if idx in VAULT_SX:
         b.vault(VAULT_SX[idx])
     if idx == 2:   # authorTubes: the W0 end's veiling plat + crack panel
-        b.plat_abs_h(64, 5.1, 12)
-        b.crack(63, 8)
+        b.plat_abs_h(102, 5.1, 12)
+        b.crack(101, 8)
 
 def build_level(idx):
     b = B()

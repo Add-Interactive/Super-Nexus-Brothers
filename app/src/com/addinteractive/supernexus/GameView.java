@@ -120,7 +120,7 @@ import java.util.Set;
 public class GameView extends View {
     // ---------- screens ----------
     static final int S_LOAD = 0, S_MAP = 1, S_LEVEL = 2, S_EDIT = 3;
-    static final String BUILD_VERSION = "2.3-beta1";   // v2.2: shown in Settings + HELP > ABOUT (build.sh stamps the same string)
+    static final String BUILD_VERSION = "2.3-beta2";   // v2.2: shown in Settings + HELP > ABOUT (build.sh stamps the same string)
     int screen = S_LOAD;
     float loadT = 0f;   // v0.6: start-screen clock (was the load timer; the start screen no longer auto-advances)
     static final String[] TIPS = {
@@ -209,26 +209,26 @@ public class GameView extends View {
         CH_PAX, -1, CH_BOLT, CH_NOVA, -1,  CH_GEAR, -1, CH_VEX, CH_BOLT, -1,
     };
     static final String[] LV_IDEA = {
-        "Tutorial meadow: three small pits, first turtles, first power-up, one coin tier.",
-        "Brick hills: stairs+bridge and spring aids, first sky route, hopper intro.",
-        "Shell arena: a long flat turtle playground - stomp, kick, carry. Guard practice.",
-        "Plains gatehouse: mixed aids, first saw, charger patrol, layered tiers.",
-        "Glowcap Grotto: cavern intro - fire vents to time, ferry crossings, mover aid.",
-        "Copper Wire Deep: LEO'S hover gap - a 26-wide chasm only hover jets cross.",
-        "Battery Basement: charger country, conveyor rides, spring chains.",
-        "Crystal Capacitor: saw runs under a spring-fed sky route; the sneaky line is up high.",
+        "Tutorial meadow, vertical edition: chain hop, block staircase, springboard, ferry - the climb is the lesson.",
+        "Brick hills: stairs, springboard, step flights - and a door by the start, a vault at the end.",
+        "Shell arena with steps over the field: stomp, kick, carry - and a veiled tube mid-level.",
+        "Plains gatehouse: stairs + springboard highway in, layered tiers, first saw, then Brambleback.",
+        "Glowcap Grotto: vent towers to climb, an elevator mover, ferry crossings, springboard out.",
+        "Copper Wire Deep: LEO'S hover gap - a 26-wide chasm only hover jets cross; a course tower past it.",
+        "Battery Basement: springboard in, conveyor climb, elevator, bridge - chargers own the flats.",
+        "Crystal Capacitor: stair traverse + springboard highway up high; one saw guards the dark arena.",
         "Cloudstep Climb: NOVA'S climb shaft - a 15-high wall, then walk its roof over the pit.",
-        "Balloon Byte Bridge: mover ferries and a high sky route over long pits.",
-        "Storm Coil Spires: winged flocks, spring chains, double-tier platforms.",
-        "Aurora Airship Deck: GEARBEARD'S cracked deck - pound through to the lower route.",
-        "Brass Boiler Run: vent fields (Leo walks them), saws, hot conveyor lines.",
-        "Piston Pit: vertical movers, stacked tiers, spring shortcuts.",
+        "Balloon Byte Bridge: ferries, an elevator and a sky route - Sky Circuit is mostly airborne now.",
+        "Storm Coil Spires: winged flocks, springboard, step chains, double-tier platforms.",
+        "Aurora Airship Deck: GEARBEARD'S cracked deck - pound through to the lower route; traverse out at height.",
+        "Brass Boiler Run: vent field early (Leo walks it), springboard over the saw, conveyor traverse.",
+        "Piston Pit: vertical movers, a springboard, and one long high line over the last pits.",
         "Clockwork Catacombs: VEX'S dash chasm - 19 wide, nothing to land on. Dash it.",
-        "The Great Flywheel: gear-bot patrols, conveyor loops, hard mixed pits.",
-        "Starlight Ramparts: NANDO'S high ledge - a floating plat at 9 high only a double jump reaches.",
-        "Comet Courtyard: gauntlet - every aid type, dense patrols, no free rides.",
-        "Nexus Throne Steps: the hardest road - wide pits, saws, chargers, thin tiers.",
-        "Final Star Gate: gauntlet run, then KING GEAR's arena - stun him, stomp him, shell him.",
+        "The Great Flywheel: step flights, conveyor traverse, springboard pair, then the Forgemaster.",
+        "Starlight Ramparts: NANDO'S high ledge - a floating plat at 10.5 high only a double jump reaches.",
+        "Comet Courtyard: gauntlet - ferry, steps, bridge, springboard; dense patrols, no free rides.",
+        "Nexus Throne Steps: the grand staircase - elevator, step chains at height, the hardest road.",
+        "Final Star Gate: stair traverse + sky route, then KING GEAR's arena - stun him, stomp him, shell him.",
     };
     /** The character a level was designed for: required, else recommended, else Pax. */
     static int designChar(int idx) {
@@ -240,13 +240,60 @@ public class GameView extends View {
     // The generator walks them left to right; the final run always extends to
     // the flag wall (270) so the tables only need to be approximately summed.
     static final int[][] DES_RUNS = {
+        {24, 26, 24, 26, 24, 26, 24, 26},
+        {26, 24, 22, 24, 22, 24, 22, 20},
+        {28, 24, 22, 24, 22, 24, 22, 22},
+        {47, 44, 41, 52, 38},
+        {24, 22, 20, 22, 20, 22, 20, 18},
+        {55, 48, 42, 55, 38},
+        {24, 22, 20, 22, 20, 22, 20, 18},
+        {44, 42, 40, 50, 38},
+        {52, 56, 44, 22, 20},
+        {20, 16, 15, 16, 15, 16, 15, 16, 30},
+        {24, 22, 20, 22, 20, 22, 20, 18},
+        {50, 52, 48, 51, 42},
+        {24, 22, 20, 22, 20, 22, 20, 18},
+        {24, 22, 20, 22, 20, 22, 20, 18},
+        {46, 50, 40, 24, 22, 20},
+        {42, 44, 39, 46, 38},
+        {48, 52, 40, 22, 20, 18},
+        {24, 22, 20, 22, 20, 22, 20, 18},
+        {20, 18, 16, 18, 16, 18, 16, 14, 12},
+        {43, 39, 36, 116},
+    };
+    static final int[][] DES_PITS = {
+        {8, 10, 8, 11, 8, 10, 9},
+        {7, 10, 8, 11, 9, 10, 8},
+        {7, 9, 8, 10, 9, 11, 8},
+        {11, 12, 11, 7},
+        {9, 11, 9, 12, 10, 11, 9},
+        {7, 12, 26, 6},
+        {8, 10, 9, 11, 9, 10, 8},
+        {12, 12, 11, 10},
+        {6, 18, 10, 11},
+        {11, 12, 11, 12, 11, 12, 11, 12},
+        {9, 11, 9, 12, 10, 11, 9},
+        {6, 32, 7, 8},
+        {9, 11, 9, 12, 10, 11, 9},
+        {8, 10, 9, 11, 9, 10, 8},
+        {8, 19, 10, 11, 9},
+        {12, 12, 12, 11},
+        {7, 25, 10, 11, 9},
+        {8, 10, 9, 11, 9, 10, 8},
+        {11, 12, 11, 12, 11, 12, 11, 10},
+        {12, 12, 12},
+    };
+    // v2.3-beta2: the beta1 ground plans, frozen for the migration
+    // reproduction (genVert=false). The live tables above are the
+    // vertical redesign.
+    static final int[][] DES_RUNS_V23 = {
         {66, 58, 60, 73}, {48, 52, 50, 54, 44}, {80, 55, 60, 50}, {45, 50, 48, 52, 45},
         {50, 52, 48, 55, 40}, {55, 48, 42, 55, 38}, {48, 50, 46, 52, 44}, {44, 48, 44, 50, 46},
         {52, 56, 48, 52, 40}, {46, 50, 46, 50, 44}, {44, 48, 44, 48, 46}, {50, 52, 48, 51, 42},
         {44, 48, 44, 48, 44}, {42, 46, 44, 48, 44}, {46, 50, 44, 50, 42}, {42, 46, 42, 46, 44},
         {48, 52, 46, 50, 40}, {40, 44, 42, 46, 44}, {40, 44, 40, 44, 42}, {38, 42, 40, 116},
     };
-    static final int[][] DES_PITS = {
+    static final int[][] DES_PITS_V23 = {
         {4, 5, 4}, {5, 8, 9, 5}, {5, 6, 6}, {6, 8, 9, 7},
         {6, 7, 8, 6}, {7, 12, 26, 6}, {7, 8, 10, 8}, {8, 9, 8, 10},
         {6, 18, 7, 6}, {8, 10, 9, 10}, {9, 10, 11, 9}, {6, 32, 7, 8},
@@ -965,6 +1012,7 @@ public class GameView extends View {
     boolean genBosses = true;          // v1.4: false only while reproducing the v1.2/v1.3 seeded layouts (migration)
     boolean genBossesD = true;         // v1.6: false only while reproducing the v1.5 seeded layout (Phase D arenas off)
     boolean genTubes = true;           // v1.6: false only while reproducing the v1.5 seeded layout (warp tubes off)
+    boolean genVert = true;            // v2.3-beta2: false only while reproducing the beta1 seeded layout (pre-vertical redesign)
     float courseW = 0f;                // the course's own width — par is pinned to it (§3.2)
     final List<LObj> structs = new ArrayList<>();   // stairs/slopes kept for drawing
     static class Particle { float x, y, vx, vy, life, max, size; int color; }
@@ -4316,6 +4364,22 @@ public class GameView extends View {
         return objsMatch(v15SeededObjs(idx), objs);
     }
 
+    /** v2.3-beta2: the beta1 seeded layout of level idx (pre-vertical
+     *  redesign), frozen so a seeded custom copy saved under beta1 still
+     *  retires against its own generation. Player progress is prefs, not
+     *  level data, and is untouched by the retirement. */
+    List<LObj> v23SeededObjs(int idx) {
+        boolean sv = genVert;
+        genVert = false;
+        List<LObj> out = wideSeededObjs(idx);
+        genVert = sv;
+        return out;
+    }
+    boolean isV23SeededEquivalent(int idx, List<LObj> objs) {
+        if (objs == null) return false;
+        return objsMatch(v23SeededObjs(idx), objs);
+    }
+
     /** Stored JSON version of a custom file (0 = no file / unreadable). */
     int customVersion(int idx) {
         try {
@@ -4386,6 +4450,17 @@ public class GameView extends View {
         if (customVersion(idx) >= 2 && !customHasRooms(idx) && metaDefault && isV15SeededEquivalent(idx, raw)) {
             Log.i("SNB", "migration: level " + (idx + 1)
                     + " custom file matches the v1.5 seeded layout - deleting stale file, Phase D layout will be used");
+            deleteCustom(idx);
+            return null;
+        }
+        // v2.3-beta2 migration: a beta1-era file that is just the beta1
+        // seeded layout (an unedited builder save from before the vertical
+        // redesign) is retired the same way, so the re-imagined courses
+        // take over. Earned stars/shards/gear are prefs and survive;
+        // genuinely edited files never match and survive untouched.
+        if (customVersion(idx) >= 2 && !customHasRooms(idx) && metaDefault && isV23SeededEquivalent(idx, raw)) {
+            Log.i("SNB", "migration: level " + (idx + 1)
+                    + " custom file matches the beta1 seeded layout - deleting stale file, vertical layout will be used");
             deleteCustom(idx);
             return null;
         }
@@ -4824,7 +4899,7 @@ public class GameView extends View {
         pendingBoss = false; pbCfg = 0; pbMastX = -999f;
         float WW = COLS * 5f;
         // ---- ground plan ----
-        int[] runs = DES_RUNS[idx], pits = DES_PITS[idx];
+        int[] runs = genVert ? DES_RUNS[idx] : DES_RUNS_V23[idx], pits = genVert ? DES_PITS[idx] : DES_PITS_V23[idx];
         float x = 0;
         for (int i = 0; i < runs.length; i++) {
             float x1 = (i == runs.length - 1) ? WW : Math.min(WW, x + runs[i]);
@@ -4842,8 +4917,13 @@ public class GameView extends View {
             if (dZone >= 1 && pw >= 8 && i % 2 == 0) wideLava.add(dPits.get(i));
         }
         // ---- authored features per level ----
-        authorLevel(idx);
-        if (genSecrets) authorSecrets(idx);   // v1.3 Phase B (§3.4/§4.1); flag off = the v1.2 layout (migration)
+        if (genVert) {
+            authorLevel(idx);
+            if (genSecrets) authorSecrets(idx);   // v1.3 Phase B (§3.4/§4.1); flag off = the v1.2 layout (migration)
+        } else {   // v2.3-beta2: the frozen beta1 authoring (migration only)
+            authorLevelV23(idx);
+            if (genSecrets) authorSecretsV23(idx);
+        }
         // ---- auto-aids: any remaining 8-12 wide pit gets a deterministic aid ----
         for (int i = 0; i < dPits.size(); i++) {
             float pw = dPits.get(i)[1] - dPits.get(i)[0];
@@ -4929,19 +5009,19 @@ public class GameView extends View {
             }
         }
         switch (idx) {   // cloud vaults: sx = entry spring x (harness-verified on one ground run)
-            case 1: dVault(70, 0); break;                    // L2  — Zone 1 vault A
-            case 2: dVault(30, 1); break;                    // L3  — Zone 1 vault B (+ the Lantern chest)
-            case 4: dVault(64, 0); break;                    // L5  — Zone 2 vault A
-            case 6: dVault(120, 1); break;                   // L7  — Zone 2 vault B
+            case 1: dVault(234, 0); break;                    // L2  — Zone 1 vault A
+            case 2: dVault(234, 1); break;                    // L3  — Zone 1 vault B (+ the Lantern chest)
+            case 4: dVault(226, 0); break;                    // L5  — Zone 2 vault A
+            case 6: dVault(222, 1); break;                   // L7  — Zone 2 vault B
             case 8: dVault(150, 0); break;                   // L9  — Zone 3 vault A (past the climb gate)
-            case 10: dVault(60, 1); break;                   // L11 — Zone 3 vault B
-            case 12: dVault(58, 0); break;                   // L13 — Zone 4 vault A
+            case 10: dVault(226, 1); break;                   // L11 — Zone 3 vault B
+            case 12: dVault(226, 0); break;                   // L13 — Zone 4 vault A
             case 14: dVault(130, 1); break;                  // L15 — Zone 4 vault B (past the dash gate)
             case 16: dVault(140, 0); break;                  // L17 — Zone 5 vault A (past the double-jump gate)
-            case 18: dVault(56, 1); break;                   // L19 — Zone 5 vault B
+            case 18: dVault(232, 1); break;                   // L19 — Zone 5 vault B
         }
         if (idx == 2) {   // §1.1: the Glow Lantern lives in the L3 cloud vault's chest
-            LObj ch = new LObj(O_CHEST, 44.5f, groundY - 21f); ch.variant = 0; ch.rng = G_LANTERN; dAdd(ch);
+            LObj ch = new LObj(O_CHEST, 248.5f, groundY - 21f); ch.variant = 0; ch.rng = G_LANTERN; dAdd(ch);
         }
         if (idx == 19) {   // Zone 5's nook shard: on King Gear's sky bridge (§4.1)
             LObj sh = new LObj(O_SHARD, 239, groundY - 13f); sh.rng = 3; dAdd(sh);
@@ -4973,23 +5053,23 @@ public class GameView extends View {
         switch (idx) {
             case 2: {   // W0 end A (L3): under the shell arena's back tier,
                 // veiled by a cracked floor panel — pound it off (§5.3)
-                dPlatAbs(64, groundY - 5.1f, 12, dStyle());
-                LObj cr = new LObj(O_CRACK, 63, groundY); cr.w = 8; dAdd(cr);
-                LObj tb = new LObj(O_TUBE, 68, groundY); tb.variant = 8; tb.rng = 1; dAdd(tb);
+                dPlatAbs(102, groundY - 5.1f, 12, dStyle());
+                LObj cr = new LObj(O_CRACK, 101, groundY); cr.w = 8; dAdd(cr);
+                LObj tb = new LObj(O_TUBE, 106, groundY); tb.variant = 8; tb.rng = 1; dAdd(tb);
                 break;
             }
             case 4:   // L5 pair: skips the ferry pit (both ends on seg ground, same side of every gate — L5 has none)
-                dTube(150, groundY, 0); dTube(178, groundY, 0); break;
+                dTube(40, groundY, 0); dTube(100, groundY, 0); break;
             case 5:   // W1 end A (L6): the far landing past the hover gate
                 dTube(196, groundY, 9); break;
             case 8:   // W2 end A (L9): atop the climb shaft's roof plat
                 dTube(104, groundY - 15f, 10); break;
             case 10:   // L11 pair (skips the spring-aid pit) + W0 end B in the cloud vault
-                dTube(36, groundY, 0); dTube(58, groundY, 0); dTube(82, groundY - 21f, 8); break;
+                dTube(36, groundY, 0); dTube(70, groundY, 0); dTube(244, groundY - 21f, 8); break;
             case 14:   // W1 end B (L15): the far landing past the dash gate
                 dTube(130, groundY, 9); break;
             case 18:   // L19 pair: skips the mid-tier gauntlet
-                dTube(30, groundY, 0); dTube(196, groundY, 0); break;
+                dTube(36, groundY, 0); dTube(180, groundY, 0); break;
         }
     }
     void dTube(float x, float y, int variant) { LObj t = new LObj(O_TUBE, x, y); t.variant = variant; dAdd(t); }
@@ -4998,6 +5078,31 @@ public class GameView extends View {
      *  plain-jumpable (the any-hero TIGHT line); the designed hero and
      *  gear only make it easier, never possible. Three coins arc up the
      *  spring line as the entry cue (§4.3). */
+    /** v2.3-beta2 (the vertical redesign): a brick staircase standing on
+     *  the surface at y — three 2-wide steps climbing +3 toward +x. The
+     *  harnesses model it as three ghost plats (walk-up-able). */
+    void dStairs(float x, float y) {
+        LObj s = new LObj(O_STAIRS, x, y); s.w = 6; dAdd(s);
+    }
+
+    /** v2.3-beta2: a flight of n platforms — plat i at (x + i*dx,
+     *  groundY - (dy + i*ddy)) with width w. ddy > 0 climbs, ddy < 0
+     *  descends, ddy = 0 traverses. The standard staircase of the
+     *  redesign: rises of 5, runs of 8-10, widths of 7-10. */
+    void dSteps(float x, float dy, int w, int n, float dx, float ddy) {
+        for (int i = 0; i < n; i++) dPlat(x + i * dx, dy + i * ddy, w, dStyle());
+    }
+
+    /** v2.3-beta2: a spring tower on the course — the vault's climb
+     *  (spring, then plats at 11.5 / 16.5 / 21) without the shard, so a
+     *  level can teach the tower shape mid-course. */
+    void dTower(float sx) {
+        LObj sp = new LObj(O_SPRING, sx, groundY); dAdd(sp);
+        dPlat(sx - 1, 11.5f, 8, dStyle());
+        dPlat(sx + 6, 16.5f, 8, dStyle());
+        dPlat(sx + 13, 21f, 12, dStyle());
+    }
+
     void dVault(float sx, int bit) {
         dSpring(sx, groundY);
         dAdd(new LObj(O_COIN, sx + 1.5f, groundY - 6f));
@@ -5099,6 +5204,493 @@ public class GameView extends View {
      *  to DES_RUNS/DES_PITS order. Every route is verified off-device by
      *  hidden_files/verify_ai.py against the movement budgets. */
     void authorLevel(int idx) {
+        // v2.3-beta2: THE VERTICAL REDESIGN — ground is islands now; every
+        // course climbs (stairs, step chains, springboards, movers, towers)
+        // with a high route over a low one. Boss arenas, hero gates, door
+        // strips, vaults and tube sites are unchanged as fights/fixtures.
+        switch (idx) {
+            case 0:   // L1 First Steps Field — tutorial: first staircase, springboard, ferry
+                dTier(0, 0.45f, 5.1f, 10);
+                dChain(0);
+                dSteps(38, 5f, 8, 3, 9, 5f);
+                dSpring(108, groundY); dPlat(119, 12f, 13, dStyle());
+                dStack(150, 2);
+                dChain(4);
+                dSteps(176, 5f, 8, 2, 9, 5f);
+                dFerry(5);
+                dSteps(208, 5f, 8, 2, 9, 5f);
+                dEnemySeg(0, 0.62f, EK_WALKER);
+                dEnemy(50, groundY - 10f, EK_WALKER, 3);
+                dEnemySeg(2, 0.4f, EK_HOPPER);
+                dEnemySeg(4, 0.5f, EK_WALKER);
+                dEnemySeg(7, 0.3f, EK_WALKER);
+                break;
+            case 1:   // L2 Breezy Brick Hills — brick stairs, springboard, triple climb out
+                dStairs(38, groundY); dSteps(45, 8f, 8, 2, 9, 0f);
+                dSpring(72, groundY); dPlat(83, 12f, 13, dStyle());
+                dSteps(102, 5f, 8, 2, 9, 5f); dPlat(121, 10f, 10, dStyle());
+                dTier(4, 0.35f, 5.1f, 9);
+                dChain(4);
+                dSteps(168, 5f, 8, 3, 9, 5f);
+                dEnemySeg(0, 0.55f, EK_WALKER);
+                dEnemy(124, groundY - 10f, EK_WALKER, 3);
+                dEnemySeg(3, 0.5f, EK_HOPPER);
+                dEnemySeg(4, 0.4f, EK_WALKER);
+                dEnemySeg(6, 0.5f, EK_SPEEDER);
+                break;
+            case 2:   // L3 Turtle Trot Trail — steps over the shell field, springboard, bridge, ferry
+                dSteps(8, 5f, 8, 2, 9, 5f);
+                dTier(1, 0.4f, 5.1f, 9);
+                dChain(1);
+                dSpring(74, groundY); dPlat(85, 12f, 13, dStyle());
+                dBridge(3);
+                dSteps(136, 5f, 8, 2, 9, 5f);
+                dFerry(5);
+                dSteps(202, 5f, 8, 2, 9, 5f);
+                dEnemySeg(0, 0.3f, EK_WALKER);
+                dEnemySeg(0, 0.55f, EK_WALKER);
+                dEnemySeg(0, 0.8f, EK_WALKER);
+                dEnemySeg(2, 0.45f, EK_SPEEDER);
+                dEnemySeg(3, 0.5f, EK_WALKER);
+                dEnemySeg(5, 0.5f, EK_WALKER);
+                dEnemySeg(6, 0.5f, EK_HOPPER);
+                break;
+            case 3:   // L4 Plains Gatehouse — v1.4: BRAMBLEBACK's arena takes the final stretch (§2.1)
+                dStairs(8, groundY); dSteps(16, 8f, 9, 2, 11, 5f); dPlat(39, 13f, 9, dStyle());
+                dSpring(64, groundY); dPlat(75, 13f, 13, dStyle()); dPlat(89, 13f, 12, dStyle());
+                dSteps(120, 5f, 8, 3, 10, 5f); dPlat(150, 15f, 9, dStyle());
+                dTier(3, 0.18f, 5.1f, 9);
+                dHaz(O_SAW, segX0(2) + 14, groundY, 2);
+                dEnemySeg(0, 0.42f, EK_WALKER);
+                dEnemy(30, groundY - 13f, EK_WALKER, 3);
+                dEnemySeg(1, 0.5f, EK_WALKER);
+                dEnemySeg(2, 0.3f, EK_HOPPER);
+                dEnemySeg(3, 0.55f, EK_CHARGER);
+                if (genBosses) {
+                    // the scaled Gear Pit (§2.0): gate a0+46, a 24-cell
+                    // lane, perch pair at crown + 1.5 (tops at -6.8),
+                    // sealed flag wall, corridor spring behind it.
+                    float a0 = segX0(3);
+                    dBossArena(BOSS_BRAMBLE, a0 + 46, a0 + 52, a0 + 76, a0 + 70, a0 + 90);
+                    // the arena crosses the final pit (218..225): a floor
+                    // plate at ground level makes the floor continuous —
+                    // and suppresses the auto-aid pass there (aidNear).
+                    dPlatAbs(a0 + 51, groundY, 10, dStyle());
+                    dSolid(a0 + 48, groundY - 3); dSolid(a0 + 50, groundY - 3); dSolid(a0 + 50, groundY - 6);
+                    dPlatAbs(a0 + 53, groundY - 6.8f, 7, dStyle());
+                    dSolid(a0 + 86, groundY - 3); dSolid(a0 + 83, groundY - 3); dSolid(a0 + 83, groundY - 6);
+                    dPlatAbs(a0 + 70, groundY - 6.8f, 7, dStyle());
+                    dStack(pbWallX, 3);
+                    dCoinsAbs(a0 + 56.5f, groundY - 8.8f, 3);
+                    dCoinsAbs(a0 + 73.5f, groundY - 8.8f, 3);
+                } else {
+                    dEnemySeg(4, 0.45f, EK_WALKER);   // the v1.3 layout (migration reproduction)
+                }
+                break;
+            case 4:   // L5 Glowcap Grotto — vent-tower steps, elevator mover, ferry, springboard
+                dChain(0);
+                dSteps(38, 5f, 8, 2, 9, 5f);
+                dMover(76, 10f, 7, 1); dPlat(84, 16f, 8, dStyle());
+                dTier(3, 0.35f, 5.1f, 9);
+                dFerry(3);
+                dSteps(133, 5f, 8, 2, 9, 5f);
+                dSteps(164, 5f, 8, 2, 9, 5f);
+                dSpring(196, groundY); dPlat(207, 12f, 13, dStyle());
+                dHaz(O_VENT, segX0(1) + 6, groundY, 2);
+                dHaz(O_VENT, segX0(1) + 16, groundY, 2);
+                dEnemySeg(0, 0.55f, EK_WALKER);
+                dEnemySeg(3, 0.5f, EK_HOPPER);
+                dEnemySeg(5, 0.5f, EK_BOT);
+                dEnemySeg(6, 0.4f, EK_WALKER);
+                break;
+            case 5:   // L6 Copper Wire Deep — BOLT hover gate (pit 2, 26 wide)
+                dCoins((pitX0(2) + pitX1(2)) / 2f, 6.5f, 5);   // the hover line of coins
+                dSpring(8, groundY); dPlat(20, 12f, 10, dStyle()); dPlat(32, 7f, 8, dStyle());
+                dFerry(1);   // the practice crossing: a ferry, so the idea lands before the gate
+                dHaz(O_VENT, segX0(1) + 12, groundY, 2);
+                dHaz(O_VENT, segX0(1) + 26, groundY, 2);
+                dSteps(68, 5f, 8, 3, 10, 5f); dPlat(102, 15f, 12, dStyle());
+                dPlat(segX1(2) - 5, 2f, 5, dStyle());          // +2 launch step at the gate's edge
+                dGate(GK_HOVER, pitX0(2) - 4, pitX1(2) + 2);
+                dTower(206); dPlat(234, 10f, 8, dStyle());
+                dEnemySeg(0, 0.5f, EK_WALKER);
+                dEnemySeg(3, 0.45f, EK_BOT);
+                dEnemySeg(3, 0.75f, EK_WALKER);
+                dEnemySeg(4, 0.4f, EK_WALKER);
+                break;
+            case 6:   // L7 Battery Basement — springboard in, conveyor climb, elevator, bridge
+                dSpring(6, groundY); dPlat(18, 10f, 13, dStyle());
+                dChain(1);
+                dConveyor(2, 0.15f, 5.1f, 12, 0); dSteps(76, 10f, 7, 1, 9, 5f);
+                dMover(102, 10f, 7, 1); dPlat(110, 16f, 8, dStyle());
+                dBridge(4);
+                dSteps(160, 5f, 8, 2, 9, 5f);
+                dTier(6, 0.4f, 5.1f, 9);
+                dEnemySeg(0, 0.5f, EK_WALKER);
+                dEnemySeg(1, 0.5f, EK_CHARGER);
+                dEnemySeg(3, 0.45f, EK_HOPPER);
+                dEnemySeg(5, 0.45f, EK_SPEEDER);
+                dEnemySeg(6, 0.45f, EK_WALKER);
+                break;
+            case 7:   // L8 Crystal Capacitor — v1.4: VOLTCLAW's darkness arena (§2.2)
+                dSteps(6, 5f, 9, 3, 11, 5f); dPlat(40, 15f, 9, dStyle());
+                dSpring(60, groundY); dPlat(71, 13f, 13, dStyle()); dPlat(86, 13f, 12, dStyle());
+                dSteps(116, 5f, 9, 3, 11, 5f); dPlat(149, 15f, 9, dStyle()); dPlat(171, 8f, 9, dStyle());
+                dHaz(O_SAW, segX0(3) + 26, groundY, 2);
+                dEnemySeg(0, 0.55f, EK_WALKER);
+                dEnemySeg(1, 0.78f, EK_HOPPER);
+                dEnemySeg(2, 0.5f, EK_WALKER);
+                dEnemySeg(3, 0.55f, EK_SPIKY);
+                if (genBosses) {
+                    // the scaled Gear Pit (§2.0), crystal-flavoured: the
+                    // pillars are draw-time dressing in drawBoss; the dark
+                    // itself lives in drawBossDarkness.
+                    float a0 = segX0(3);
+                    dBossArena(BOSS_VOLT, a0 + 46, a0 + 52, a0 + 76, a0 + 70, a0 + 90);
+                    // floor plate over the final pit (211..221), as L4.
+                    dPlatAbs(a0 + 49, groundY, 12, dStyle());
+                    dSolid(a0 + 48, groundY - 3); dSolid(a0 + 50, groundY - 3); dSolid(a0 + 50, groundY - 6);
+                    dPlatAbs(a0 + 53, groundY - 6.8f, 7, dStyle());
+                    dSolid(a0 + 86, groundY - 3); dSolid(a0 + 83, groundY - 3); dSolid(a0 + 83, groundY - 6);
+                    dPlatAbs(a0 + 70, groundY - 6.8f, 7, dStyle());
+                    dStack(pbWallX, 3);
+                    dCoinsAbs(a0 + 56.5f, groundY - 8.8f, 3);
+                    dCoinsAbs(a0 + 73.5f, groundY - 8.8f, 3);
+                } else {
+                    dTier(4, 0.4f, 5.1f, 10);        // the v1.3 layout (migration reproduction)
+                    dEnemySeg(4, 0.5f, EK_BOT);
+                }
+                break;
+            case 8:   // L9 Cloudstep Climb — NOVA climb gate (wall on seg 1, roof over pit 1)
+                dSteps(6, 5f, 9, 2, 11, 5f);
+                dClimb(segX0(0) + 30, 8);                       // practice wall (coins on top)
+                dCoins(segX0(0) + 31.5f, 9.6f, 3);
+                dClimb(segX0(1) + 42, 15);                      // THE WALL: 15 high, jump is 8.33, double is 13.67 (v2.3 numbers)
+                dPlatAbs(segX0(1) + 42, groundY - 15f, 32, dStyle());   // its roof, over the 18-pit to seg 2
+                dGate(GK_CLIMB, segX0(1) + 40, pitX1(1) + 2);
+                dTier(2, 0.15f, 5.1f, 8);
+                dChain(2);
+                dSteps(190, 5f, 8, 2, 9, 5f);
+                dTier(4, 0.4f, 5.1f, 10);
+                dEnemySeg(0, 0.7f, EK_WALKER);
+                dEnemySeg(2, 0.15f, EK_HOPPER);
+                dEnemySeg(3, 0.5f, EK_WALKER);
+                dEnemySeg(4, 0.4f, EK_WALKER);
+                break;
+            case 9:   // L10 Balloon Byte Bridge — Sky Circuit: ferries and an elevator, thin ground
+                dFerry(0);
+                dSteps(34, 5f, 7, 2, 8, 5f);
+                dPlat(60, 5f, 8, dStyle()); dMover(68, 11f, 6, 1); dPlat(76, 16f, 9, dStyle());
+                dTier(3, 0.4f, 5.1f, 8);
+                dFerry(3);
+                dSteps(116, 5f, 7, 2, 8, 5f);
+                dSkyRoute(5, 4);
+                dChain(6);
+                dSteps(196, 5f, 7, 2, 8, 5f);
+                dEnemySeg(6, 0.5f, EK_WALKER);
+                dEnemySeg(8, 0.35f, EK_WALKER);
+                break;
+            case 10:   // L11 Storm Coil Spires — spring-aided pit, double tier, springboard, step chains
+                dSpringAid(0);
+                dTier(1, 0.25f, 5.1f, 8); dTier(1, 0.6f, 10.2f, 8);
+                dSteps(70, 5f, 8, 2, 9, 5f);
+                dSpring(100, groundY); dPlat(111, 12f, 13, dStyle());
+                dSteps(133, 5f, 8, 2, 9, 5f);
+                dSteps(164, 5f, 8, 2, 9, 5f);
+                dSteps(196, 5f, 8, 2, 9, 5f);
+                dEnemy((pitX0(1) + pitX1(1)) / 2f - 2.2f, groundY - 6.5f, EK_WINGED, 7);
+                dEnemy((pitX0(3) + pitX1(3)) / 2f - 2.2f, groundY - 6.5f, EK_WINGED, 6);
+                dEnemySeg(0, 0.55f, EK_WALKER);
+                dEnemySeg(2, 0.5f, EK_CHARGER);
+                dEnemySeg(4, 0.5f, EK_HOPPER);
+                dEnemySeg(5, 0.45f, EK_WALKER);
+                break;
+            case 11:   // L12 Aurora Airship Deck — GEARBEARD pound gate (pit 1, 32 wide)
+                {
+                    // v2.3 GATE FIX (flagged): the raised jump (range ~16.5,
+                    // ~17.7 geared) could fly the old 16-wide open half from
+                    // the crack — the pound route was skippable. The crack
+                    // narrows 16 -> 14 so the open span is 18, past every
+                    // challenger's range; the lower route stays UNDER the
+                    // crack only, its spring at the same effective reach.
+                    LObj crack = new LObj(O_CRACK, pitX0(1), groundY); crack.w = 14; dAdd(crack);
+                    dPlatAbs(pitX0(1), groundY + 3.5f, 14, dStyle());        // the lower route, exactly UNDER the crack (14) — never a cell past it, or the lip would catch a plain drop and bypass the pound
+                    dSpring(pitX0(1) + 12.5f, groundY + 3.5f);               // bounce out the far side (kept at the beta5 offset: the bounce margin is spoken for)
+                    dCoinsAbs(pitX0(1) + 7, groundY + 2f, 3);
+                    dGate(GK_POUND, pitX0(1) - 2, pitX1(1) + 2);
+                }
+                dSteps(6, 5f, 9, 3, 11, 5f); dPlat(41, 15f, 8, dStyle());
+                dSteps(62, 5f, 9, 2, 11, 5f);
+                dSpring(146, groundY); dPlat(157, 12f, 13, dStyle()); dPlat(172, 17f, 9, dStyle()); dPlat(183, 17f, 8, dStyle());
+                dHaz(O_VENT, segX0(2) + 22, groundY, 2);
+                dEnemySeg(0, 0.55f, EK_WALKER);
+                dEnemySeg(2, 0.6f, EK_WALKER);
+                if (genBossesD) {
+                    // v1.6 (§2.3): GALEHAWK's airship-deck arena takes seg 3
+                    // (the Poundworks Gate hero gate stays in seg 2; seg 4's
+                    // walker stays). The mast stands mid-lane: his dives
+                    // are baited across it, and the crash is the punish
+                    // window. travel = gate..wall = 44 (lane 24, §2.0).
+                    float a0 = segX0(3);
+                    dBossArena(BOSS_GALE, a0 + 4, a0 + 10, a0 + 34, a0 + 28, a0 + 48);
+                    pbMastX = a0 + 23;
+                    dSolid(a0 + 23, groundY - 3); dSolid(a0 + 23, groundY - 6);   // THE MAST (3 wide, 6 high)
+                    dSolid(a0 + 8, groundY - 3); dSolid(a0 + 10, groundY - 3); dSolid(a0 + 10, groundY - 6);
+                    dSolid(a0 + 46, groundY - 3); dSolid(a0 + 43, groundY - 3); dSolid(a0 + 43, groundY - 6);
+                    dPlatAbs(a0 + 13, groundY - 6.8f, 7, dStyle());
+                    dPlatAbs(a0 + 30, groundY - 6.8f, 7, dStyle());
+                    dStack(pbWallX, 3);
+                    dSpring(a0 + 61, groundY);   // the corridor's return spring, past the final pit
+                    dCoinsAbs(a0 + 16.5f, groundY - 8.8f, 3); dCoinsAbs(a0 + 33.5f, groundY - 8.8f, 3);
+                } else {
+                    dEnemySeg(3, 0.5f, EK_BOT);   // the v1.5 layout (migration reproduction only)
+                }
+                dEnemySeg(4, 0.35f, EK_WALKER);
+                break;
+            case 12:   // L13 Brass Boiler Run — vent-tower steps, springboard over the saw, conveyor
+                dChain(0);
+                dSteps(36, 5f, 9, 2, 9, 5f);
+                dSpring(69, groundY); dPlat(80, 12f, 13, dStyle());
+                dConveyor(3, 0.2f, 5.1f, 12, 0); dPlat(108, 10f, 14, dStyle());
+                dSteps(133, 5f, 8, 2, 9, 5f);
+                dSteps(164, 5f, 8, 2, 9, 5f);
+                dFerry(5);
+                dSteps(196, 5f, 8, 2, 9, 5f);
+                dHaz(O_VENT, segX0(1) + 3, groundY, 2);
+                dHaz(O_VENT, segX0(1) + 11, groundY, 2);
+                dHaz(O_VENT, segX0(1) + 18, groundY, 2);
+                dHaz(O_SAW, segX0(2) + 10, groundY, 2);
+                dEnemySeg(0, 0.55f, EK_WALKER);
+                dEnemySeg(1, 0.8f, EK_WALKER);
+                dEnemySeg(3, 0.55f, EK_CHARGER);
+                dEnemySeg(5, 0.5f, EK_WALKER);
+                break;
+            case 13:   // L14 Piston Pit — piston movers, springboard, the long high line over the last pits
+                dChain(0);
+                dMover(44, 8f, 7, 1); dPlat(52, 14f, 8, dStyle());
+                dSpring(68, groundY); dPlat(79, 13f, 13, dStyle());
+                dMover(113, 8f, 7, 1); dPlat(122, 14f, 8, dStyle());
+                dSteps(130, 5f, 8, 2, 9, 5f);
+                dPlat(160, 5.1f, 24, dStyle());
+                dSteps(191, 5f, 8, 2, 9, 5f);
+                dEnemySeg(0, 0.55f, EK_WALKER);
+                dEnemySeg(1, 0.5f, EK_HOPPER);
+                dEnemySeg(2, 0.45f, EK_WALKER);
+                dEnemySeg(3, 0.5f, EK_BOT);
+                dEnemySeg(5, 0.5f, EK_SPEEDER);
+                break;
+            case 14:   // L15 Clockwork Catacombs — VEX dash gate (pit 1, 19 wide)
+                dGate(GK_DASH, pitX0(1) - 2, pitX1(1) + 2);
+                dEnemy((pitX0(1) + pitX1(1)) / 2f - 2.2f, groundY - 6.5f, EK_WINGED, 5);
+                dCoins((pitX0(1) + pitX1(1)) / 2f, 3f, 4);
+                dTier(0, 0.4f, 5.1f, 10);
+                dSteps(28, 5f, 9, 2, 11, 5f);
+                dChain(0);
+                dFerry(2);
+                dSteps(177, 5f, 8, 2, 9, 5f); dPlat(196, 10f, 8, dStyle());
+                dTier(4, 0.4f, 5.1f, 9);
+                dEnemySeg(2, 0.5f, EK_CHARGER);
+                dEnemySeg(3, 0.55f, EK_SPIKY);
+                dEnemySeg(4, 0.45f, EK_BOT);
+                dEnemySeg(5, 0.5f, EK_WALKER);
+                break;
+            case 15:   // L16 The Great Flywheel
+                dSteps(6, 5f, 9, 3, 11, 5f); dPlat(39, 15f, 9, dStyle());
+                dConveyor(1, 0.2f, 5.1f, 12, 0); dSteps(74, 10f, 9, 2, 11, 0f);
+                dSpring(122, groundY); dPlat(133, 13f, 13, dStyle()); dPlat(148, 13f, 9, dStyle());
+                if (!genBossesD) dSkyRoute(3, 5);   // v1.6: the sky route yields to the arena (migration keeps it)
+                dHaz(O_SAW, segX0(2) + 16, groundY, 2);
+                dEnemySeg(0, 0.55f, EK_BOT);
+                dEnemySeg(1, 0.5f, EK_WALKER);
+                dEnemySeg(2, 0.55f, EK_BOT);
+                if (genBossesD) {
+                    // v1.6 (§2.4): THE FORGEMASTER's foundry arena takes
+                    // seg 3. The flare's safe grates are computed from the
+                    // gate..wall span at runtime (forgeGrate) — the perch
+                    // plats and the two grates are the only floor that
+                    // never burns. Arena span gate..wall = 39 (seg 3 is
+                    // shorter here; the lane is the same 24, §2.0).
+                    float a0 = segX0(3);
+                    dBossArena(BOSS_FORGE, a0 + 4, a0 + 10, a0 + 34, a0 + 28, a0 + 43);
+                    dSolid(a0 + 6, groundY - 3); dSolid(a0 + 8, groundY - 3); dSolid(a0 + 8, groundY - 6);
+                    dSolid(a0 + 37, groundY - 3); dSolid(a0 + 40, groundY - 3); dSolid(a0 + 37, groundY - 6);
+                    dPlatAbs(a0 + 11, groundY - 6.8f, 7, dStyle());
+                    dPlatAbs(a0 + 28, groundY - 6.8f, 7, dStyle());
+                    dStack(pbWallX, 3);
+                    dSpring(a0 + 59, groundY);   // the corridor's return spring, past the final pit
+                    dCoinsAbs(a0 + 14.5f, groundY - 8.8f, 3); dCoinsAbs(a0 + 31.5f, groundY - 8.8f, 3);
+                } else {
+                    dEnemySeg(3, 0.4f, EK_CHARGER);   // the v1.5 layout (migration reproduction only)
+                }
+                dEnemySeg(4, 0.5f, EK_WALKER);
+                break;
+            case 16:   // L17 Starlight Ramparts — PAX double-jump gate (pit 1, 25 wide, plat at 10.5 high; v2.3: widened 23 -> 25 so Vex's raised-jump dash total ~24.0 cannot cross at ground level — Nando's route via the plat is unchanged)
+                dPlat(pitX0(1) + 3, 10.5f, 14, dStyle());   // v2.3: ledge raised 9 -> 10.5 — a Spring-Soles single jump (apex ~9.4) must not reach it; Nando's double jump (~13.7) still does
+                dGate(GK_DOUBLE, pitX0(1) - 2, pitX1(1) + 2);
+                dTier(0, 0.4f, 5.1f, 10);
+                dSteps(28, 10f, 9, 2, 10, 5f);
+                dChain(2);
+                dSteps(186, 5f, 8, 2, 9, 5f); dPlat(205, 10f, 9, dStyle());
+                dPlat(217, 5f, 7, dStyle()); dPlat(232, 5.1f, 13, dStyle());
+                dEnemySeg(0, 0.55f, EK_WALKER);
+                dEnemySeg(2, 0.5f, EK_HOPPER);
+                dEnemySeg(3, 0.55f, EK_WALKER);
+                dEnemySeg(5, 0.45f, EK_BOT);
+                break;
+            case 17:   // L18 Comet Courtyard — gauntlet, every aid type on purpose
+                dFerry(0);
+                dSteps(36, 5f, 8, 2, 9, 5f);
+                dBridge(2);
+                dSpring(97, groundY); dPlat(108, 12f, 13, dStyle());
+                dSpringAid(4);
+                dSteps(159, 5f, 8, 2, 9, 5f);
+                dTier(6, 0.3f, 5.1f, 8); dPlat(198, 10f, 7, dStyle());
+                dHaz(O_SAW, segX0(2) + 6, groundY, 2);
+                dHaz(O_VENT, segX0(3) + 16, groundY, 2);
+                dEnemySeg(0, 0.6f, EK_CHARGER);
+                dEnemySeg(1, 0.5f, EK_WALKER);
+                dEnemySeg(2, 0.55f, EK_SPIKY);
+                dEnemySeg(3, 0.5f, EK_BOT);
+                dEnemySeg(5, 0.5f, EK_SPEEDER);
+                break;
+            case 18:   // L19 Nexus Throne Steps — the grand staircase, elevator, step chains at height
+                dSteps(4, 5f, 7, 3, 7, 5f);
+                dTier(1, 0.4f, 5.1f, 7);
+                dChain(1);
+                dSpring(64, groundY); dPlat(75, 13f, 13, dStyle());
+                dMover(94, 10f, 6, 1); dPlat(102, 16f, 8, dStyle());
+                dSteps(121, 5f, 7, 2, 8, 5f);
+                dSteps(149, 5f, 7, 2, 8, 5f);
+                dTier(6, 0.4f, 5.1f, 7);
+                dFerry(6);
+                dSteps(204, 5f, 7, 2, 8, 5f);
+                dHaz(O_SAW, segX0(2) + 9, groundY, 2);
+                dHaz(O_SAW, segX0(8) + 12, groundY, 1);
+                dEnemySeg(0, 0.55f, EK_WALKER);
+                dEnemySeg(1, 0.5f, EK_WALKER);
+                dEnemySeg(2, 0.5f, EK_SPIKY);
+                dEnemySeg(4, 0.5f, EK_CHARGER);
+                dEnemySeg(6, 0.5f, EK_BOT);
+                break;
+            case 19:   // L20 Final Star Gate — gauntlet, then KING GEAR
+                dSteps(6, 5f, 9, 3, 11, 5f); dPlat(40, 15f, 9, dStyle());
+                dChain(0);
+                dFerry(1);
+                dSkyRoute(1, 5);
+                dSteps(112, 5f, 9, 2, 11, 5f); dPlat(126, 17f, 9, dStyle());
+                dBridge(2);
+                dEnemySeg(0, 0.6f, EK_CHARGER);
+                dEnemySeg(1, 0.5f, EK_SPIKY);
+                dEnemySeg(2, 0.55f, EK_BOT);
+                {
+                    // v1.1 THE GEAR PIT (BOSS_DESIGN §1): a symmetric arena —
+                    // perches at both walls, a sky bridge, a centre spring in
+                    // the charge lane, a cracked deck hiding the reserve
+                    // shell, and a gear-sealed flag behind the wall.
+                    float a0 = segX0(3);
+                    pendingBoss = true;
+                    pbGateX = a0 + 54; pbArenaX0 = a0 + 60; pbArenaX1 = a0 + 94;
+                    pbHomeX = a0 + 88; pbWallX = a0 + 104;
+                    // left perch (gate end): steps 3 -> 6 -> plat at -8.5 (his crown is -7: safe)
+                    dSolid(a0 + 56, groundY - 3);
+                    dSolid(a0 + 58, groundY - 3);
+                    dSolid(a0 + 58, groundY - 6);
+                    dPlatAbs(a0 + 61, groundY - 8.5f, 8, dStyle());
+                    // right perch (flag end): the mirror image
+                    dSolid(a0 + 100, groundY - 3);
+                    dSolid(a0 + 97, groundY - 3);
+                    dSolid(a0 + 97, groundY - 6);
+                    dPlatAbs(a0 + 86, groundY - 8.5f, 8, dStyle());
+                    // the sky bridge: a horizontal mover at -13 over the centre
+                    // (engine path is base +-6; P3 runs it 1.5x via bossBridge)
+                    dMover(a0 + 77, 13f, 6, 0);
+                    // centre spring: the vertical escape, right in the charge lane
+                    dSpring(a0 + 79, groundY);
+                    // cracked mid-deck (Gearbeard's pound opens the nook under it)
+                    LObj crack = new LObj(O_CRACK, a0 + 74, groundY - 6); crack.w = 8; dAdd(crack);
+                    // anti-soft-lock return spring in the flag corridor (§1.2)
+                    dSpring(pbWallX + 2.5f, groundY);
+                    dStack(pbWallX, 3);                           // the flag wall — crumbles when he falls
+                    // coin dressing: an arc per perch, a line along the bridge path; none on the fight floor
+                    dCoinsAbs(a0 + 64.5f, groundY - 10.5f, 3);
+                    dCoinsAbs(a0 + 89.5f, groundY - 10.5f, 3);
+                    dCoinsAbs(a0 + 77f, groundY - 15f, 3);
+                    dCoins(a0 + 30, 5.1f, 4);
+                }
+                break;
+        }
+    }
+
+
+    // ---- v2.3-beta2: the beta1 seeded layout, frozen for migration.
+    // A seeded custom copy saved under beta1 retires against this
+    // reproduction (v23SeededObjs); the live layout is genVert=true.
+    void authorSecretsV23(int idx) {
+        switch (idx) {   // seeded doors, room 0 (§3.4 placement table)
+            case 1: case 6: case 9: case 13: case 17: {
+                LObj dr = new LObj(O_DOOR, 12, groundY); dr.variant = 0; dAdd(dr);
+                break;
+            }
+        }
+        switch (idx) {   // cloud vaults: sx = entry spring x (harness-verified on one ground run)
+            case 1: dVault(70, 0); break;                    // L2  — Zone 1 vault A
+            case 2: dVault(30, 1); break;                    // L3  — Zone 1 vault B (+ the Lantern chest)
+            case 4: dVault(64, 0); break;                    // L5  — Zone 2 vault A
+            case 6: dVault(120, 1); break;                   // L7  — Zone 2 vault B
+            case 8: dVault(150, 0); break;                   // L9  — Zone 3 vault A (past the climb gate)
+            case 10: dVault(60, 1); break;                   // L11 — Zone 3 vault B
+            case 12: dVault(58, 0); break;                   // L13 — Zone 4 vault A
+            case 14: dVault(130, 1); break;                  // L15 — Zone 4 vault B (past the dash gate)
+            case 16: dVault(140, 0); break;                  // L17 — Zone 5 vault A (past the double-jump gate)
+            case 18: dVault(56, 1); break;                   // L19 — Zone 5 vault B
+        }
+        if (idx == 2) {   // §1.1: the Glow Lantern lives in the L3 cloud vault's chest
+            LObj ch = new LObj(O_CHEST, 44.5f, groundY - 21f); ch.variant = 0; ch.rng = G_LANTERN; dAdd(ch);
+        }
+        if (idx == 19) {   // Zone 5's nook shard: on King Gear's sky bridge (§4.1)
+            LObj sh = new LObj(O_SHARD, 239, groundY - 13f); sh.rng = 3; dAdd(sh);
+        }
+        if (genBosses && (idx == 3 || idx == 7)) {   // v1.4 (§4.1): the sub-boss
+            // arena nooks — zone bit 3, riding each arena's right perch
+            // (a0+70..a0+77 at -6.8, authored in cases 3/7). Gated on
+            // genBosses so the v1.3 layout reproduction stays exact.
+            float a0 = segX0(3);
+            LObj sh = new LObj(O_SHARD, a0 + 73, groundY - 6.8f); sh.rng = 3; dAdd(sh);
+        }
+        if (genBossesD && (idx == 11 || idx == 15)) {   // v1.6 (§4.1): zones 3-4
+            // nooks — bit 3 on each Phase D arena's right perch (L12:
+            // a0+30..a0+37, L16: a0+28..a0+35, both at -6.8).
+            float a0 = segX0(3);
+            LObj sh = new LObj(O_SHARD, a0 + (idx == 11 ? 33 : 31), groundY - 6.8f); sh.rng = 3; dAdd(sh);
+        }
+        if (genTubes) authorTubesV23(idx);   // v1.6 (§5): the seeded warp tubes
+    }
+
+    void authorTubesV23(int idx) {
+        switch (idx) {
+            case 2: {   // W0 end A (L3): under the shell arena's back tier,
+                // veiled by a cracked floor panel — pound it off (§5.3)
+                dPlatAbs(64, groundY - 5.1f, 12, dStyle());
+                LObj cr = new LObj(O_CRACK, 63, groundY); cr.w = 8; dAdd(cr);
+                LObj tb = new LObj(O_TUBE, 68, groundY); tb.variant = 8; tb.rng = 1; dAdd(tb);
+                break;
+            }
+            case 4:   // L5 pair: skips the ferry pit (both ends on seg ground, same side of every gate — L5 has none)
+                dTube(150, groundY, 0); dTube(178, groundY, 0); break;
+            case 5:   // W1 end A (L6): the far landing past the hover gate
+                dTube(196, groundY, 9); break;
+            case 8:   // W2 end A (L9): atop the climb shaft's roof plat
+                dTube(104, groundY - 15f, 10); break;
+            case 10:   // L11 pair (skips the spring-aid pit) + W0 end B in the cloud vault
+                dTube(36, groundY, 0); dTube(58, groundY, 0); dTube(82, groundY - 21f, 8); break;
+            case 14:   // W1 end B (L15): the far landing past the dash gate
+                dTube(130, groundY, 9); break;
+            case 18:   // L19 pair: skips the mid-tier gauntlet
+                dTube(30, groundY, 0); dTube(196, groundY, 0); break;
+        }
+    }
+
+    void authorLevelV23(int idx) {
         switch (idx) {
             case 0:   // L1 First Steps Field — tutorial
                 dTier(0, 0.45f, 5.1f, 10);
@@ -8761,17 +9353,48 @@ public class GameView extends View {
             // ---------- PLATFORM OVER A PIT / STAIR HOPS (v0.5 rules kept) ----------
             // (beta4: mover decks BELOW the ground line count too — authored
             // ferries ride at groundY + 3.5 and the v0.5 hy window never saw them)
-            if (standPlat != null && !standPlat.ghost && !overGround(hx)
+            // (v2.3-beta2: the block also fires when the plat's END hangs
+            // over a pit the walk-off drop cannot clear — the redesign's
+            // high traverses end over pits by design, and dropping from
+            // dy 10-17 travels only ~8-11 cells: he must JUMP the exit,
+            // never walk off it. The probe estimates the drop's landing
+            // point from the fall height.)
+            boolean walkOffPit = false, walkOffFull = true;
+            if (standPlat != null && !standPlat.ghost && standPlat.dyn == 0 && hy < groundY - 0.6f) {
+                float probe = standPlat.x + standPlat.w + 14.5f * (float) Math.sqrt(2f * (groundY - hy) / 74f);
+                walkOffPit = !overGround(probe);
+                // jump strength by the far bank's distance: a FULL jump
+                // flies ~20 cells and overshoots a short far segment
+                // into the NEXT pit (L14's long line -> pit -> pit);
+                // a cut hop (~14) is the right exit for a near bank
+                float edge = standPlat.x + standPlat.w;
+                float[] segE = segAt(edge + 0.1f);
+                float far = segE != null ? nextSegStart(segE[1]) : nextSegStart(edge);
+                walkOffFull = (far - edge) > 10f;
+            }
+            if (standPlat != null && !standPlat.ghost && (!overGround(hx) || walkOffPit)
                     && (hy < groundY - 0.6f || standPlat.dyn == 1 || standPlat.dyn == 2)) {
                 Plat pl = standPlat;
                 if (pl.dyn == 1 || pl.dyn == 2) {
+                    boolean exiting = false;
+                    if (pl.dyn == 2) {
+                        // v2.3-beta2: a vertical ride exits onto an
+                        // adjacent static ledge when the car is level
+                        // with it — walk off, don't centre-seek past it
+                        for (Plat p2 : plats) {
+                            if (p2.dyn == 0 && !p2.ghost && Math.abs(p2.y - hy) <= 1.6f
+                                    && p2.x - (pl.x + pl.w) >= -3.5f && p2.x - (pl.x + pl.w) <= 2.5f) {
+                                exiting = true; goR = true; goL = false; break;
+                            }
+                        }
+                    }
                     float gEnd = nextSegStart(pl.x);
                     // jump off at the far side — or, on a wide pit the ferry
                     // (a ±6 sweep) can never reach across, at its right
                     // extreme, where a full jump covers the rest
                     if (pl.x + pl.w >= gEnd - 0.6f || (pl.dyn == 1 && pl.x >= pl.baseX + 5f)) { jump = true; full = true; }
-                    else { goR = hx < pl.x + pl.w / 2f - 0.5f; goL = hx > pl.x + pl.w / 2f + 1.5f; }
-                } else if (pl.x + pl.w - hx < 3.6f) { jump = true; full = true; }   // chain plat: hop off the end
+                    else if (!exiting) { goR = hx < pl.x + pl.w / 2f - 0.5f; goL = hx > pl.x + pl.w / 2f + 1.5f; }
+                } else if (pl.x + pl.w - hx < 3.6f) { jump = true; full = walkOffFull; }   // chain plat: hop off the end
             }
             // ---- on stairs (ghost steps): hop up each step ----
             if (standPlat != null && standPlat.ghost && hy > groundY - 3.3f && hy < groundY - 0.2f) {
@@ -8916,6 +9539,52 @@ public class GameView extends View {
                 }
                 if (!jump) for (LObj s : structs) {
                     if (s.type == O_STAIRS && !s.flip && s.x - front > 0.2f && s.x - front < 4.2f && Math.abs(s.y - hy) < 1.2f) { jump = true; full = false; break; }
+                }
+            }
+            // ---------- ASCENT (v2.3-beta2): climb the step chains ----------
+            // The vertical redesign's staircases and step flights are
+            // solid plats 1.2-6.2 above the footing, just ahead: run to
+            // the near edge and hop up (FULL when the rise beats a cut
+            // hop's ~3.4, with the landing aimed at the step's middle).
+            // Movers count when their current height is in range — that
+            // is how AUTO boards the elevator towers; from a mover's
+            // top, the same rule walks/hops him onto the exit ledge.
+            if (!jump && !hold) {
+                Plat best = null;
+                for (Plat pl : plats) {
+                    if (pl.ghost || pl.cracked || pl.broken) continue;
+                    if (pl == standPlat) continue;
+                    // a plat hanging over a pit belongs to the GAP
+                    // protocol when he is on the ground — sniping it
+                    // with a full hop strands him mid-pit (the chain
+                    // plats are a crossing, not a climb)
+                    if (pl.dyn == 0 && standPlat == null && !overGround(pl.x + 1f)) continue;
+                    float rise = hy - pl.y;
+                    if (rise < 1.2f || rise > 6.2f) continue;
+                    float d = pl.x - heroCx;
+                    if (d >= -1f && d <= 10f && (best == null || pl.x < best.x)) best = pl;
+                }
+                if (best != null && best.x - heroCx <= 2.6f) {
+                    jump = true; full = (hy - best.y) > 3.4f;
+                    if (full) aiLandX = best.x + best.w / 2f;
+                }
+            }
+            // ---------- SPRINGBOARD (v2.3-beta2): ride the course springs ----------
+            // Standing on a spring with a route plat inside the bounce
+            // envelope (6-16 above the pad, up to ~21 ahead): a tap hop
+            // drops him back onto the pad with falling speed and the
+            // spring fires him up the tower.
+            if (!jump && !hold && standPlat == null) {
+                for (Spring sp : springs) {
+                    if (Math.abs(hy - (sp.y - 1f)) < 0.7f && hx > sp.x - 0.8f && hx < sp.x + 3.8f) {
+                        Plat tgt = null;
+                        for (Plat pl : plats) {
+                            if (pl.ghost || pl.cracked || pl.dyn != 0) continue;
+                            if (pl.y >= sp.y - 16.2f && pl.y < sp.y - 6f && pl.x >= sp.x - 4f && pl.x <= sp.x + 21f) { tgt = pl; break; }
+                        }
+                        if (tgt != null) { jump = true; full = false; }
+                        break;
+                    }
                 }
             }
             // ---------- COLLECTING (v2.2-beta5): loot on safe ledges, Nexus blocks ----------
@@ -13965,51 +14634,50 @@ public class GameView extends View {
     }
     // ---- LEVEL HINTS: the gentle tier (a nudge, no outright spoilers) ----
     static final String[] HELP_HINT = {
-        "A gentle meadow. Floating plaques teach as you go - running, jumping, stomping, shells - and each one retires the moment you have done the thing.",
-        "Brick hills with spring aids and a first sky route. And something in this level opens. Look for a door near the start.",
-        "A long, flat turtle playground - the shell-arts classroom. Practice here. And look up now and then: this level's sky pays.",
-        "The gatehouse at the end of the plains is occupied. Mind the floor in there - and bring shells.",
-        "The first cavern. Time the fire vents, ride the ferries - or bring the one hero the vents cannot burn.",
+        "A gentle meadow that climbs: a block staircase, a springboard, a ferry ride. Floating plaques teach as you go, and each one retires the moment you have done the thing.",
+        "Brick hills that go UP: stairs, a springboard and step flights. And something in this level opens. Look for a door near the start.",
+        "The shell-arts classroom, now with steps over the turtle field. Practice here. And look up now and then: this level's sky pays.",
+        "Stairs and a springboard highway lead to the gatehouse at the end of the plains - and it is occupied. Mind the floor in there, and bring shells.",
+        "The first cavern. Time the fire vents, climb the vent towers, ride the elevator - or bring the one hero the vents cannot burn.",
         "A chasm at the heart of this level laughs at jumping. Exactly one hero crosses it - and something useful waits on the far side.",
-        "Charger country: conveyor rides, spring chains, and flat ground that belongs to chargers. Somewhere dark in this level there is a door, and behind it, a bigger heart.",
-        "The sneaky line is up high. And the keeper of this place fights in the dark - bring light if you have found any.",
+        "A springboard in, conveyor climbs and an elevator up: this basement is vertical now. Somewhere dark in this level there is a door, and behind it, a bigger heart.",
+        "The sneaky line is up high: a long stair traverse and a springboard highway. And the keeper of this place fights in the dark - bring light if you have found any.",
         "A wall the height of the sky, with a pit behind it. One hero treats walls as floors.",
-        "Ferries over long pits and a high sky route above them. This level's secret is indoors.",
-        "Winged flocks and spring chains. Two tubes hide in this level - one skips a pit, the other leaves the zone entirely.",
-        "The deck is cracked, the wind is rude, and something nests at the end of this level. Anchor yourself.",
-        "Vent fields and hot conveyor lines. Metal feet recommended.",
-        "Vertical movers, stacked tiers, spring shortcuts - and a door whose room fights back in waves.",
+        "Sky Circuit: ferries, an elevator and a sky route over thin ground. This level's secret is indoors.",
+        "Winged flocks over the pits, a springboard and step chains up the spires. Two tubes hide in this level - one skips a pit, the other leaves the zone entirely.",
+        "Steps up, a cracked deck, a springboard traverse out - and something nests at the end of this level. Anchor yourself.",
+        "Vent fields below, a springboard and a conveyor traverse above. Metal feet recommended.",
+        "Piston movers, a springboard, and one long high line over the last pits - and a door whose room fights back in waves.",
         "A chasm with nothing underneath it. Here, speed is the bridge.",
-        "Gear-bot patrols and conveyor loops - and at the end, a floor that keeps time with a furnace.",
-        "A ledge floats nine cells high over a wide pit. It was built for exactly one pair of legs.",
-        "The gauntlet: every aid type, dense patrols, no free rides. The best room in the game is hidden in this one.",
-        "The hardest road: wide pits, saws, chargers, thin tiers. One hidden tube skips the worst stretch of it.",
-        "A gauntlet run, then the Tyrant. Everything you have earned was for this. His arena plays by its own checkpoint rules - learn them from the boss card.",
+        "Steps, a conveyor traverse and a springboard pair - and at the end, a floor that keeps time with a furnace.",
+        "A ledge floats ten and a half cells high over a wide pit. It was built for exactly one pair of legs.",
+        "The gauntlet: ferry, steps, bridge, springboard - every aid type, dense patrols, no free rides. The best room in the game is hidden in this one.",
+        "The throne steps: a grand staircase, an elevator, step chains at height. One hidden tube skips the worst stretch of it.",
+        "A stair traverse and a sky route, then the Tyrant. Everything you have earned was for this. His arena plays by its own checkpoint rules - learn them from the boss card.",
     };
     // ---- LEVEL HINTS: the TELL ME tier (walkthrough-grade) ----
     static final String[] HELP_TELL = {
-        "Three small pits, your first turtles and your first power-up, one coin tier up high. No door, no vault and no shard hide in Level 1 - it is the classroom. Clear it once and the teaching plaques retire for good.",
-        "The door stands near the start of the level. Stand in front of it and press UP: the CLIMB VAULT room - a platform staircase over a spike bed. The chest at the top holds the SPRING SOLES (+6% jump, forever), and a shard rides the room's mid-tier.\nThe level's own cloud vault hides a second shard: find the spring under the arc of three coins and climb. Springs and the bridge aid cross the wide pits on the main road.",
-        "Stomp, kick, carry: this flat arena is shell practice, and Gearbeard's guard makes it safe practice. The cloud vault above hides a shard AND the chest with the GLOW LANTERN - take it before Level 8.\nUnder the shell arena's back tier, a cracked floor panel hides warp tube W0. Pound it open as Gearbeard: the tube leads to Level 11, once Level 11 is unlocked.",
-        "Mixed aids, the game's first saw, and a charger patrol on the tiers. Past the final pit, the arena gate slams: BRAMBLEBACK, 5 HP. Thorn vines sprout from floor cracks on a timer and wilt while he is stunned. Bait his charge into a wall and punish the flared bloom.\nHe drops the MAGNET COIL. The arena's right perch holds Zone 1's nook shard. Dying inside the arena restarts you at its door, full hearts, boss reset.",
-        "Leo is vent-proof, so the vent fields are a stroll for him and a timing game for everyone else. Ferries and a mover aid span the pits. A warp-tube pair planted here skips the ferry pit entirely.\nThe cloud vault (this zone's first) hides a shard up the three-coin arc.",
-        "The 26-wide hover gap needs LEO's hover jets - it is the one gate in the game the map itself calls single-hero: double jumps reach about 17, dashes about 22, the gap is 26.\nPast the gate, the far landing holds warp tube W1, the link to Level 15 - sealed until Level 15 is unlocked. No shard hides in Level 6; the zone's shards are in 5, 7 and 8.",
-        "Chargers own the flats - shell one mid-dash for style and safety. Conveyor rides and spring chains do the vertical work.\nThe door room is the DARK GAUNTLET: it is genuinely dark, vents light the way, and the Glow Lantern doubles your light circle. The far chest holds the HEART TANK - every run starts at 4 hearts from then on. A shard waits inside the room, and the cloud vault above the level hides another.",
-        "Saw runs patrol the low road; a spring-fed sky route runs above them and is the sneaky line. At the end, the arena is DARK: VOLTCLAW, 6 HP. Shell him while his core swells with charge and the backfire stuns him; let the charge finish and you jump discharge shockwaves instead.\nHe drops the AEGIS PLATING. The nook shard sits on the arena's right perch. Bring the Glow Lantern from Level 3's vault - it is the difference between a duel and a fumble.",
-        "NOVA's climb shaft is 15 cells high: press into the wall and climb, then walk the roof across the 18-wide pit. A double jump tops out near 11.6 high - the gate is doing its job.\nA warp tube (W2) sits on the shaft's roof platform; it lands inside Level 18's door room and stays sealed until Level 18 unlocks. The cloud vault hides a shard.",
-        "Mover ferries cross the long pits; the high sky route is slower but safer and richer.\nThe door room is a SHELL PUZZLE - think before you kick, because the room's chests pay a shard and a 30-coin stash, and the puzzle is the price.",
-        "Winged flocks, spring chains and double-tier platforms. An in-level tube pair skips the spring-aid pit.\nHigh in the cloud vault floats the far end of tube W0 from Level 3, next to the vault's shard - ride it home, or just take the shard and walk.",
-        "GEARBEARD pounds the cracked deck through to the lower route, then springs back out. At the end: GALEHAWK, 6 HP, in a wind that shoves everyone except a guarding Gearbeard. Bait his dive across the deck mast - clipping it crashes him, flared and stunned.\nHe drops the DRIFT FEATHER. The nook shard sits on the arena's right perch.",
-        "Leo walks the vent fields unburned; everyone else times the bursts. Saws patrol the hot conveyor lines - ride with the belt's direction in mind.\nThe cloud vault hides a shard up the coin arc.",
-        "Vertical movers and stacked tiers, with spring shortcuts that skip whole climbs.\nThe door room is an ENEMY ARENA, two waves: clear them and its chests spawn - a shard and a Star Spark. Until you take the chest, the arena re-arms on every run.",
-        "VEX's dash chasm is 19 wide with nothing to land on: press B with no shell in reach and fly it. Leo's hover can also cross - the intro card still asks for Vex, and the dash is the honest line.\nThe far landing past the gate holds tube W1, the link back to Level 6. The cloud vault hides a shard.",
-        "Gear-bot patrols (stomp them only while they move), conveyor loops, hard mixed pits. At the end: THE FORGEMASTER, 7 HP. Watch the heat gauge under his health bar - when it pulses red, be standing on a brass grate, a perch, or in the air.\nHe drops the FURNACE CHARM. The nook shard sits on the arena's right perch.",
-        "NANDO's gate: the landing plat floats 10.5 high across a 25-wide pit. The dash covers about 24 and stays level - only the double jump's arc gets up there.\nThe cloud vault hides a shard, and like every vault, plain springs and jumps reach it: vaults never ask for a specific hero.",
-        "Every aid type, dense patrols, no free rides - then the best room in the game. The door opens an ENEMY ARENA of three waves; clearing it pays the SECOND-STAR ANCHOR (one free pit rescue per run) plus a shard.\nTube W2 from Level 9 lands inside this room, if you have found it.",
-        "Wide pits, saws, chargers and thin tiers - the hardest road in the game. An in-level tube pair skips the mid-tier gauntlet.\nThe cloud vault hides Zone 5's last vault shard. Leo's hover earns its keep on the wide pits.",
-        "The gauntlet first, then the gate slams on KING GEAR: 9 HP, three phases. One telegraph mark means one charge; two marks mean the double charge, and only the SECOND wall stuns - the first is a scrape. Shell the gold core, stomp the flared one, wait out the dark. In Meltdown, jump the Core Slam's shockwaves and punish the EXPOSED core.\nThe cracked deck mid-arena hides a reserve shell - pound it open. Zone 5's nook shard rides his sky bridge. Die in the arena and you restart at its door: a Heart Capsule appears after your second death, a Power Berry after your third. Your Furnace Charm answers his phase-3 vents; the Anchor is banned in his arena - the fight is honest.",
+        "The meadow climbs now: hop the chain, climb the block staircase (the high line carries the coins), bounce the springboard, ride the ferry, and take the step flights down to the flag. No door, no vault and no shard hide in Level 1 - it is the classroom. Clear it once and the teaching plaques retire for good.",
+        "The door stands near the start of the level. Stand in front of it and press UP: the CLIMB VAULT room - a platform staircase over a spike bed. The chest at the top holds the SPRING SOLES (+6% jump, forever), and a shard rides the room's mid-tier.\nThe level's own cloud vault hides a second shard: its spring stands late in the level, under the arc of three coins - climb the springboard and step flights to reach it.",
+        "Stomp, kick, carry: the steps over the turtle field are shell practice, and Gearbeard's guard makes it safe practice. The cloud vault above hides a shard AND the chest with the GLOW LANTERN - take it before Level 8. Its spring stands late in the level now.\nMid-level, a cracked floor panel veils warp tube W0 under a floating plat. Pound it open as Gearbeard: the tube leads to Level 11, once Level 11 is unlocked.",
+        "Stairs, a springboard highway and a step traverse cross both course pits; a saw patrols the middle ground. Past the final pit, the arena gate slams: BRAMBLEBACK, 5 HP. Thorn vines sprout from floor cracks on a timer and wilt while he is stunned. Bait his charge into a wall and punish the flared bloom.\nHe drops the MAGNET COIL. The arena's right perch holds Zone 1's nook shard. Dying inside the arena restarts you at its door, full hearts, boss reset.",
+        "Leo is vent-proof, so the vent fields are a stroll for him and a timing game for everyone else. Climb the vent-tower steps, ride the elevator mover and the ferry, and finish on the springboard. A warp-tube pair planted early skips the first ferry pit entirely.\nThe cloud vault (this zone's first) hides a shard up the three-coin arc, late in the level.",
+        "The 26-wide hover gap needs LEO's hover jets - it is the one gate in the game the map itself calls single-hero: double jumps reach about 17, dashes about 22, the gap is 26.\nPast the gate, the far landing holds warp tube W1, the link to Level 15 - sealed until Level 15 is unlocked. A course tower climbs past it. No shard hides in Level 6; the zone's shards are in 5, 7 and 8.",
+        "A springboard opens the level; chargers own the flats below the conveyor climb - shell one mid-dash for style and safety. Ride the elevator, cross the bridge.\nThe door room is the DARK GAUNTLET: it is genuinely dark, vents light the way, and the Glow Lantern doubles your light circle. The far chest holds the HEART TANK - every run starts at 4 hearts from then on. A shard waits inside the room, and the cloud vault above the level hides another.",
+        "A long stair traverse and a springboard highway run the high line; a lone saw guards the arena approach on the low road. At the end, the arena is DARK: VOLTCLAW, 6 HP. Shell him while his core swells with charge and the backfire stuns him; let the charge finish and you jump discharge shockwaves instead.\nHe drops the AEGIS PLATING. The nook shard sits on the arena's right perch. Bring the Glow Lantern from Level 3's vault - it is the difference between a duel and a fumble.",
+        "NOVA's climb shaft is 15 cells high: press into the wall and climb, then walk the roof across the 18-wide pit. A double jump tops out near 11.6 high - the gate is doing its job. Steps and a chain carry the rest of the course.\nA warp tube (W2) sits on the shaft's roof platform; it lands inside Level 18's door room and stays sealed until Level 18 unlocks. The cloud vault hides a shard, past the gate.",
+        "Ferries cross the long pits, an elevator lifts you mid-level, and the sky route is slower but safer and richer. The ground down there is thin - most of this course is airborne.\nThe door room is a SHELL PUZZLE - think before you kick, because the room's chests pay a shard and a 30-coin stash, and the puzzle is the price.",
+        "Winged flocks guard the pits; a springboard and step chains climb the spires. An in-level tube pair early on skips the first pit.\nHigh in the cloud vault, the far end of tube W0 from Level 3 stands on the vault's top platform, next to the vault's shard - ride it home, or just take the shard and walk.",
+        "GEARBEARD pounds the cracked deck through to the lower route, then springs back out. Step flights and a springboard traverse at mast height carry the rest. At the end: GALEHAWK, 6 HP, in a wind that shoves everyone except a guarding Gearbeard. Bait his dive across the deck mast - clipping it crashes him, flared and stunned.\nHe drops the DRIFT FEATHER. The nook shard sits on the arena's right perch.",
+        "Leo walks the vent fields unburned; everyone else times the bursts - the field crowds the second segment now. A springboard clears the saw, and a conveyor traverse runs above the boiler line.\nThe cloud vault hides a shard up the coin arc, late in the level.",
+        "Piston movers lift you twice; a springboard and one long high line carry you over the last pits - do not drop off it early, the chain below is the slow way.\nThe door room is an ENEMY ARENA, two waves: clear them and its chests spawn - a shard and a Star Spark. Until you take the chest, the arena re-arms on every run.",
+        "VEX's dash chasm is 19 wide with nothing to land on: press B with no shell in reach and fly it. Leo's hover can also cross - the intro card still asks for Vex, and the dash is the honest line. Steps and a ferry carry the rest of the course.\nThe far landing past the gate holds tube W1, the link back to Level 6. The cloud vault hides a shard.",
+        "Step flights, a conveyor traverse and a springboard pair lead in. At the end: THE FORGEMASTER, 7 HP. Watch the heat gauge under his health bar - when it pulses red, be standing on a brass grate, a perch, or in the air.\nHe drops the FURNACE CHARM. The nook shard sits on the arena's right perch.",
+        "NANDO's gate: the landing plat floats 10.5 high across a 25-wide pit. The dash covers about 24 and stays level - only the double jump's arc gets up there. A chain, step flights and a high exit line carry the far side.\nThe cloud vault hides a shard, and like every vault, plain springs and jumps reach it: vaults never ask for a specific hero.",
+        "Ferry, steps, bridge, springboard - every aid type, dense patrols, no free rides - then the best room in the game. The door opens an ENEMY ARENA of three waves; clearing it pays the SECOND-STAR ANCHOR (one free pit rescue per run) plus a shard.\nTube W2 from Level 9 lands inside this room, if you have found it.",
+        "The grand staircase climbs the whole first screen; a springboard, an elevator and step chains at height carry the rest - the hardest road in the game. An in-level tube pair skips the mid gauntlet.\nThe cloud vault hides Zone 5's last vault shard, its spring standing late in the level.",
+        "A stair traverse and a sky route first, then the gate slams on KING GEAR: 9 HP, three phases. One telegraph mark means one charge; two marks mean the double charge, and only the SECOND wall stuns - the first is a scrape. Shell the gold core, stomp the flared one, wait out the dark. In Meltdown, jump the Core Slam's shockwaves and punish the EXPOSED core.\nThe cracked deck mid-arena hides a reserve shell - pound it open. Zone 5's nook shard rides his sky bridge. Die in the arena and you restart at its door: a Heart Capsule appears after your second death, a Power Berry after your third. Your Furnace Charm answers his phase-3 vents; the Anchor is banned in his arena - the fight is honest.",
     };
-
     // ---- HELP HUB logic: wrapped-line text views + kit row lists ----
     static class HLine { String t; float sz; int col; float dy; HLine(String t, float sz, int col, float dy) { this.t = t; this.sz = sz; this.col = col; this.dy = dy; } }
     final ArrayList<HLine> helpLines = new ArrayList<>();

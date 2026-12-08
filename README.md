@@ -2166,6 +2166,54 @@ read-only: its only state is view state, and it touches no gameplay
 code path. All nine harnesses pass (gen / ai / migration / enemy
 physics / gear / boot / editor / beatability / help).
 
+## v2.3-beta2 — THE VERTICAL REDESIGN: ALL 20 LEVELS RE-IMAGINED FOR THE SKY (2026-12-08)
+
+beta1 gave you the jump. beta2 gives it somewhere to go. **Every one
+of the 20 courses has been rebuilt from the floor up** — literally:
+the floor is mostly gone. Continuous ground shrank from ~86% of a
+level to ~77% (and to two-thirds in Sky Circuit), and what replaced
+it is the course itself: block staircases, platform chains,
+springboard towers, conveyor climbs, elevator movers and ferries,
+all stacked through the full height of the portrait screen. Every
+level now climbs at least twice, and every level has a **high route
+and a low route** — the low road is safer and poorer; the coins, the
+power-ups and the Ember Bloom live up high (the bloom rides at height
+on most levels now).
+
+**By zone:**
+- **Pixel Plains** — rolling stair-hills and spring towers. Level 1
+  teaches the new grammar in its first screens: chain hop, block
+  staircase, springboard, ferry.
+- **Circuit Caverns** — platform chains over dark pits and vent
+  towers you climb like scaffolding; an elevator mover does the
+  heavy lifting mid-level.
+- **Sky Circuit** — mostly airborne. Ferries, elevators and a sky
+  route over thin ground; Level 10 is two-thirds sky.
+- **Gearworks Depths** — scaffolds, conveyor traverses, springboard
+  pairs, and Gearbeard's pound-through descents.
+- **Star Nexus Castle** — grand staircases and rooftop runs: Level
+  19 opens with a staircase that climbs the whole first screen.
+
+**The heroes' lessons got taller, not different.** The five hero
+gates keep their proven dimensions — Leo's 26-wide hover chasm,
+Nova's 15-high climb shaft (now with a real shaft course around it),
+Gearbeard's cracked deck, Vex's 19-wide dash chasm, Nando's ledge at
+10.5 high — re-proven in the new layouts by the beatability gate.
+Boss arenas are untouched fights; only the roads to them changed.
+Door rooms, cloud vaults, Star Shards and warp tubes all survived
+the rebuild (several vaults and tubes moved to match their new
+courses — the hints know where). **Your progress is safe:** stars,
+shards, gear and unlocks live outside the level files, and a beta1
+builder save of an unedited level quietly retires so the new course
+takes over; anything you actually edited is never touched.
+
+AUTO learned to climb, too: it takes platform staircases, uses
+springboards properly, and walks off high platforms with a pilot's
+care. It still clears the first three levels and still meets its
+honest wall at Brambleback. All 20 in-game level hints were rewritten
+for the new courses — if a hint ever described flat ground, it
+doesn't anymore.
+
 ## v2.3-beta1 — VERTICAL MECHANICS: HIGHER JUMP, SIZE FORMS, EMBER BLOOM, RAINBOW STAR, 8-WAY PAD (2026-12-08)
 
 Jeff's direction: the portrait screen has a whole sky the game never

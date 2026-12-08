@@ -28,18 +28,18 @@ HOVER_MAX = 2.2
 PW_STAR, PW_HEART, PW_BERRY, PW_BLOOM = 0, 1, 2, 3   # v2.3: bloom joins the kinds
 
 DES_RUNS = [
-    [66, 58, 60, 73], [48, 52, 50, 54, 44], [80, 55, 60, 50], [45, 50, 48, 52, 45],
-    [50, 52, 48, 55, 40], [55, 48, 42, 55, 38], [48, 50, 46, 52, 44], [44, 48, 44, 50, 46],
-    [52, 56, 48, 52, 40], [46, 50, 46, 50, 44], [44, 48, 44, 48, 46], [50, 52, 48, 51, 42],
-    [44, 48, 44, 48, 44], [42, 46, 44, 48, 44], [46, 50, 44, 50, 42], [42, 46, 42, 46, 44],
-    [48, 52, 46, 50, 40], [40, 44, 42, 46, 44], [40, 44, 40, 44, 42], [38, 42, 40, 116],
+    [24, 26, 24, 26, 24, 26, 24, 26], [26, 24, 22, 24, 22, 24, 22, 20], [28, 24, 22, 24, 22, 24, 22, 22], [47, 44, 41, 52, 38],
+    [24, 22, 20, 22, 20, 22, 20, 18], [55, 48, 42, 55, 38], [24, 22, 20, 22, 20, 22, 20, 18], [44, 42, 40, 50, 38],
+    [52, 56, 44, 22, 20], [20, 16, 15, 16, 15, 16, 15, 16, 30], [24, 22, 20, 22, 20, 22, 20, 18], [50, 52, 48, 51, 42],
+    [24, 22, 20, 22, 20, 22, 20, 18], [24, 22, 20, 22, 20, 22, 20, 18], [46, 50, 40, 24, 22, 20], [42, 44, 39, 46, 38],
+    [48, 52, 40, 22, 20, 18], [24, 22, 20, 22, 20, 22, 20, 18], [20, 18, 16, 18, 16, 18, 16, 14, 12], [43, 39, 36, 116],
 ]
 DES_PITS = [
-    [4, 5, 4], [5, 8, 9, 5], [5, 6, 6], [6, 8, 9, 7],
-    [6, 7, 8, 6], [7, 12, 26, 6], [7, 8, 10, 8], [8, 9, 8, 10],
-    [6, 18, 7, 6], [8, 10, 9, 10], [9, 10, 11, 9], [6, 32, 7, 8],
-    [8, 10, 9, 11], [9, 10, 11, 10], [8, 19, 9, 10], [10, 11, 10, 11],
-    [7, 25, 9, 8], [10, 11, 12, 11], [11, 12, 11, 12], [10, 12, 12],   # v2.3: L17 gate pit 23 -> 25
+    [8, 10, 8, 11, 8, 10, 9], [7, 10, 8, 11, 9, 10, 8], [7, 9, 8, 10, 9, 11, 8], [11, 12, 11, 7],
+    [9, 11, 9, 12, 10, 11, 9], [7, 12, 26, 6], [8, 10, 9, 11, 9, 10, 8], [12, 12, 11, 10],
+    [6, 18, 10, 11], [11, 12, 11, 12, 11, 12, 11, 12], [9, 11, 9, 12, 10, 11, 9], [6, 32, 7, 8],
+    [9, 11, 9, 12, 10, 11, 9], [8, 10, 9, 11, 9, 10, 8], [8, 19, 10, 11, 9], [12, 12, 12, 11],
+    [7, 25, 10, 11, 9], [8, 10, 9, 11, 9, 10, 8], [11, 12, 11, 12, 11, 12, 11, 10], [12, 12, 12],
 ]
 LV_REQ = [-1, -1, -1, -1, -1, CH_BOLT, -1, -1, CH_NOVA, -1,
           -1, CH_GEAR, -1, -1, CH_VEX, -1, CH_PAX, -1, -1, -1]
@@ -203,6 +203,15 @@ def build_level(idx):
         plat(bx, GY - 5.5, 8); spring(bx + 2.5, GY - 5.5)
         plat(bx + 8, GY - 15.5, 10); plat(bx + 20, GY - 15.5, 9)
         dcoins(bx + 13, GY - 16.9, 3); dcoins(bx + 24.5, GY - 16.9, 3)
+    def stairs(x, base_y):
+        # dStairs port: three ghost treads climbing +1 each (as bridge's)
+        for i in range(3):
+            plat(x + 2 * i, base_y - (i + 1), 2.1, ghost=True, authored=False)
+    def steps(x, dy, wd, n, dx, ddy):
+        for i in range(n): plat(x + i * dx, GY - (dy + i * ddy), wd)
+    def tower(sx):
+        spring(sx, GY)
+        plat(sx - 1, GY - 11.5, 8); plat(sx + 6, GY - 16.5, 8); plat(sx + 13, GY - 21, 12)
     def boss_spec(cfg, gate, ax0, ax1, home, wall, mast=-999.0):
         w.boss = {'cfg': cfg, 'gate': gate, 'ax0': ax0, 'ax1': ax1,
                   'home': home, 'wall': wall, 'mast': mast}
@@ -212,24 +221,35 @@ def build_level(idx):
         w.bossGateX = gateX
         stack(wallX, 3)
 
-    # ---- authorLevel(idx) ----
+    # ---- authorLevel(idx) — v2.3-beta2: the vertical redesign ----
     if idx == 0:
-        tier(0, 0.45, 5.1, 10); tier(1, 0.3, 5.1, 9); tier(2, 0.5, 5.1, 10)
-        enemy_seg(0, 0.62, EK_WALKER); enemy_seg(2, 0.4, EK_WALKER); enemy_seg(3, 0.5, EK_WALKER)
+        tier(0, 0.45, 5.1, 10); chain(0); steps(38, 5, 8, 3, 9, 5)
+        spring(108, GY); plat(119, GY - 12, 13); stack(150, 2); chain(4)
+        steps(176, 5, 8, 2, 9, 5); ferry(5); steps(208, 5, 8, 2, 9, 5)
+        enemy_seg(0, 0.62, EK_WALKER); enemy(50, GY - 10, EK_WALKER, 3)
+        enemy_seg(2, 0.4, EK_HOPPER); enemy_seg(4, 0.5, EK_WALKER); enemy_seg(7, 0.3, EK_WALKER)
     elif idx == 1:
-        bridge(1); spring_aid(2); sky_route(2, 6)
-        tier(0, 0.4, 5.1, 9); tier(3, 0.35, 5.1, 10)
-        enemy_seg(0, 0.55, EK_WALKER); enemy_seg(1, 0.5, EK_HOPPER)
-        enemy_seg(3, 0.6, EK_WALKER); enemy_seg(4, 0.4, EK_WALKER)
+        stairs(38, GY); steps(45, 8, 8, 2, 9, 0)
+        spring(72, GY); plat(83, GY - 12, 13)
+        steps(102, 5, 8, 2, 9, 5); plat(121, GY - 10, 10)
+        tier(4, 0.35, 5.1, 9); chain(4); steps(168, 5, 8, 3, 9, 5)
+        enemy_seg(0, 0.55, EK_WALKER); enemy(124, GY - 10, EK_WALKER, 3)
+        enemy_seg(3, 0.5, EK_HOPPER); enemy_seg(4, 0.4, EK_WALKER); enemy_seg(6, 0.5, EK_SPEEDER)
     elif idx == 2:
+        steps(8, 5, 8, 2, 9, 5); tier(1, 0.4, 5.1, 9); chain(1)
+        spring(74, GY); plat(85, GY - 12, 13); bridge(3)
+        steps(136, 5, 8, 2, 9, 5); ferry(5); steps(202, 5, 8, 2, 9, 5)
         enemy_seg(0, 0.3, EK_WALKER); enemy_seg(0, 0.55, EK_WALKER); enemy_seg(0, 0.8, EK_WALKER)
-        tier(0, 0.42, 5.1, 10); tier(1, 0.4, 5.1, 9); tier(2, 0.45, 5.1, 10)
-        enemy_seg(1, 0.5, EK_WALKER); enemy_seg(2, 0.45, EK_SPEEDER); enemy_seg(3, 0.5, EK_WALKER)
+        enemy_seg(2, 0.45, EK_SPEEDER); enemy_seg(3, 0.5, EK_WALKER)
+        enemy_seg(5, 0.5, EK_WALKER); enemy_seg(6, 0.5, EK_HOPPER)
     elif idx == 3:
-        sky_route(0, 5); chain(2); tier(1, 0.4, 5.1, 9); tier(3, 0.4, 5.1, 10)
-        haz(10, SX0(2) + 18, GY, 2)
-        enemy_seg(0, 0.7, EK_WALKER); enemy_seg(1, 0.5, EK_WALKER)
-        enemy_seg(2, 0.3, EK_HOPPER); enemy_seg(3, 0.55, EK_CHARGER)
+        stairs(8, GY); steps(16, 8, 9, 2, 11, 5); plat(39, GY - 13, 9)
+        spring(64, GY); plat(75, GY - 13, 13); plat(89, GY - 13, 12)
+        steps(120, 5, 8, 3, 10, 5); plat(150, GY - 15, 9)
+        tier(3, 0.18, 5.1, 9)
+        haz(10, SX0(2) + 14, GY, 2)
+        enemy_seg(0, 0.42, EK_WALKER); enemy(30, GY - 13, EK_WALKER, 3)
+        enemy_seg(1, 0.5, EK_WALKER); enemy_seg(2, 0.3, EK_HOPPER); enemy_seg(3, 0.55, EK_CHARGER)
         a0 = SX0(3)
         boss_arena(a0 + 46, a0 + 90)
         boss_spec(1, a0 + 46, a0 + 52, a0 + 76, a0 + 70, a0 + 90)   # BRAMBLEBACK
@@ -238,29 +258,37 @@ def build_level(idx):
         plat(a0 + 53, GY - 6.8, 7); solid(a0 + 86, GY - 3); solid(a0 + 83, GY - 3); solid(a0 + 83, GY - 6)
         plat(a0 + 70, GY - 6.8, 7)
     elif idx == 4:
-        haz(9, SX0(1) + 14, GY, 2); haz(9, SX0(1) + 30, GY, 2)
-        ferry(2); tier(0, 0.4, 5.1, 10); tier(2, 0.35, 5.1, 9)
-        mover(SX0(2) + 30, 10.2, 7, 1)
-        enemy_seg(0, 0.55, EK_WALKER); enemy_seg(1, 0.75, EK_WALKER); enemy_seg(2, 0.5, EK_HOPPER)
-        enemy_seg(3, 0.5, EK_BOT); enemy_seg(4, 0.4, EK_WALKER)
+        chain(0); steps(38, 5, 8, 2, 9, 5)
+        mover(76, 10, 7, 1); plat(84, GY - 16, 8)
+        tier(3, 0.35, 5.1, 9); ferry(3)
+        steps(133, 5, 8, 2, 9, 5); steps(164, 5, 8, 2, 9, 5)
+        spring(196, GY); plat(207, GY - 12, 13)
+        haz(9, SX0(1) + 6, GY, 2); haz(9, SX0(1) + 16, GY, 2)
+        enemy_seg(0, 0.55, EK_WALKER); enemy_seg(3, 0.5, EK_HOPPER)
+        enemy_seg(5, 0.5, EK_BOT); enemy_seg(6, 0.4, EK_WALKER)
     elif idx == 5:
         dcoins((PX0(2) + PX1(2)) / 2.0, GY - 6.5, 5)   # the hover line of coins
+        spring(8, GY); plat(20, GY - 12, 10); plat(32, GY - 7, 8)
         ferry(1); haz(9, SX0(1) + 12, GY, 2); haz(9, SX0(1) + 26, GY, 2)
+        steps(68, 5, 8, 3, 10, 5); plat(102, GY - 15, 12)
         plat(SX1(2) - 5, GY - 2.0, 5)
         gate(GK_HOVER, PX0(2) - 4, PX1(2) + 2)
-        tier(0, 0.4, 5.1, 10); tier(3, 0.4, 5.1, 10)
-        enemy_seg(0, 0.55, EK_WALKER); enemy_seg(1, 0.3, EK_WALKER)
-        enemy_seg(3, 0.5, EK_BOT); enemy_seg(3, 0.8, EK_WALKER); enemy_seg(4, 0.4, EK_WALKER)
+        tower(206); plat(234, GY - 10, 8)
+        enemy_seg(0, 0.5, EK_WALKER); enemy_seg(3, 0.45, EK_BOT)
+        enemy_seg(3, 0.75, EK_WALKER); enemy_seg(4, 0.4, EK_WALKER)
     elif idx == 6:
-        chain(2); conveyor(2, 0.15, 5.1, 12, 0)
-        spring(SX1(0) - 8, GY); plat(SX1(0) - 16, GY - 10.2, 8)
-        tier(1, 0.4, 5.1, 9); tier(3, 0.4, 5.1, 10)
-        enemy_seg(0, 0.5, EK_WALKER); enemy_seg(1, 0.5, EK_CHARGER); enemy_seg(2, 0.6, EK_WALKER)
-        enemy_seg(3, 0.45, EK_SPEEDER); enemy_seg(4, 0.45, EK_WALKER)
+        spring(6, GY); plat(18, GY - 10, 13); chain(1)
+        conveyor(2, 0.15, 5.1, 12, 0); steps(76, 10, 7, 1, 9, 5)
+        mover(102, 10, 7, 1); plat(110, GY - 16, 8)
+        bridge(4); steps(160, 5, 8, 2, 9, 5); tier(6, 0.4, 5.1, 9)
+        enemy_seg(0, 0.5, EK_WALKER); enemy_seg(1, 0.5, EK_CHARGER)
+        enemy_seg(3, 0.45, EK_HOPPER); enemy_seg(5, 0.45, EK_SPEEDER); enemy_seg(6, 0.45, EK_WALKER)
     elif idx == 7:
-        sky_route(2, 5); haz(10, SX0(1) + 16, GY, 2); haz(10, SX0(3) + 20, GY, 2)
-        tier(0, 0.4, 5.1, 9); tier(1, 0.55, 10.2, 8)
-        enemy_seg(0, 0.55, EK_WALKER); enemy_seg(1, 0.35, EK_HOPPER)
+        steps(6, 5, 9, 3, 11, 5); plat(40, GY - 15, 9)
+        spring(60, GY); plat(71, GY - 13, 13); plat(86, GY - 13, 12)
+        steps(116, 5, 9, 3, 11, 5); plat(149, GY - 15, 9); plat(171, GY - 8, 9)
+        haz(10, SX0(3) + 26, GY, 2)
+        enemy_seg(0, 0.55, EK_WALKER); enemy_seg(1, 0.78, EK_HOPPER)
         enemy_seg(2, 0.5, EK_WALKER); enemy_seg(3, 0.55, EK_SPIKY)
         a0 = SX0(3)
         boss_arena(a0 + 46, a0 + 90)
@@ -271,31 +299,36 @@ def build_level(idx):
         plat(a0 + 70, GY - 6.8, 7)
     elif idx == 8:
         dcoins(SX0(0) + 31.5, GY - 9.6, 3)
+        steps(6, 5, 9, 2, 11, 5)
         climb(SX0(0) + 30, 8); climb(SX0(1) + 42, 15)
         plat(SX0(1) + 42, GY - 15.0, 32)
         gate(GK_CLIMB, SX0(1) + 40, PX1(1) + 2)
-        tier(0, 0.55, 5.1, 9); tier(2, 0.4, 5.1, 10); tier(3, 0.4, 5.1, 9)
-        enemy_seg(0, 0.7, EK_WALKER); enemy_seg(2, 0.5, EK_HOPPER)
+        tier(2, 0.15, 5.1, 8); chain(2); steps(190, 5, 8, 2, 9, 5); tier(4, 0.4, 5.1, 10)
+        enemy_seg(0, 0.7, EK_WALKER); enemy_seg(2, 0.15, EK_HOPPER)
         enemy_seg(3, 0.5, EK_WALKER); enemy_seg(4, 0.4, EK_WALKER)
     elif idx == 9:
-        ferry(1); ferry(3); sky_route(2, 5)
-        tier(0, 0.4, 5.1, 9); tier(4, 0.4, 5.1, 10)
-        enemy((PX0(2) + PX1(2)) / 2 - 2.2, GY - 6.5, EK_WINGED, 6)
-        enemy_seg(0, 0.55, EK_WALKER); enemy_seg(1, 0.5, EK_HOPPER)
-        enemy_seg(3, 0.5, EK_WALKER); enemy_seg(4, 0.4, EK_SPEEDER)
+        ferry(0); steps(34, 5, 7, 2, 8, 5)
+        plat(60, GY - 5, 8); mover(68, 11, 6, 1); plat(76, GY - 16, 9)
+        tier(3, 0.4, 5.1, 8); ferry(3); steps(116, 5, 7, 2, 8, 5)
+        sky_route(5, 4); chain(6); steps(196, 5, 7, 2, 8, 5)
+        enemy_seg(6, 0.5, EK_WALKER); enemy_seg(8, 0.35, EK_WALKER)
     elif idx == 10:
         spring_aid(0)
-        tier(1, 0.25, 5.1, 8); tier(1, 0.6, 10.2, 8); tier(3, 0.3, 5.1, 9); tier(3, 0.65, 10.2, 8)
+        tier(1, 0.25, 5.1, 8); tier(1, 0.6, 10.2, 8)
+        steps(70, 5, 8, 2, 9, 5)
+        spring(100, GY); plat(111, GY - 12, 13)
+        steps(133, 5, 8, 2, 9, 5); steps(164, 5, 8, 2, 9, 5); steps(196, 5, 8, 2, 9, 5)
         enemy((PX0(1) + PX1(1)) / 2 - 2.2, GY - 6.5, EK_WINGED, 7)
         enemy((PX0(3) + PX1(3)) / 2 - 2.2, GY - 6.5, EK_WINGED, 6)
-        enemy_seg(0, 0.55, EK_WALKER); enemy_seg(1, 0.45, EK_WALKER); enemy_seg(2, 0.5, EK_CHARGER)
-        enemy_seg(3, 0.5, EK_HOPPER); enemy_seg(4, 0.45, EK_WALKER)
+        enemy_seg(0, 0.55, EK_WALKER); enemy_seg(2, 0.5, EK_CHARGER)
+        enemy_seg(4, 0.5, EK_HOPPER); enemy_seg(5, 0.45, EK_WALKER)
     elif idx == 11:
+        steps(6, 5, 9, 3, 11, 5); plat(41, GY - 15, 8); steps(62, 5, 9, 2, 11, 5)
         plat(PX0(1), GY, 14, cracked=True)   # v2.3 gate fix: crack 16 -> 14 (open span 18)
         plat(PX0(1), GY + 3.5, 14)
         spring(PX0(1) + 12.5, GY + 3.5)
         gate(GK_POUND, PX0(1) - 2, PX1(1) + 2)
-        tier(0, 0.4, 5.1, 10); tier(2, 0.4, 5.1, 9)
+        spring(146, GY); plat(157, GY - 12, 13); plat(172, GY - 17, 9); plat(183, GY - 17, 8)
         haz(9, SX0(2) + 22, GY, 2)
         enemy_seg(0, 0.55, EK_WALKER); enemy_seg(2, 0.6, EK_WALKER)
         dcoins(PX0(1) + 7, GY + 2.0, 3)
@@ -310,30 +343,36 @@ def build_level(idx):
         spring(a0 + 61, GY)
         enemy_seg(4, 0.35, EK_WALKER)
     elif idx == 12:
-        haz(9, SX0(1) + 10, GY, 2); haz(9, SX0(1) + 22, GY, 2); haz(9, SX0(1) + 34, GY, 2)
-        haz(10, SX0(2) + 18, GY, 2)
-        conveyor(3, 0.2, 5.1, 12, 0)
-        tier(0, 0.4, 5.1, 9); tier(4, 0.4, 5.1, 10)
-        enemy_seg(0, 0.55, EK_WALKER); enemy_seg(1, 0.8, EK_WALKER); enemy_seg(2, 0.5, EK_BOT)
-        enemy_seg(3, 0.55, EK_CHARGER); enemy_seg(4, 0.5, EK_WALKER)
+        chain(0); steps(36, 5, 9, 2, 9, 5)
+        spring(69, GY); plat(80, GY - 12, 13)
+        conveyor(3, 0.2, 5.1, 12, 0); plat(108, GY - 10, 14)
+        steps(133, 5, 8, 2, 9, 5); steps(164, 5, 8, 2, 9, 5)
+        ferry(5); steps(196, 5, 8, 2, 9, 5)
+        haz(9, SX0(1) + 3, GY, 2); haz(9, SX0(1) + 11, GY, 2); haz(9, SX0(1) + 18, GY, 2)
+        haz(10, SX0(2) + 10, GY, 2)
+        enemy_seg(0, 0.55, EK_WALKER); enemy_seg(1, 0.8, EK_WALKER)
+        enemy_seg(3, 0.55, EK_CHARGER); enemy_seg(5, 0.5, EK_WALKER)
     elif idx == 13:
-        dcoins(SX1(2) - 15.5, GY - 16.9, 3)
-        mover(SX0(1) + 12, 8.0, 7, 1); mover(SX0(3) + 20, 8.0, 7, 1)
-        tier(0, 0.4, 5.1, 9); tier(2, 0.3, 5.1, 10); tier(2, 0.62, 10.2, 8)
-        spring(SX1(2) - 10, GY); plat(SX1(2) - 20, GY - 15.5, 9)
-        enemy_seg(0, 0.55, EK_WALKER); enemy_seg(1, 0.5, EK_HOPPER); enemy_seg(2, 0.45, EK_WALKER)
-        enemy_seg(3, 0.5, EK_BOT); enemy_seg(4, 0.5, EK_SPEEDER)
+        chain(0)
+        mover(44, 8, 7, 1); plat(52, GY - 14, 8)
+        spring(68, GY); plat(79, GY - 13, 13)
+        mover(113, 8, 7, 1); plat(122, GY - 14, 8)
+        steps(130, 5, 8, 2, 9, 5); plat(160, GY - 5.1, 24); steps(191, 5, 8, 2, 9, 5)
+        enemy_seg(0, 0.55, EK_WALKER); enemy_seg(1, 0.5, EK_HOPPER)
+        enemy_seg(2, 0.45, EK_WALKER); enemy_seg(3, 0.5, EK_BOT); enemy_seg(5, 0.5, EK_SPEEDER)
     elif idx == 14:
         dcoins((PX0(1) + PX1(1)) / 2.0, GY - 3.0, 4)
         gate(GK_DASH, PX0(1) - 2, PX1(1) + 2)
         enemy((PX0(1) + PX1(1)) / 2 - 2.2, GY - 6.5, EK_WINGED, 5)
-        tier(0, 0.4, 5.1, 10); tier(3, 0.4, 5.1, 9)
-        enemy_seg(0, 0.55, EK_WALKER); enemy_seg(2, 0.5, EK_CHARGER)
-        enemy_seg(3, 0.55, EK_SPIKY); enemy_seg(4, 0.45, EK_BOT)
+        tier(0, 0.4, 5.1, 10); steps(28, 5, 9, 2, 11, 5); chain(0)
+        ferry(2); steps(177, 5, 8, 2, 9, 5); plat(196, GY - 10, 8); tier(4, 0.4, 5.1, 9)
+        enemy_seg(2, 0.5, EK_CHARGER); enemy_seg(3, 0.55, EK_SPIKY)
+        enemy_seg(4, 0.45, EK_BOT); enemy_seg(5, 0.5, EK_WALKER)
     elif idx == 15:
-        conveyor(1, 0.2, 5.1, 12, 0)
+        steps(6, 5, 9, 3, 11, 5); plat(39, GY - 15, 9)
+        conveyor(1, 0.2, 5.1, 12, 0); steps(74, 10, 9, 2, 11, 0)
+        spring(122, GY); plat(133, GY - 13, 13); plat(148, GY - 13, 9)
         haz(10, SX0(2) + 16, GY, 2)
-        tier(0, 0.4, 5.1, 9); tier(4, 0.4, 5.1, 10)
         enemy_seg(0, 0.55, EK_BOT); enemy_seg(1, 0.5, EK_WALKER); enemy_seg(2, 0.55, EK_BOT)
         a0 = SX0(3)
         boss_arena(a0 + 4, a0 + 43)
@@ -347,24 +386,30 @@ def build_level(idx):
     elif idx == 16:
         plat(PX0(1) + 3, GY - 10.5, 14)   # v2.3: ledge 9 -> 10.5 (see GameView case 16)
         gate(GK_DOUBLE, PX0(1) - 2, PX1(1) + 2)
-        tier(0, 0.4, 5.1, 10); tier(2, 0.45, 5.1, 9); tier(3, 0.4, 5.1, 10)
+        tier(0, 0.4, 5.1, 10); steps(28, 10, 9, 2, 10, 5)
+        chain(2); steps(186, 5, 8, 2, 9, 5); plat(205, GY - 10, 9); plat(217, GY - 5, 7); plat(232, GY - 5.1, 13)
         enemy_seg(0, 0.55, EK_WALKER); enemy_seg(2, 0.5, EK_HOPPER)
-        enemy_seg(3, 0.55, EK_WALKER); enemy_seg(4, 0.45, EK_BOT)
+        enemy_seg(3, 0.55, EK_WALKER); enemy_seg(5, 0.45, EK_BOT)
     elif idx == 17:
-        ferry(0); chain(1); bridge(2); spring_aid(3)
-        haz(10, SX0(2) + 14, GY, 2); haz(9, SX0(3) + 20, GY, 2)
-        tier(1, 0.4, 5.1, 9); tier(4, 0.4, 5.1, 10)
+        ferry(0); steps(36, 5, 8, 2, 9, 5); bridge(2)
+        spring(97, GY); plat(108, GY - 12, 13); spring_aid(4)
+        steps(159, 5, 8, 2, 9, 5); tier(6, 0.3, 5.1, 8); plat(198, GY - 10, 7)
+        haz(10, SX0(2) + 6, GY, 2); haz(9, SX0(3) + 16, GY, 2)
         enemy_seg(0, 0.6, EK_CHARGER); enemy_seg(1, 0.5, EK_WALKER); enemy_seg(2, 0.55, EK_SPIKY)
-        enemy_seg(3, 0.5, EK_BOT); enemy_seg(4, 0.5, EK_SPEEDER)
+        enemy_seg(3, 0.5, EK_BOT); enemy_seg(5, 0.5, EK_SPEEDER)
     elif idx == 18:
-        tier(0, 0.4, 5.1, 7); tier(1, 0.35, 5.1, 7); tier(2, 0.45, 10.2, 7)
-        tier(3, 0.4, 5.1, 7); tier(4, 0.4, 5.1, 8)
-        haz(10, SX0(2) + 12, GY, 2); haz(10, SX0(4) + 24, GY, 1)
-        enemy_seg(0, 0.55, EK_CHARGER); enemy_seg(1, 0.5, EK_WALKER); enemy_seg(2, 0.5, EK_SPIKY)
-        enemy_seg(3, 0.55, EK_CHARGER); enemy_seg(4, 0.5, EK_BOT)
+        steps(4, 5, 7, 3, 7, 5); tier(1, 0.4, 5.1, 7); chain(1)
+        spring(64, GY); plat(75, GY - 13, 13)
+        mover(94, 10, 6, 1); plat(102, GY - 16, 8)
+        steps(121, 5, 7, 2, 8, 5); steps(149, 5, 7, 2, 8, 5)
+        tier(6, 0.4, 5.1, 7); ferry(6); steps(204, 5, 7, 2, 8, 5)
+        haz(10, SX0(2) + 9, GY, 2); haz(10, SX0(8) + 12, GY, 1)
+        enemy_seg(0, 0.55, EK_WALKER); enemy_seg(1, 0.5, EK_WALKER); enemy_seg(2, 0.5, EK_SPIKY)
+        enemy_seg(4, 0.5, EK_CHARGER); enemy_seg(6, 0.5, EK_BOT)
     elif idx == 19:
-        chain(0); ferry(1); bridge(2); sky_route(1, 5)
-        tier(0, 0.45, 5.1, 9); tier(2, 0.4, 5.1, 9)
+        steps(6, 5, 9, 3, 11, 5); plat(40, GY - 15, 9)
+        chain(0); ferry(1); sky_route(1, 5)
+        steps(112, 5, 9, 2, 11, 5); plat(126, GY - 17, 9); bridge(2)
         enemy_seg(0, 0.6, EK_CHARGER); enemy_seg(1, 0.5, EK_SPIKY); enemy_seg(2, 0.55, EK_BOT)
         a0 = SX0(3)
         boss_arena(a0 + 54, a0 + 104)
@@ -1970,20 +2015,51 @@ class BrainNew(BrainBase):
             # ---------- PLATFORM OVER A PIT / STAIR HOPS (v0.5 rules kept) ----------
             # (beta4: mover decks BELOW the ground line count too — authored
             # ferries ride at GY + 3.5 and the v0.5 hy window never saw them)
-            if g.standPlat is not None and not g.standPlat.ghost and not g.over_ground(g.hx) \
+            # (v2.3-beta2: the block also fires when the plat's END hangs
+            # over a pit the walk-off drop cannot clear — the redesign's
+            # high traverses end over pits by design, and dropping from
+            # dy 10-17 travels only ~8-11 cells: he must JUMP the exit,
+            # never walk off it. The probe estimates the drop's landing
+            # point from the fall height.)
+            walkOffPit = False
+            walkOffFull = True
+            if g.standPlat is not None and not g.standPlat.ghost and g.standPlat.dyn == 0 \
+                    and g.hy < GY - 0.6:
+                _pl = g.standPlat
+                _probe = _pl.x + _pl.w + 14.5 * math.sqrt(2 * (GY - g.hy) / 74.0)
+                walkOffPit = not g.over_ground(_probe)
+                # jump strength by the far bank's distance: a FULL jump
+                # flies ~20 cells and overshoots a short far segment
+                # into the NEXT pit (L14's tier -> pit -> pit chain);
+                # a cut hop (~14) is the right exit for a near bank
+                _edge = _pl.x + _pl.w
+                _segE = g.seg_at(_edge + 0.1)
+                _far = g.next_seg_start(_segE[1]) if _segE is not None else g.next_seg_start(_edge)
+                walkOffFull = (_far - _edge) > 10.0
+            if g.standPlat is not None and not g.standPlat.ghost \
+                    and (not g.over_ground(g.hx) or walkOffPit) \
                     and (g.hy < GY - 0.6 or g.standPlat.dyn in (1, 2)):
                 pl = g.standPlat
                 if pl.dyn in (1, 2):
+                    exiting = False
+                    if pl.dyn == 2:
+                        # v2.3-beta2: a vertical ride exits onto an
+                        # adjacent static ledge when the car is level
+                        # with it — walk off, don't centre-seek past it
+                        for p2 in g.w.plats:
+                            if p2.dyn == 0 and not p2.ghost and abs(p2.y - g.hy) <= 1.6 \
+                                    and -3.5 <= p2.x - (pl.x + pl.w) <= 2.5:
+                                exiting = True; goR = True; goL = False; break
                     gEnd = g.next_seg_start(pl.x)
                     # jump off at the far side — or, on a wide pit the ferry
                     # (a ±6 sweep) can never reach across, at its right
                     # extreme, where a full jump covers the rest
                     if pl.x + pl.w >= gEnd - 0.6 or (pl.dyn == 1 and pl.x >= pl.baseX + 5.0):
                         jump = True; full = True
-                    else:
+                    elif not exiting:
                         goR = g.hx < pl.x + pl.w / 2 - 0.5
                         goL = g.hx > pl.x + pl.w / 2 + 1.5
-                elif pl.x + pl.w - g.hx < 3.6: jump = True; full = True
+                elif pl.x + pl.w - g.hx < 3.6: jump = True; full = walkOffFull
             if g.standPlat is not None and g.standPlat.ghost and GY - 3.3 < g.hy < GY - 0.2:
                 jump = True; full = False
             # below-ground route (the pound gate's lower deck): a spring on
@@ -2118,6 +2194,50 @@ class BrainNew(BrainBase):
                         # the block was guarding)
                         stacked = any(sx2 == sx and abs(sy2 - (sy - 3)) < 0.1 for (sx2, sy2) in g.w.solids)
                         jump = True; full = stacked; break
+            # ---------- ASCENT (v2.3-beta2): climb the step chains ----------
+            # The vertical redesign's staircases and step flights are
+            # solid plats 1.2-6.2 above the footing, just ahead: run to
+            # the near edge and hop up (FULL when the rise beats a cut
+            # hop's ~3.4, with the landing aimed at the step's middle).
+            # Movers count when their current height is in range — that
+            # is how AUTO boards the elevator towers; from a mover's
+            # top, the same rule walks/hops him onto the exit ledge.
+            if not jump and not hold:
+                best = None
+                for pl in g.w.plats:
+                    if pl.ghost or pl.cracked or pl.broken: continue
+                    if pl is g.standPlat: continue
+                    # a plat hanging over a pit belongs to the GAP
+                    # protocol when he is on the ground — sniping it
+                    # with a full hop strands him mid-pit (the chain
+                    # plats are a crossing, not a climb)
+                    if pl.dyn == 0 and g.standPlat is None \
+                            and not g.over_ground(pl.x + 1.0):
+                        continue
+                    rise = g.hy - pl.y
+                    if not (1.2 <= rise <= 6.2): continue
+                    d = pl.x - heroCx
+                    if -1.0 <= d <= 10.0 and (best is None or pl.x < best.x):
+                        best = pl
+                if best is not None and best.x - heroCx <= 2.6:
+                    jump = True; full = (g.hy - best.y) > 3.4
+                    if full: s.landX = best.x + best.w / 2
+            # ---------- SPRINGBOARD (v2.3-beta2): ride the course springs ----------
+            # Standing on a spring with a route plat inside the bounce
+            # envelope (6-16 above the pad, up to ~21 ahead): a tap hop
+            # drops him back onto the pad with falling speed and the
+            # spring fires him up the tower.
+            if not jump and not hold and g.standPlat is None:
+                for (sx, sy) in g.w.springs:
+                    if abs(g.hy - (sy - 1.0)) < 0.7 and sx - 0.8 < g.hx < sx + 3.8:
+                        tgt = None
+                        for pl in g.w.plats:
+                            if pl.ghost or pl.cracked or pl.dyn != 0: continue
+                            if sy - 16.2 <= pl.y < sy - 6.0 and sx - 4 <= pl.x <= sx + 21:
+                                tgt = pl; break
+                        if tgt is not None:
+                            jump = True; full = False
+                        break
             # ---------- COLLECTING (v2.2-beta5): loot on safe ledges, Nexus blocks ----------
             # Only when nothing above claimed the tick (survival first,
             # greed second): AUTO gathers what a player would — coin
