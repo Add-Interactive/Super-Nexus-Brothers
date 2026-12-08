@@ -643,7 +643,7 @@ class Sim:
         s.brain.bind(s)
         s.time = 0.0
         s.hx, s.hy, s.hvx, s.hvy = 5.0, GY, 0.0, 0.0
-        s.prevHy = GY; s.onGround = True; s.standPlat = None
+        s.prevHy = GY; s.prevHx = 5.0; s.onGround = True; s.standPlat = None
         s.hearts = 3; s.heartsLost = 0
         s.padL = s.padR = s.padD = s.padBDown = False
         s.jumpHeld = False; s.jumpBufT = 0.0; s.jumpAge = 9.0; s.jumpCut = True
@@ -1704,6 +1704,7 @@ class Sim:
     # ---------- frame ----------
     def step(s, dt=DT):
         if s.done: return
+        s.prevHx = s.hx   # v2.3-beta6: the flag gate sweeps prevHx -> hx (crossing, not contact)
         s.brain.think(dt)
         if s.done: return
         s.time += dt
@@ -1756,7 +1757,16 @@ class Sim:
         s.maxX = max(s.maxX, s.hx)
         if s.boss is None and s.w.bossGateX is not None and s.hx >= s.w.bossGateX:
             s.reachedBoss = True; s.done = True; return
-        if abs(s.hx - (s.w.flagX + 1)) < 1.9 and abs(s.hy - GY) < 1.4:
+        # v2.3-beta6: CROSSING, not contact (the updateLevel port) — the
+        # old window (hx within 1.9 of flagX+1 AND feet within 1.4 of the
+        # ground) let a hero jump the pole or fall past it and never
+        # clear. The gate is the full-height plane at flagX+1, tested on
+        # the swept segment; a >4-cell step is a teleport and sweeps
+        # nothing; standing past the plane counts as crossed.
+        if abs(s.hx - s.prevHx) > 4: s.prevHx = s.hx
+        _plane = s.w.flagX + 1
+        _crossed = (s.prevHx < _plane <= s.hx) or (s.prevHx > _plane >= s.hx) or (s.hx >= _plane)
+        if _crossed:
             if s.boss is None or s.boss.dead:   # the flag is boss-sealed while he lives
                 s.cleared = True; s.done = True
 

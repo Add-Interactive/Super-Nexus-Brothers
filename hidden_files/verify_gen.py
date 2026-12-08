@@ -289,7 +289,7 @@ check(COLS == 54, 'v1.3: a room is exactly one screen wide (COLS must be 54)')
 check('roomX0 = worldW + 8f + roomId * 62f;' in SRC, 'v1.3: room strip origin formula drifted')
 check('float camTarget = inRoom ? roomX0 :' in SRC, 'v1.3: camera must pin to the strip in a room')
 check('roomX0 + 51.5f' in SRC, 'v1.3: hero clamp must use the strip bounds in a room')
-check('!inRoom && Math.abs(hx - (flagX + 1f))' in SRC, 'v1.3: the flag must be sealed while inRoom')
+check('!inRoom && flagCrossed' in SRC, 'v1.3: the flag must be sealed while inRoom (v2.3-beta6: the crossing gate keeps the seal — the contact window it replaced is gone)')
 check('parTime(courseW > 0 ? courseW : worldW)' in SRC, 'v1.3: par must be pinned to courseW')
 strip_end = WW + 8 + 3 * 62 + 54
 check(strip_end == 518, 'v1.3: strip math (270 + 8 + 3*62 + 54 = 518)')

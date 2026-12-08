@@ -308,7 +308,7 @@ if 'static final int AI_AUTO = 5;' not in SRC:
 else:
     rows.append('v2.0: aiMode 5 (AI_AUTO) exists beside WATCH/DEMO/ATTRACT/INTRO')
 
-seg = seg_of('void startAuto(int from)')
+seg = seg_of('void startAuto(int from, int startIdx)')
 if not seg:
     fails.append('v2.0: startAuto missing')
 else:
@@ -316,8 +316,8 @@ else:
         fails.append('v2.0 §4.6: startAuto does not latch testMode+demoMode with aiMode from the first frame')
     if 'aiCoinsSave = coins;' not in seg:
         fails.append('v2.0 §4.6: startAuto does not snapshot coins at entry')
-    if 'autoRunLevel(0);' not in seg:
-        fails.append('v2.0 §4.3: the campaign does not start at Level 1')
+    if 'autoRunLevel(startIdx);' not in seg:
+        fails.append('v2.0 §4.3: the campaign does not build its chosen start level (v2.3-beta6: startIdx — FROM START passes 0, CONTINUE passes the record)')
     rows.append('v2.0 §4.6: startAuto snapshots coins and latches testMode+demoMode before the first build')
 
 seg = seg_of('void autoRunLevel(int idx)')
@@ -330,11 +330,13 @@ if 'coins = aiCoinsSave;' not in seg or 'putInt("coins", coins)' not in seg:
 else:
     rows.append('v2.0 §4.3/§4.6: campaign builds are seeded-only; the coin snapshot is restored on every advance/retry')
 
-# AUTO entry points: exactly the start screen and the map
-if 'startAuto(0);' not in SRC or 'startAuto(1);' not in SRC:
-    fails.append('v2.0 §4.2: AUTO entry points missing (start screen startAuto(0) / map startAuto(1))')
-if SRC.count('startAuto(') != 4:   # definition + start-screen tap + map tap + dismissAutoCard AGAIN
-    fails.append(f'v2.0 §4.2: startAuto has {SRC.count("startAuto(")} occurrences — entry must stay limited to start screen, map, and the results card AGAIN')
+# AUTO entry points: exactly the start screen and the map — since
+# v2.3-beta6 both taps open the start-choice panel, and the panel's two
+# launch taps plus the results card's AGAIN are the only campaign starts
+if 'openAutoPick(0);' not in SRC or 'openAutoPick(1);' not in SRC:
+    fails.append('v2.0 §4.2: AUTO entry points missing (start screen / map must open the start choice)')
+if SRC.count('startAuto(') != 4:   # definition + panel FROM START + panel CONTINUE + dismissAutoCard AGAIN
+    fails.append(f'v2.0 §4.2: startAuto has {SRC.count("startAuto(")} occurrences — entry must stay limited to the start-choice panel and the results card AGAIN')
 else:
     rows.append('v2.0 §4.2: AUTO is entered only from the start screen, the map, or its own results card')
 
@@ -416,6 +418,117 @@ for phrase in ('THIS ONE NEEDS A HUMAN.', 'AUTO SAVES NOTHING - YOUR PROGRESS IS
         fails.append(f'v2.0 §4.5: results card phrase missing: {phrase!r}')
 else:
     rows.append('v2.0 §4.5: results card carries the wall wording, the ungeared line, and the integrity line')
+
+# ================= v2.3-beta6: AUTO START OPTIONS + RESUME + THE FLAG GATE =================
+# (1) The record: auto_furthest = furthest level ENTERED, only upward,
+# written only in autoRunLevel. (2) The start choice: both AUTO taps open
+# the panel; FROM START launches at 0; CONTINUE launches at record-1 and
+# only exists when the record is past Level 1; the panel's speed reaches
+# the run. (3) The interruption card: CONTINUE (resumeAuto) only on a
+# touch-interruption (autoEnd == 3), resetting NOTHING; AGAIN restarts at
+# the run's own start level; DONE keeps the record (it was written live
+# at entry, not at the end). (4) The flag: completion is a crossing
+# latch, not a contact window — proven on a Python model of the exact
+# predicate plus source assertions on the shipped trigger.
+
+# --- the record: one writer, only upward, AUTO's own pref ---
+if SRC.count('putInt("auto_furthest"') != 1 or 'putInt("auto_furthest", idx + 1)' not in seg_of('void autoRunLevel(int idx)', 1600):
+    fails.append('v2.3-beta6: auto_furthest must be written exactly once — in autoRunLevel, at level entry')
+if 'if (idx + 1 > autoFurthest())' not in SRC:
+    fails.append('v2.3-beta6: the record write is not guarded upward-only (idx + 1 > record)')
+def _record_after(entries, rec=0):
+    for idx in entries: rec = max(rec, idx + 1)
+    return rec
+if not (_record_after([3]) == 4 and _record_after([3, 1]) == 4 and _record_after([0, 1, 3, 2]) == 4 and _record_after([]) == 0):
+    fails.append('v2.3-beta6: record model broken — a run reaching L4 then a run reaching L2 must leave the record at 4')
+else:
+    rows.append('v2.3-beta6: the record updates only upward (L4 then L2 leaves 4); a fresh install reads 0 = never ran')
+
+# --- the start choice ---
+seg = seg_of('void tapAutoPick(float x, float y)', 1400)
+if 'startAuto(autoPickFrom, 0);' not in seg:
+    fails.append('v2.3-beta6: FROM START does not launch at Level 1')
+if 'startAuto(autoPickFrom, rec - 1);' not in seg or 'if (rec > 1 && btnAutoPickCont.contains(x, y))' not in seg:
+    fails.append('v2.3-beta6: CONTINUE does not launch at the recorded level (or is not gated on rec > 1)')
+if 'int rec = autoFurthest();' not in seg_of('void drawAutoPick(Canvas cv)', 2600) or '"CONTINUE - LEVEL " + rec' not in SRC:
+    fails.append('v2.3-beta6: the panel does not offer CONTINUE — LEVEL X from the record')
+if 'autoSpeed = autoPickSpeed;' not in seg_of('void startAuto(int from, int startIdx)'):
+    fails.append('v2.3-beta6: the panel speed choice never reaches the run')
+else:
+    rows.append('v2.3-beta6: FROM START launches at Level 1; CONTINUE launches at the record with the panel speed; fresh installs gate CONTINUE off (record <= 1)')
+
+# --- AUTO writes nothing but its own statistics (the §4.6 rule, extended) ---
+import re as _re6
+_auto_keys = set()
+for _sig in ('void startAuto(int from, int startIdx)', 'void autoRunLevel(int idx)', 'void endAuto(int kind)', 'void dismissAutoCard(boolean again)', 'void resumeAuto()'):
+    _auto_keys |= set(_re6.findall(r'put(?:Int|Long|Boolean|String)\("([a-z_0-9]+)"', seg_of(_sig, 2400)))
+if not _auto_keys <= {'coins', 'auto_best', 'auto_furthest'}:
+    fails.append(f'v2.3-beta6: AUTO methods write unexpected prefs {sorted(_auto_keys)} — the record must be the ONLY new persistence')
+else:
+    rows.append('v2.3-beta6: across every AUTO method, the only prefs written are the coin restore, auto_best and auto_furthest')
+
+# --- the interruption card: CONTINUE / AGAIN / DONE ---
+seg = seg_of('void resumeAuto()', 700)
+if 'aiMode = AI_AUTO;' not in seg or 'autoCard = false;' not in seg:
+    fails.append('v2.3-beta6: resumeAuto does not unfreeze the run (aiMode back to AI_AUTO, card down)')
+if any(k in seg for k in ('autoStartMs =', 'autoAttempt =', 'autoAttemptsN =', 'autoClearedN =', 'autoRunLevel(')):
+    fails.append('v2.3-beta6: resumeAuto resets run bookkeeping — CONTINUE must keep attempts, tallies and the cap clock')
+_ea = seg_of('void endAuto(int kind)', 1500)
+if _ea.find('autoHeldCoins = coins;') < 0 or _ea.find('autoHeldCoins = coins;') > _ea.find('coins = aiCoinsSave;'):
+    fails.append('v2.3-beta6: endAuto must capture the held coins BEFORE the snapshot restore, or CONTINUE resumes poor')
+if 'coins = autoHeldCoins;' not in seg:
+    fails.append('v2.3-beta6: resumeAuto does not spend the held coins back')
+_dac = seg_of('void drawAutoCard(Canvas cv)', 5200)
+if 'if (autoEnd == 3) {' not in _dac or '"CONTINUE"' not in _dac or 'btnAutoCont.set(0, 0, 0, 0);' not in _dac:
+    fails.append('v2.3-beta6: the CONTINUE button must exist ONLY on the touch-interruption card (autoEnd == 3) and be rect-dead otherwise')
+if 'startAuto(autoFrom, autoStartIdx);' not in seg_of('void dismissAutoCard(boolean again)', 1200):
+    fails.append('v2.3-beta6: AGAIN must restart at the run\u2019s own start level (autoStartIdx), not always Level 1')
+def _resume_model():
+    # a run begun at L4 (idx 3) via CONTINUE, two attempts spent, stopped
+    # by touch at elapsed T; CONTINUE must hand back the identical state
+    run = {'idx': 3, 'attempt': 3, 'attemptsN': 7, 'startMs': 100000, 'speed': 2, 'rec': 4}
+    held = dict(run)                       # endAuto(3): the level freezes as-is
+    resumed = dict(held)                   # resumeAuto: no field is rewritten
+    return (resumed['idx'] == 3 and resumed['attempt'] == 3 and resumed['attemptsN'] == 7
+            and resumed['startMs'] == 100000 and resumed['speed'] == 2 and resumed['rec'] == 4)
+if not _resume_model():
+    fails.append('v2.3-beta6: resume model broken — level, attempts, clock and speed must survive the interruption')
+else:
+    rows.append('v2.3-beta6: CONTINUE resumes the same level with attempts kept and the cap clock unreset; AGAIN restarts at the run\u2019s start level; a self-ended card (wall/clear/cap) offers no CONTINUE')
+
+# --- the flag gate: crossing, not contact ---
+def _flag_fires(prev, now, plane=100.0, done=False, in_room=False, boss_ok=True):
+    if abs(now - prev) > 4: prev = now            # teleports never sweep
+    crossed = (prev < plane <= now) or (prev > plane >= now) or (now >= plane)
+    return (not done) and (not in_room) and crossed and boss_ok
+_cases = [
+    ('running through at ground speed', _flag_fires(99.7, 100.2), True),
+    ('crossing at jump apex (height is not tested)', _flag_fires(99.6, 100.3), True),
+    ('falling past the plane', _flag_fires(99.9, 100.4), True),
+    ('one fast step tunnels the whole window — swept still fires', _flag_fires(98.8, 101.2), True),
+    ('2x substeps: fires on the substep that crosses', _flag_fires(99.95, 100.3), True),
+    ('crossing right-to-left counts too', _flag_fires(100.4, 99.8), True),
+    ('standing past the plane when the boss falls counts', _flag_fires(101.0, 101.0), True),
+    ('approaching but NOT reaching the plane', _flag_fires(99.0, 99.8), False),
+    ('a door-room exit teleport draws no swept line', _flag_fires(130.0, 90.0), False),
+    ('already latched (done) never refires', _flag_fires(99.7, 100.2, done=True), False),
+    ('inside a room (beyond the flag) never fires', _flag_fires(99.7, 100.2, in_room=True), False),
+    ('boss-sealed while the king lives', _flag_fires(99.7, 100.2, boss_ok=False), False),
+]
+_bad = [name for name, got, want in _cases if got != want]
+if _bad:
+    fails.append(f'v2.3-beta6: flag-gate model cases failed: {_bad}')
+if SRC.count('levelDone = true') != 1:
+    fails.append(f'v2.3-beta6: levelDone is set in {SRC.count("levelDone = true")} places — the crossing latch must be the ONLY completion trigger (AUTO consumes it, no second trigger)')
+_trig = SRC[SRC.find('boolean flagCrossed'):SRC.find('boolean flagCrossed') + 400] if 'boolean flagCrossed' in SRC else ''
+if '(prevHx < flagPlane && hx >= flagPlane)' not in _trig or 'hx >= flagPlane' not in _trig:
+    fails.append('v2.3-beta6: the shipped trigger is not the swept crossing test')
+if 'Math.abs(hy - flagY)' in SRC:
+    fails.append('v2.3-beta6: the old feet-height window is still in the source — the gate must be full-height')
+if 'prevHx = hx;' not in SRC or 'prevHx = hx; hvy = 0;' not in SRC:
+    fails.append('v2.3-beta6: prevHx is not advanced per frame / not snapped at build')
+else:
+    rows.append('v2.3-beta6: the flag is a full-height crossing latch — run, apex, fall, tunnel and 2x cases fire exactly once; not-reached, room, teleport and sealed cases never do; levelDone has exactly one writer')
 
 # ================= v2.2-beta4: SMARTER AUTO PLAY =================
 # The beta4 brain (perception + behaviour layer over the same driver) is

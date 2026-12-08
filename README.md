@@ -2166,6 +2166,54 @@ read-only: its only state is view state, and it touches no gameplay
 code path. All nine harnesses pass (gen / ai / migration / enemy
 physics / gear / boot / editor / beatability / help).
 
+## v2.3-beta6 — AUTO CHOOSES ITS START, RESUMES ITS RUNS, AND THE FLAG IS A GATE (2026-12-08)
+
+Three changes, all from Jeff's couch sessions with the beta.
+
+**AUTO starts where you tell it to.** AUTO now keeps a durable
+record — the furthest level it has ever *entered*, its own statistic
+that unlocks nothing and touches no player progress — and tapping
+AUTO (start screen or map) opens a choice instead of launching:
+**FROM START** for the classic Level 1 campaign, or **CONTINUE —
+LEVEL X** to begin at the record with a fresh five attempts and play
+on to Level 20. The 1x/2x speed is picked on the same panel (the
+in-run chip still toggles it). The results card now reports
+**FURTHEST: LEVEL X** — and calls out a NEW RECORD when a run sets
+one. Before AUTO has ever passed Level 1, CONTINUE simply reads
+LEVEL 1, dimmed: there is nothing to continue yet.
+
+**A touched run is a paused run.** Touching the screen mid-campaign
+used to end it: DONE or AGAIN, nothing else. The interruption card
+now offers three ways out. **DONE** ends the run (the record keeps
+whatever it earned). **AGAIN** restarts the way that run began —
+from Level 1, or from the CONTINUE level it started at — with fresh
+attempts. And **CONTINUE** resumes *this* run: the level behind the
+card was only ever frozen, never rebuilt, so AUTO picks up mid-stride
+with the same level, the same attempt count, the same speed, the
+same boss — and the same 45-minute clock, which never reset. Only a
+touch-interruption offers CONTINUE; a run that ended itself (a wall,
+a clear, the time cap) has nothing left to resume, and its card says
+so by omission.
+
+**The flag is a gate now, not a doormat.** The old finish test was a
+contact window: the hero's centre within 1.9 cells of the pole *and
+his feet within 1.4 cells of the flag's base*. Jump the pole — feet
+high at the crossing — and nothing fired; fall past it, same; and
+once past the window there was no second chance, so a player toured
+the tail of the level and AUTO ran to the world edge and stalled.
+Completion is now a **crossing latch**: crossing the flag's vertical
+plane — the swept path between last frame and this one, so no speed
+can tunnel through it — at any height, in either direction, ends the
+level, exactly once. Door teleports and respawns draw no swept line,
+rooms beyond the flag still can't clear, and King Gear's flag stays
+sealed while he lives (a hero standing past it the moment he falls
+finishes on that frame). AUTO consumes the same latch — there is no
+second trigger to disagree with it. The flag itself grew into the
+role: a 13.5-cell pole, a glowing finial, a bigger banner waving in
+the zone's accent colour, and a lit marker pulsing on the ground at
+its base. You can see the goal from across the screen now — and you
+cannot run past it.
+
 ## v2.3-beta5 — THE FIRST BOSS'S ROOF IS GONE, AND FIRE IS A SUB-BOSS WEAPON (2026-12-08)
 
 Jeff fought Brambleback himself and found the stun broken: *"there
