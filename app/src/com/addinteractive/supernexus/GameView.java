@@ -120,7 +120,7 @@ import java.util.Set;
 public class GameView extends View {
     // ---------- screens ----------
     static final int S_LOAD = 0, S_MAP = 1, S_LEVEL = 2, S_EDIT = 3;
-    static final String BUILD_VERSION = "2.3-beta7";   // v2.2: shown in Settings + HELP > ABOUT (build.sh stamps the same string)
+    static final String BUILD_VERSION = "2.3-beta8";   // v2.2: shown in Settings + HELP > ABOUT (build.sh stamps the same string)
     int screen = S_LOAD;
     float loadT = 0f;   // v0.6: start-screen clock (was the load timer; the start screen no longer auto-advances)
     static final String[] TIPS = {
@@ -13403,6 +13403,10 @@ public class GameView extends View {
         dragMode = 0; armedLib = null; armedApp = null;
         edTool = ED_PLACE; pasteArmed = false; mqActive = false; fillActive = false; pinchActive = false;
         trayOpen = false; trayAnim = 0f;
+        // v2.3-beta8: the library always opens fresh — a FIND query or a
+        // deep tab left over from an earlier builder visit in the same
+        // session used to greet the next entry with an empty tray.
+        edCat = CAT_LAND; libQuery = ""; trayScroll = 0f; appTrayScroll = 0f;
         edCamX = 0f; edPanDir = 0; miniDrag = false;
         editorRebuild();
         screen = S_EDIT;
@@ -14004,9 +14008,18 @@ public class GameView extends View {
             edBtnTest.set(W * 0.45f + C * 0.5f, r2, W * 0.72f, r2 + bhh);
             edBtnWatch.set(W * 0.72f + C * 0.5f, r2, W - C * 0.6f, r2 + bhh);
         } else if (!trayOpen && edRoomMode) {
-            // v1.3: in ROOM mode with nothing selected, EXIT ROOM owns r1
-            tbRoom.set(C * 0.6f, r1, W * 0.45f, r1 + bhh);
-            edBtnLib.set(0, 0, 0, 0); edBtnTest.set(0, 0, 0, 0); edBtnWatch.set(0, 0, 0, 0);
+            // v1.3: in ROOM mode with nothing selected, EXIT ROOM owns r1.
+            // v2.3-beta8: LIBRARY/TEST/WATCH share r1 beside it (the same
+            // margins/gaps as the browse row) — beta7 zeroed all three
+            // here, and the tray is the only way to add objects to a
+            // room, so the builder's library vanished inside door rooms.
+            // The tray edits edObjs, which in ROOM mode IS the room's
+            // list; TEST/WATCH exit room mode first, as they always did.
+            float bwR = (W - C * 1.2f - 3 * C * 0.45f) / 4f;
+            tbRoom.set(C * 0.6f, r1, C * 0.6f + bwR, r1 + bhh);
+            edBtnLib.set(C * 0.6f + bwR + C * 0.45f, r1, C * 0.6f + bwR * 2 + C * 0.45f, r1 + bhh);
+            edBtnTest.set(C * 0.6f + bwR * 2 + C * 0.9f, r1, C * 0.6f + bwR * 3 + C * 0.9f, r1 + bhh);
+            edBtnWatch.set(C * 0.6f + bwR * 3 + C * 1.35f, r1, C * 0.6f + bwR * 4 + C * 1.35f, r1 + bhh);
             edBtnPaste.set(0, 0, 0, 0);
             edBtnSave.set(C * 0.6f, r2, W / 2f - C * 0.3f, r2 + bhh);
             edBtnExit.set(W / 2f + C * 0.3f, r2, W - C * 0.6f, r2 + bhh);

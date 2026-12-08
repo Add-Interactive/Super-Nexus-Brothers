@@ -2166,6 +2166,30 @@ read-only: its only state is view state, and it touches no gameplay
 code path. All nine harnesses pass (gen / ai / migration / enemy
 physics / gear / boot / editor / beatability / help).
 
+## v2.3-beta8 — THE BUILDER'S LIBRARY IS BACK (2026-12-08)
+
+One fix, from Jeff's phone: inside a door room, the level builder
+had **no library at all** — no button, no panel, no way to add a
+single object to the room you were building. The room layout had
+quietly switched the LIBRARY, TEST and WATCH buttons off (the room
+row belonged to EXIT ROOM alone), and since the library tray is the
+only way to put objects into a room, a room could be entered but
+never really built.
+
+Now the room row carries all four: **EXIT ROOM · + LIBRARY · TEST ·
+WATCH**, side by side, with SAVE and EXIT where they always were.
+The library you open inside a room edits that room's own objects —
+pick a door, step in, and build the room properly. And the library
+now **opens fresh every time you enter the builder**: first tab, no
+leftover search text, scrolled back to the start, instead of
+greeting you with whatever filter an earlier visit left behind.
+
+The guard against it ever happening again is in the editor's own
+test harness: it now walks every layout the builder deck can be in
+— tray closed, with nothing selected, one object selected, many
+selected, and room mode — and fails the build if any of them ever
+leaves the library (or TEST/WATCH) without a real button again.
+
 ## v2.3-beta7 — AUTO VS GALEHAWK: THE OLD PLAYS WIN THE SKY (2026-12-08)
 
 One change, from Jeff's phone: the auto player couldn't pass the
