@@ -2166,6 +2166,50 @@ read-only: its only state is view state, and it touches no gameplay
 code path. All nine harnesses pass (gen / ai / migration / enemy
 physics / gear / boot / editor / beatability / help).
 
+## v2.3-beta14 — AUTO THE EXPLORER (2026-12-08)
+
+Jeff: "Make the auto player smarter — seek items, and use the doors
+and tubes; also have it try and get the gear. Make it so users have
+a hard time stopping the auto now." That's the core loop of the
+game — you build a course to try to stop AUTO, AUTO tries to beat
+it anyway — so AUTO stops beelining for the flag and starts
+EXPLORING. It works in the campaign and in single-course AUTO
+alike (they share one brain):
+
+- **Doors are doors now.** When AUTO passes a door, it ducks
+  through, plays the room behind it — gear chests, shards, coins,
+  the room's own enemies and hazards — and comes back out to the
+  course and carries on to the flag.
+- **Tubes are routes.** An in-level warp tube pair is a shortcut
+  AUTO will ride when it leaps it forward. It never rides the same
+  pair in circles — a ride is remembered, and a goal that stops
+  producing progress is blacklisted for the attempt, same spirit as
+  the watchdog's zone bans. (The world-link tubes that jump between
+  levels are the one thing it won't take: they leave the course
+  entirely, and AUTO's job is the course in front of it.)
+- **Gear is worth hunting.** Room chests, the sky-vault chests, and
+  the chest a sub-boss drops when it falls are explicit goals now.
+  AUTO climbs the vaults the player's way — stands over the spring
+  pad, hops, drops onto it, and rides the bounce up the tower.
+- **What it earns, it keeps — for that run only.** Gear AUTO picks
+  up is equipped for the rest of the run: Spring Soles lift its
+  jumps on every later attempt and level, the Heart Tank starts it
+  a heart richer, the Coil pulls coins in. When the run ends, it's
+  gone. **Your save is never touched** — not by a coin, not by a
+  chest; the "AUTO saves nothing" rule stands exactly as before.
+- **Bait is still bait.** Loot floating over a pit with nothing
+  under it is never even selected — a prize has to stand somewhere
+  provable before AUTO spends a second on it. And a boss fight
+  still outranks everything: no detours while a boss is up, and the
+  drop is collected after the kill, as spoils.
+
+In the simulator the change is not subtle: the AUTO campaign that
+used to wall at L4 now clears L1–L6 and reaches L7, carrying four
+pieces of gear it hunted down on the way (the Soles from L2's room,
+the Lantern from L3's vault, Brambleback's Magnet Coil, the Heart
+Tank from L7's room). Your courses just got a much more determined
+opponent.
+
 ## v2.3-beta13 — BUILDER PRECISION PACK (2026-12-08)
 
 Jeff, mid-build: "Beside drag to move objects I need a pop-up menu

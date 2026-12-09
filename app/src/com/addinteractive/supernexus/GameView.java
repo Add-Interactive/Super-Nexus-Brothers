@@ -120,7 +120,7 @@ import java.util.Set;
 public class GameView extends View {
     // ---------- screens ----------
     static final int S_LOAD = 0, S_MAP = 1, S_LEVEL = 2, S_EDIT = 3;
-    static final String BUILD_VERSION = "2.3-beta13";   // v2.2: shown in Settings + HELP > ABOUT (build.sh stamps the same string)
+    static final String BUILD_VERSION = "2.3-beta14";   // v2.2: shown in Settings + HELP > ABOUT (build.sh stamps the same string)
     int screen = S_LOAD;
     float loadT = 0f;   // v0.6: start-screen clock (was the load timer; the start screen no longer auto-advances)
     static final String[] TIPS = {
@@ -456,6 +456,44 @@ public class GameView extends View {
     int aiEscapes = 0;
     float aiWaitWit = 0f; boolean aiWaitWitSet = false;       // deliberate-wait witness (this tick)
     float aiWaitWitPrev = 0f; boolean aiWaitWitPrevSet = false;   // (last tick)
+    // ---------- v2.3-beta14 EXPLORATION (AUTO THE EXPLORER) ----------
+    // Jeff's directive (2026-12-08 19:59): "Make the auto player
+    // smarter — seek items, and use the doors and tubes; also have it
+    // try and get the gear." A GOAL layer sits over the route brain:
+    // it picks a target worth a detour (a door's room, a gear chest, a
+    // shard, a tube shortcut), steers the SAME survival machinery
+    // toward it, claims the prize with the player's own ▲ interactions
+    // (aiClaimGoal), and hands control back. Goals are budgeted and
+    // blacklisted on failure; goal-directed motion feeds the watchdog
+    // a moving witness, so exploration can never loop an attempt away.
+    // What AUTO earns hunting is RUN gear (aiRunGear): equipped for
+    // this run only, never written to the player's save — the v2.0
+    // "AUTO saves nothing" discipline stands untouched.
+    final boolean[] aiRunGear = new boolean[8];
+    static final int AIG_NONE = 0, AIG_DOOR = 1, AIG_CHEST = 2, AIG_SHARD = 3, AIG_TUBE = 4, AIG_EXIT = 5;
+    int aiGoalKind = AIG_NONE;
+    Object aiGoalObj = null;            // the DoorR / ChestR / ShardR / TubeR being chased
+    float aiGoalX = 0f, aiGoalY = 0f;   // its claim point
+    float aiGoalT = 0f;                 // its time budget (s)
+    Plat aiGoalPlat = null;             // the ledge the detour layer was handed for this goal
+    final List<Object> aiGoalBan = new ArrayList<>();    // goals blacklisted for this attempt
+    final List<DoorR> aiDoorsDone = new ArrayList<>();   // doors whose rooms are explored this attempt
+    final List<TubeR> aiTubeMemo = new ArrayList<>();    // tubes ridden recently (paired with aiTubeMemoT)
+    final List<Float> aiTubeMemoT = new ArrayList<>();
+    float aiRoomT = 0f;                 // the room-visit budget while inRoom
+    boolean aiRoomExpired = false;      // the room budget ran out: leave, whatever is left
+    boolean aiRoomWasIn = false;        // inRoom last tick (entry / exit edges)
+    float aiMountT = 0f;                // vault-mount hop in flight: steering stays neutral so he drops onto the pad
+    void aiGoalClear() { aiGoalKind = AIG_NONE; aiGoalObj = null; aiGoalPlat = null; }
+    void aiGoalBanNow() {
+        if (aiGoalObj != null && !aiGoalBan.contains(aiGoalObj)) aiGoalBan.add(aiGoalObj);
+        aiGoalClear();
+    }
+    void aiExploreReset() {
+        aiGoalClear(); aiGoalBan.clear(); aiDoorsDone.clear();
+        aiTubeMemo.clear(); aiTubeMemoT.clear();
+        aiRoomT = 0f; aiRoomExpired = false; aiRoomWasIn = false;
+    }
     // ---------- v2.2-beta4 SMARTER AUTO PLAY ----------
     // Perception constants for the rewritten aiDecide (mirrored by
     // BrainNew in hidden_files/ai_sim.py; verify_ai.py asserts them and
@@ -1189,8 +1227,11 @@ public class GameView extends View {
      *  false in builder TEST/WATCH, DEMO, ATTRACT and INTRO (aiMode != 0)
      *  and in any testMode run — teasers show the game's true difficulty
      *  and customs earn nothing. Display code (the panel) reads gearOwned
-     *  directly; every EFFECT goes through here. */
-    boolean gearOn(int g) { return gearOwned[g] && aiMode == 0 && !testMode; }
+     *  directly; every EFFECT goes through here.
+     *  v2.3-beta14: an AUTO run (aiMode == AI_AUTO) reads aiRunGear
+     *  instead — the set AUTO itself earned during THIS run. The
+     *  player's gearOwned is never consulted and never written there. */
+    boolean gearOn(int g) { return aiMode == AI_AUTO ? aiRunGear[g] : gearOwned[g] && aiMode == 0 && !testMode; }   // one line: verify_gear's invariant regex pins this shape
     /** Earn a piece (Phases B-D call this from pickups/drops). Written
      *  with commit(), not apply(): gear is once-per-playthrough data —
      *  a crash after the banner must not un-earn it (§1.6). Phase B's
@@ -6639,7 +6680,7 @@ public class GameView extends View {
     void addChestR(float x, float y, int variant, int param) {
         ChestR c = new ChestR(); c.x = x; c.y = y;
         c.reward = Math.max(0, Math.min(3, variant)); c.param = param;
-        if (c.reward == 0 && param >= 0 && param < 8 && gearOwned[param]) c.opened = true;   // earned gear rests open
+        if (c.reward == 0 && param >= 0 && param < 8 && gearOwned[param] && aiMode != AI_AUTO) c.opened = true;   // earned gear rests open (v2.3-beta14: not in an AUTO run — the run's own set decides, and openChest banks it there)
         if (c.reward == 1 && !curCustom && curLevel >= 0 && param >= 0 && param < 4
                 && (shardMask[curLevel / 4] & (1 << param)) != 0) c.opened = true;   // found shard rests open
         if (c.reward == 2 && roomSparkTaken) c.opened = true;
@@ -6861,6 +6902,17 @@ public class GameView extends View {
             if (real && !curCustom && !gearOwned[g]) { grantGear(g); showToast(GEAR_NAMES[g] + " EARNED!"); if (inRoom) markRoomDone(curLevel, roomId); }
             else if (real && !curCustom) showToast("ALREADY EARNED - CHEST EMPTY");
             else if (real) { addCoins(15); showToast("+15 COINS (CUSTOM CHESTS PAY COINS)"); }
+            else if (aiMode == AI_AUTO) {
+                // v2.3-beta14: AUTO earns the gear for THIS RUN ONLY —
+                // aiRunGear, never prefs, never markRoomDone: the
+                // player's save is untouched by construction, and
+                // gearOn() reads the run set while the run lasts
+                if (!aiRunGear[g]) {
+                    aiRunGear[g] = true;
+                    if (g == G_AEGIS) aegisArmed = true;   // the §3.5 shield arms on pickup
+                    showToast(GEAR_NAMES[g] + " - AUTO'S FOR THIS RUN");
+                }
+            }
             else showToast("A GEAR CHEST! (TEST EARNS NOTHING)");
         } else if (c.reward == 1) {   // shard
             int bit = Math.max(0, Math.min(3, c.param));
@@ -6898,7 +6950,10 @@ public class GameView extends View {
     /** Per-frame Phase B world updates, called from updateLevel: shard
      *  pickups, chest bumps, the Enemy Arena wave machine, prompts. */
     void updateRooms(float dt) {
-        if (aiMode == 0) {
+        // v2.3-beta14: AUTO loots rooms too (shard touch + chest bumps) —
+        // collectShard / openChest already guard every prefs write
+        // behind `real`, so an AUTO room run banks run gear only
+        if (aiMode == 0 || aiMode == AI_AUTO) {
             for (ShardR s : shardRs) {
                 if (s.got) continue;
                 if (Math.abs((hx + 1.3f) - (s.x + 1f)) < 2.3f && hy > s.y - 6.4f && hy - heroTopH() < s.y - 0.2f) collectShard(s);
@@ -8889,6 +8944,7 @@ public class GameView extends View {
                 if (!aiDetourBan.contains(aiDetourPlat)) aiDetourBan.add(aiDetourPlat);
                 aiDetourPlat = null; aiDetourPw = null;
             }
+            if (aiGoalKind != AIG_NONE) aiGoalBanNow();   // v2.3-beta14: an escape abandons the goal that stalled
             aiLandX = -1f;
             aiEscapes++;
             aiEscapeT = 1.1f;
@@ -10042,6 +10098,203 @@ public class GameView extends View {
         }
         return false;
     }
+    // ================= v2.3-beta14: the EXPLORATION layer =================
+    /** A chest / shard is a fair goal only if it stands somewhere the
+     *  route machinery can put the hero: on course ground, on a plat,
+     *  or anywhere inside a room (rooms are walked, not flown). Bait
+     *  floating over a pit with nothing under it is never selected —
+     *  AUTO does not burn attempts on impossible loot. */
+    boolean aiLootReachable(float x, float y) {
+        if (inRoom) return true;
+        if (Math.abs(y - groundY) < 1.2f && segAt(x) != null) return true;
+        for (Plat pl : plats) if (Math.abs(pl.y - y) < 0.9f && x > pl.x - 1f && x < pl.x + pl.w + 1f) return true;
+        return false;
+    }
+    void aiSetGoal(int kind, Object obj, float x, float y, float budget) {
+        aiGoalKind = kind; aiGoalObj = obj; aiGoalX = x; aiGoalY = y; aiGoalT = budget; aiGoalPlat = null;
+    }
+    boolean aiTubeMemoLive(TubeR t) {
+        for (int i = 0; i < aiTubeMemo.size(); i++)
+            if ((aiTubeMemo.get(i) == t || (t.pair != null && aiTubeMemo.get(i) == t.pair)) && time < aiTubeMemoT.get(i)) return true;
+        return false;
+    }
+    void aiTubeRideMemo(TubeR t) {
+        aiTubeMemo.add(t); aiTubeMemoT.add(time + 25f);
+        if (t.pair != null) { aiTubeMemo.add(t.pair); aiTubeMemoT.add(time + 25f); }
+    }
+    /** The per-tick goal keeper (AUTO only, called from aiDecide):
+     *  room entry/exit edges, goal completion, budgets, blacklisting,
+     *  selection, and the watchdog witness. Boss fights freeze it —
+     *  aiDecide returns through aiBossDrive before ever calling here,
+     *  so a fight never drains a goal's budget. */
+    void aiExploreTick() {
+        float heroCx = hx + 1.3f;
+        if (inRoom && !aiRoomWasIn) { aiRoomT = 50f; aiRoomExpired = false; }   // a fresh room budget
+        if (!inRoom && aiRoomWasIn) aiRoomT = 0f;
+        aiRoomWasIn = inRoom;
+        if (doorFade > 0f || tubeFade > 0f) return;   // a transition is in flight; the world is frozen anyway
+        if (aiGoalKind != AIG_NONE) {
+            boolean done = false;
+            switch (aiGoalKind) {
+                case AIG_CHEST: done = ((ChestR) aiGoalObj).opened; break;
+                case AIG_SHARD: done = ((ShardR) aiGoalObj).got; break;
+                case AIG_DOOR: done = inRoom; break;
+                case AIG_EXIT: done = !inRoom; break;
+                case AIG_TUBE: {
+                    TubeR t = (TubeR) aiGoalObj;
+                    done = t.pair != null && Math.abs(heroCx - (t.pair.x + 1.5f)) < 4f && Math.abs(hy - t.pair.y) < 3.5f;
+                    break;
+                }
+            }
+            if (done) {
+                if (aiGoalKind == AIG_DOOR && aiGoalObj instanceof DoorR && !aiDoorsDone.contains(aiGoalObj))
+                    aiDoorsDone.add((DoorR) aiGoalObj);
+                if (aiGoalKind == AIG_TUBE) aiTubeRideMemo((TubeR) aiGoalObj);
+                aiGoalClear();
+                aiProgX = hx; aiProgY = hy; aiProgT = 0f;   // a prize banked is progress, like loot
+            } else if (aiGoalPlat != null && aiDetourBan.contains(aiGoalPlat)) {
+                aiGoalBanNow();   // the detour layer gave up on this goal's ledge: the goal is hopeless too
+            } else {
+                aiGoalT -= 0.1f;
+                if (aiGoalT <= 0f) aiGoalBanNow();
+            }
+        }
+        if (inRoom && aiRoomT > 0f) {
+            aiRoomT -= 0.1f;
+            if (aiRoomT <= 0f && !aiRoomExpired) {
+                aiRoomExpired = true;
+                if (aiGoalKind != AIG_NONE && aiGoalKind != AIG_EXIT) aiGoalBanNow();
+            }
+        }
+        if (aiMountT > 0f) aiMountT -= 0.1f;
+        if (aiGoalKind == AIG_NONE && hOnGround) aiExploreSelect(heroCx);
+        if (aiGoalKind != AIG_NONE) {
+            // goal-directed motion is the watchdog's witness: the
+            // distance to the goal changes while he closes on it, and
+            // stands still (timer running) when he is truly stuck
+            aiWaitWit = Math.abs(aiGoalX - heroCx) + Math.abs(aiGoalY - hy);
+            aiWaitWitSet = true;
+        }
+    }
+    /** Pick the next goal, in Jeff's priority: the gear first (a
+     *  sub-boss drop, a gear chest, a door whose room hides one), then
+     *  shards, then the small change, then a tube that leaps the route
+     *  forward. World-link tubes are NEVER goals: a world ride leaves
+     *  the course (and the campaign's order) entirely — AUTO's job is
+     *  the course in front of it. */
+    void aiExploreSelect(float heroCx) {
+        if (inRoom) {
+            // an Enemy Arena mid-waves owns the room (and the exit is
+            // locked behind its wall) — no goals until it clears.
+            // Room goals are scoped to the strip (x >= roomX0): the
+            // course's own prizes stay the course brain's business —
+            // an unscoped scan would march him out through the wall
+            // after a vault shard on the far side of the level.
+            if (arenaWave >= 1 && arenaWave <= 8) return;
+            if (!aiRoomExpired) {
+                ChestR bestC = null; float bd = 1e9f;
+                for (ChestR c : chests) {
+                    if (c.opened || c.x < roomX0 || aiGoalBan.contains(c)) continue;
+                    float d = Math.abs((c.x + 1.7f) - heroCx);
+                    if (d < bd) { bd = d; bestC = c; }
+                }
+                if (bestC != null) { aiSetGoal(AIG_CHEST, bestC, bestC.x + 1.7f, bestC.y, 20f); return; }
+                ShardR bestS = null; bd = 1e9f;
+                for (ShardR s : shardRs) {
+                    if (s.got || s.x < roomX0 || aiGoalBan.contains(s)) continue;
+                    float d = Math.abs((s.x + 1f) - heroCx);
+                    if (d < bd) { bd = d; bestS = s; }
+                }
+                if (bestS != null) { aiSetGoal(AIG_SHARD, bestS, bestS.x + 1f, bestS.y, 15f); return; }
+                if (aiDetourPlat != null) return;   // a heart detour in flight outranks leaving
+            }
+            for (DoorR d : doors) if (d.exit) { aiSetGoal(AIG_EXIT, d, d.x + 2.5f, d.y, 20f); return; }
+            return;
+        }
+        boolean bossLevel = boss.present;
+        if (bossLevel && !boss.dead) return;   // the approach and the fight own boss levels
+        // 1) GEAR: the drop on a dead sub-boss, or a gear chest in the open
+        ChestR bestC = null; float bd = 1e9f;
+        for (ChestR c : chests) {
+            if (c.opened || c.reward != 0 || aiGoalBan.contains(c)) continue;
+            float cxp = c.x + 1.7f, d = cxp - heroCx;
+            if (bossLevel) { if (d < -3f || d > 34f) continue; }
+            else if (d < -2f || d > 70f) continue;
+            if (!aiLootReachable(cxp, c.y)) continue;
+            if (Math.abs(d) < bd) { bd = Math.abs(d); bestC = c; }
+        }
+        if (bestC != null) { aiSetGoal(AIG_CHEST, bestC, bestC.x + 1.7f, bestC.y, 25f); return; }
+        if (bossLevel) return;   // boss levels: the drop is the only prize AUTO hunts
+        // 2) DOORS: rooms are where the gear lives
+        DoorR bestD = null; bd = 1e9f;
+        for (DoorR d : doors) {
+            if (d.exit || aiDoorsDone.contains(d) || aiGoalBan.contains(d)) continue;
+            float dxx = (d.x + 2.5f) - heroCx;
+            if (dxx < -2f || dxx > 42f) continue;
+            if (Math.abs(dxx) < bd) { bd = Math.abs(dxx); bestD = d; }
+        }
+        if (bestD != null) { aiSetGoal(AIG_DOOR, bestD, bestD.x + 2.5f, bestD.y, 25f); return; }
+        // 3) SHARDS: loose pickups and shard chests
+        ShardR bestS = null; bd = 1e9f;
+        for (ShardR s : shardRs) {
+            if (s.got || aiGoalBan.contains(s)) continue;
+            float sxp = s.x + 1f, d = sxp - heroCx;
+            if (d < -2f || d > 30f) continue;
+            if (!aiLootReachable(sxp, s.y)) continue;
+            if (Math.abs(d) < bd) { bd = Math.abs(d); bestS = s; }
+        }
+        if (bestS != null) { aiSetGoal(AIG_SHARD, bestS, bestS.x + 1f, bestS.y, 15f); return; }
+        bestC = null; bd = 1e9f;
+        for (ChestR c : chests) {
+            if (c.opened || c.reward == 0 || aiGoalBan.contains(c)) continue;
+            float cxp = c.x + 1.7f, d = cxp - heroCx;
+            float rng = c.reward == 1 ? 30f : 18f;   // shard chests outrank caches/stashes
+            if (d < -2f || d > rng) continue;
+            if (!aiLootReachable(cxp, c.y)) continue;
+            if (Math.abs(d) < bd) { bd = Math.abs(d); bestC = c; }
+        }
+        if (bestC != null) { aiSetGoal(AIG_CHEST, bestC, bestC.x + 1.7f, bestC.y, 20f); return; }
+        // 4) TUBES: an in-level pair that leaps the route forward
+        TubeR bestT = null; bd = 1e9f;
+        for (TubeR t : tubes) {
+            if (t.world || t.pair == null || t.veiled || tubeCdT > 0f) continue;
+            if (aiGoalBan.contains(t) || aiTubeMemoLive(t)) continue;
+            float dxx = (t.x + 1.5f) - heroCx;
+            if (dxx < -2f || dxx > 30f) continue;
+            if (t.pair.x < hx + 12f) continue;              // only a real leap forward
+            if (t.pair.x > flagX - 4f) continue;            // never past the flag
+            if (!aiLootReachable(t.pair.x + 1.5f, t.pair.y)) continue;   // the landing must be standable
+            if (Math.abs(dxx) < bd) { bd = Math.abs(dxx); bestT = t; }
+        }
+        if (bestT != null) { aiSetGoal(AIG_TUBE, bestT, bestT.x + 1.5f, bestT.y, 15f); return; }
+    }
+    /** v2.3-beta14: the AI's own ▲ — the player's exact interactions
+     *  (openChest / the door fade / the tube veil), scanned directly
+     *  because refreshPrompts is by design inert for the AI. Called
+     *  from the goal steering when the hero stands in the goal's
+     *  claim box (the refreshPrompts ranges). */
+    boolean aiClaimGoal() {
+        switch (aiGoalKind) {
+            case AIG_CHEST: {
+                ChestR c = (ChestR) aiGoalObj;
+                if (c.opened) return false;
+                openChest(c);
+                return true;
+            }
+            case AIG_DOOR: case AIG_EXIT: {
+                pendingDoor = (DoorR) aiGoalObj; doorFade = 0.45f; sfx(Snd.TAP);
+                return true;
+            }
+            case AIG_TUBE: {
+                TubeR t = (TubeR) aiGoalObj;
+                if (t.world || t.pair == null || t.veiled || tubeCdT > 0f) return false;
+                pendingTube = t; tubeFade = 0.8f; tubeSwapped = false; sfx(Snd.WHOOSH);
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** v2.2-beta4 SMARTER AUTO PLAY: a perception + behaviour layer over
      *  the same driver. aiDecide scans ahead of the hero (gaps, enemies,
      *  hazards, aids), then PLAYS the level: stomps or leaps enemies —
@@ -10062,6 +10315,7 @@ public class GameView extends View {
     void aiDecide() {
         aiWaitWitSet = false;   // v2.3-beta4: deliberate-wait witness, set by the waits below
         if (boss.present && boss.active && !boss.dead) { aiBossDrive(); return; }
+        if (aiMode == AI_AUTO) aiExploreTick();   // v2.3-beta14: the goal keeper (selection / budgets / witness)
         boolean goR = true, goL = false, jump = false, full = true, hold = false;
         float front = hx + 1.2f, heroCx = hx + 1.3f;
         if (hOnGround) {
@@ -10551,10 +10805,127 @@ public class GameView extends View {
                 } else if (aiStuckT > 3.2f) { goL = true; goR = false; }
                 else if (aiStuckT > 1.6f) { jump = true; full = false; }
             }
+            // ---------- EXPLORATION STEERING (v2.3-beta14) ----------
+            // Last word before the outputs, so survival always outranks
+            // greed: the claim itself, the walk BACK to a goal behind
+            // (the room's exit door, above all — with mirrored survival,
+            // because the route sections face right), and the hand-off
+            // of a ledge-riding prize to the detour machinery.
+            if (aiMode == AI_AUTO && aiGoalKind != AIG_NONE && doorFade <= 0f && tubeFade <= 0f) {
+                float gdx = aiGoalX - heroCx;
+                if (aiGoalKind == AIG_CHEST || aiGoalKind == AIG_DOOR || aiGoalKind == AIG_EXIT || aiGoalKind == AIG_TUBE) {
+                    if (Math.abs(gdx) <= 1.61f && Math.abs(hy - aiGoalY) < 2.6f && aiClaimGoal()) {
+                        goR = false; goL = false; jump = false; hold = true;   // the claim consumes the tick
+                    }
+                }
+                if (aiGoalKind != AIG_NONE && gdx < -1.2f) {
+                    // RETURN STEERING: walk back with mirrored survival —
+                    // hop what blocks the way back, time the vents, stomp
+                    // or leap what patrols into the path
+                    goR = false; goL = true; jump = false; hold = false; aiLandX = -1f;
+                    Enemy bf = null; float bfD = 1e9f;
+                    for (Enemy e : enemies) {
+                        if (e.state != 0 && e.state != 6) continue;
+                        if (Math.abs(e.feetY(time) - hy) > 3.2f) continue;
+                        float d = heroCx - (e.x + 2.2f);
+                        if (d > 0f && d < bfD) { bf = e; bfD = d; }
+                    }
+                    if (bf != null && bfD < 7.4f) {
+                        float ec = bf.x + 2.2f;
+                        boolean riskyB = bf.kind == EK_SPIKY || (bf.kind == EK_BOT && bf.state == 3) || bf.state == 6 || aiHurtNear(ec);
+                        boolean approachingB = (ec - heroCx) * bf.dir < 0f;
+                        if (bfD <= 2.6f && approachingB) { goL = false; goR = true; }   // point blank: reopen the jump window
+                        else if (!riskyB) { jump = true; full = true; aiLandX = ec; }   // stomp it on the way back
+                        else if (landingClear(bf.x - 11.5f, bf.x - 5.2f)) { jump = true; full = true; aiLandX = bf.x - 5f; }   // leap clean over
+                        else { goL = false; hold = true; aiWaitWit = bf.x; aiWaitWitSet = true; }   // wait the patrol out
+                    }
+                    if (!jump && !hold) {
+                        for (Haz hz : hazards) {
+                            if (hz.kind == 0 && Math.abs(hz.y - hy) <= 1.6f) {
+                                float dSp = heroCx - (hz.x + hz.w);
+                                if (dSp > 0f && dSp < 4.6f) {
+                                    if (landingClear(hz.x - 6.5f, hz.x - 0.5f)) {
+                                        if (dSp <= 3.4f) { jump = true; full = hz.w > 3; aiLandX = hz.x - 3f; }
+                                    } else if (dSp < 3.4f) { goL = false; hold = true; }
+                                }
+                            } else if (hz.kind == 1 && heroChar != CH_BOLT) {
+                                float vd = heroCx - (hz.x + 1.0f);
+                                if (vd > -2.2f && vd <= 7.5f) {   // the window covers the vent's own lip: a spike-edge hold can park him on it
+                                    float cyc = (time + hz.phase) % 2.6f;
+                                    if (cyc < 1.1f || cyc >= 1.95f) {   // flaming, or too late to clear (the forward rule's window)
+                                        hold = true; aiWaitWit = cyc; aiWaitWitSet = true;
+                                        if (vd < 3.4f) { goL = false; goR = true; }   // point blank: back off to the standoff, never hold on the vent's edge
+                                        else goL = false;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (!jump && !hold) {
+                        for (Solid s : solids) {
+                            float dS = heroCx - (s.x + 3f);
+                            if (dS > -1.0f && dS < 4.2f && hy > s.y - 0.4f && hy - 4.4f < s.y + 3f) {
+                                boolean stacked = false;
+                                for (Solid s2 : solids) if (s2.x == s.x && Math.abs(s2.y - (s.y - 3f)) < 0.1f) { stacked = true; break; }
+                                jump = true; full = stacked; break;
+                            }
+                        }
+                    }
+                    if (!jump && !hold && standPlat == null && Math.abs(hy - groundY) < 0.6f) {
+                        float[] segB = segAt(hx);
+                        if (segB != null && hx - segB[0] < 2.4f) {
+                            float prevEnd = -1f;
+                            for (float[] sg : groundSegs) if (sg[1] < segB[0] - 0.3f && sg[1] > prevEnd) prevEnd = sg[1];
+                            if (prevEnd > 0f && segB[0] - prevEnd <= aiBudget() + 1f) { jump = true; full = true; aiLandX = prevEnd - 1f; }
+                            else if (prevEnd > 0f) { goL = false; hold = true; }   // honestly too wide: never walk off backwards
+                        }
+                    }
+                } else if (aiGoalKind != AIG_NONE && (aiGoalKind == AIG_CHEST || aiGoalKind == AIG_SHARD)
+                        && standPlat == null && Math.abs(hy - groundY) < 0.6f && aiGoalY < groundY - 1.2f) {
+                    // VAULT MOUNT (v2.3-beta14): a prize beyond one jump's
+                    // rise that rides a spring tower. A spring only fires
+                    // when FALLEN onto — the hero walks straight over a
+                    // ground pad — so mount it the player's way: stand
+                    // over the pad, hop straight up, and drop back onto
+                    // it; the bounce (rise ~16) reaches the first tower
+                    // plat, and the ascent section chains the rest.
+                    // Overshoot walks back.
+                    boolean mounted = false;
+                    if (aiGoalY < groundY - 8f) {
+                        for (Spring sp : springs) {
+                            if (Math.abs(sp.y - groundY) > 0.6f) continue;
+                            boolean chain = false, top = false;
+                            for (Plat pl : plats) {
+                                if (pl.ghost || pl.cracked || pl.dyn != 0) continue;
+                                if (pl.y >= sp.y - 16.2f && pl.y < sp.y - 6f && pl.x >= sp.x - 4f && pl.x <= sp.x + 21f) chain = true;
+                                if (Math.abs(pl.y - aiGoalY) < 0.9f && pl.x >= sp.x - 2f && pl.x <= sp.x + 30f) top = true;
+                            }
+                            if (!chain || !top) continue;
+                            float rel = hx - sp.x;
+                            if (rel >= -0.6f && rel <= 1.0f) { jump = true; full = false; goR = false; goL = false; aiMountT = 0.9f; mounted = true; }
+                            else if (rel > 1.0f) { goL = true; goR = false; mounted = true; }   // past the mount point: walk back to it
+                            break;
+                        }
+                    }
+                    if (!mounted && aiGoalY > hy - 8.5f && aiDetourPlat == null) {
+                        // the prize rides a ledge ONE jump up: hand it to the
+                        // detour machinery (higher prizes are climbed by the
+                        // ascent / springboard sections on the way right, with
+                        // the goal simply keeping him walking toward them)
+                        for (Plat pl : plats) {
+                            if (Math.abs(pl.y - aiGoalY) < 0.9f && aiGoalX > pl.x - 1f && aiGoalX < pl.x + pl.w + 1f) {
+                                if (!aiDetourBan.contains(pl)) { aiDetourPlat = pl; aiDetourPw = null; aiDetourT = 6f; aiGoalPlat = pl; }
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
             if (hold) aiStuckT = 0f;   // a deliberate wait is not a stall
         } else {
             // ---- airborne: steer to the landing, spend the hero's answer ----
             goR = true;
+            if (aiMode == AI_AUTO && aiMountT > 0f) { goR = false; goL = false; }   // v2.3-beta14: the vault-mount drop falls straight onto the pad
             // the pound ends the moment the crack gives: aiPoundArm must
             // NOT stay latched through the fall, or ▼ re-engages the
             // pound on the exit spring's bounce and slams him back in
@@ -10594,6 +10965,10 @@ public class GameView extends View {
             if (aiDetourPlat != null && hvy > 0f && hy > aiDetourPlat.y - 0.5f) {
                 // v2.2-beta5: a loot detour in flight — aim for the ledge's middle
                 float d = (aiDetourPlat.x + aiDetourPlat.w / 2f) - (hx + 1.3f);
+                if (Math.abs(d) > 0.9f) { goR = d > 0; goL = d < 0; }
+            } else if (aiMode == AI_AUTO && aiGoalKind != AIG_NONE && aiGoalX < heroCx - 1.2f && hvy > 0f) {
+                // v2.3-beta14: a return flight — steer onto the goal behind
+                float d = aiGoalX - (hx + 1.3f);
                 if (Math.abs(d) > 0.9f) { goR = d > 0; goL = d < 0; }
             } else if (hvy > 0f) {
                 boolean leaping = aiLandX > 0f && aiLandX - (hx + 1.3f) > 3.5f;
@@ -10636,6 +11011,7 @@ public class GameView extends View {
         aiMode = 1; aiFails = 0; aiStuckT = 0f; aiLastX = hx;
         aiDeathPits.clear(); aiHurtSpots.clear();
         aiDetourBan.clear(); aiAscentBan.clear(); aiBanZones.clear(); aiLowRoute = false; aiAscentShiftPlat = null; aiAscentShiftBlock = null; aiProgX = -999f; aiProgT = 0f; aiEscapeT = 0f;   // v2.3-beta4: per-attempt blacklists + watchdog reset
+        aiExploreReset();   // v2.3-beta14: exploration state is per-attempt too
         screen = S_LEVEL;
         showToast("AUTO-PLAY: WATCHING YOUR LEVEL");
     }
@@ -10652,6 +11028,7 @@ public class GameView extends View {
         aiFails = 0; aiStuckT = 0f;
         aiDeathPits.clear(); aiHurtSpots.clear();
         aiDetourBan.clear(); aiAscentBan.clear(); aiBanZones.clear(); aiLowRoute = false; aiAscentShiftPlat = null; aiAscentShiftBlock = null; aiProgX = -999f; aiProgT = 0f; aiEscapeT = 0f;   // v2.3-beta4: per-attempt blacklists + watchdog reset
+        aiExploreReset();   // v2.3-beta14: exploration state is per-attempt too
         if (mode == 3) buildSeededRun(idx); else buildForPlay(idx);
         hearts = 3;
         testMode = true;         // no unlocks during a demo
@@ -10670,6 +11047,7 @@ public class GameView extends View {
         aiFails = 0; aiStuckT = 0f;
         aiDeathPits.clear(); aiHurtSpots.clear();
         aiDetourBan.clear(); aiAscentBan.clear(); aiBanZones.clear(); aiLowRoute = false; aiAscentShiftPlat = null; aiAscentShiftBlock = null; aiProgX = -999f; aiProgT = 0f; aiEscapeT = 0f;   // v2.3-beta4: per-attempt blacklists + watchdog reset
+        aiExploreReset();   // v2.3-beta14: exploration state is per-attempt too
         if (aiMode == 3) { buildSeededRun(nx); teaserVeil = 1f; }
         else buildForPlay(nx);
         hearts = 3;
@@ -10832,6 +11210,7 @@ public class GameView extends View {
         if (introActive) stopIntro();   // §4.2: from the start screen, AUTO replaces the cinematic cleanly
         resetForm();   // v2.3: a campaign starts SMALL like any fresh run (forms then persist level to level; a wipeout resets)
         aiCoinsSave = coins;
+        for (int i = 0; i < 8; i++) aiRunGear[i] = false;   // v2.3-beta14: a run starts un-geared; what it earns, it earns hunting
         aiMode = AI_AUTO; demoMode = true; testMode = true;
         autoAttempt = 1; autoClearedN = 0; autoDeathsN = 0; autoAttemptsN = 0; autoFlawlessN = 0;
         autoEnd = 0; autoWall = -1; autoSpeed = autoPickSpeed; autoCard = false;
@@ -10861,8 +11240,9 @@ public class GameView extends View {
         aiFails = 0; aiStuckT = 0f; aiThinkT = 0f; aiSampleT = 0f;
         aiDeathPits.clear(); aiHurtSpots.clear();
         aiDetourBan.clear(); aiAscentBan.clear(); aiBanZones.clear(); aiLowRoute = false; aiAscentShiftPlat = null; aiAscentShiftBlock = null; aiProgX = -999f; aiProgT = 0f; aiEscapeT = 0f;   // v2.3-beta4: per-attempt blacklists + watchdog reset
+        aiExploreReset();   // v2.3-beta14: exploration state is per-attempt too
         buildSeededRun(idx);
-        hearts = 3; testMode = true; demoMode = true;
+        hearts = runStartHearts();   // v2.3-beta14: the run's Heart Tank counts (gearOn reads aiRunGear under AI_AUTO) testMode = true; demoMode = true;
         aiLastX = hx;
     }
 
@@ -11108,6 +11488,7 @@ public class GameView extends View {
         if (introActive) stopIntro();   // a course run from the start screen's orbit replaces the cinematic cleanly, like the campaign
         resetForm();   // a fresh run starts SMALL, like any other
         aiCoinsSave = coins;
+        for (int i = 0; i < 8; i++) aiRunGear[i] = false;   // v2.3-beta14: a run starts un-geared; what it earns, it earns hunting
         aiMode = AI_AUTO; demoMode = true; testMode = true;
         autoCustom = true;
         autoCourseIdx = idx; autoCourseHero = hero; autoReturn = returnTo; autoFromBuffer = fromBuffer;
@@ -11156,6 +11537,7 @@ public class GameView extends View {
         aiFails = 0; aiStuckT = 0f; aiThinkT = 0f; aiSampleT = 0f;
         aiDeathPits.clear(); aiHurtSpots.clear();
         aiDetourBan.clear(); aiAscentBan.clear(); aiBanZones.clear(); aiLowRoute = false; aiAscentShiftPlat = null; aiAscentShiftBlock = null; aiProgX = -999f; aiProgT = 0f; aiEscapeT = 0f;
+        aiExploreReset();   // v2.3-beta14: exploration state is per-attempt too
         if (autoFromBuffer) {
             srcRooms = autoCourseRooms;
             runMeta = autoCourseMeta;
@@ -11164,7 +11546,7 @@ public class GameView extends View {
         } else {
             buildSeededRun(autoCourseIdx);   // heroChar resolves to autoCourseHero inside — autoCustom is live
         }
-        hearts = 3; testMode = true; demoMode = true;
+        hearts = runStartHearts();   // v2.3-beta14: the run's Heart Tank counts (gearOn reads aiRunGear under AI_AUTO) testMode = true; demoMode = true;
         aiLastX = hx;
     }
 
@@ -12032,7 +12414,7 @@ public class GameView extends View {
             c.y = groundY; c.reward = 0;
             c.param = boss.cfg == BOSS_BRAMBLE ? G_MAGNET : boss.cfg == BOSS_VOLT ? G_AEGIS
                     : boss.cfg == BOSS_GALE ? G_FEATHER : G_CHARM;   // v1.6: Phase D's drops (§2.3/§2.4)
-            c.opened = gearOwned[c.param];
+            c.opened = gearOwned[c.param] && aiMode != AI_AUTO;   // v2.3-beta14: in an AUTO run the drop is claimable for run gear
             chests.add(c);
         }
         showToast(BOSS_NAME[boss.cfg] + " IS DOWN! THE GATE IS OPEN!");
@@ -16450,7 +16832,7 @@ public class GameView extends View {
         "B:The red BUILD button on the map opens the full level editor: every object, stamps, doors with rooms behind them, TEST FROM HERE playtesting, and MB1. level codes to share what you make. Press VERIFY and the game studies your level the way its own AI sees it - THE MAP SAYS whether it can be beaten, and lists what is stranded. Work-in-progress autosaves to a draft, so a dead battery never eats your build.",
         "H:AUTO CAMPAIGN",
         "B:AUTO, on the start screen or the map, plays the whole campaign itself: 20 levels in order, each with its designed hero, all five bosses fought for real. Two rules, printed on its results card: AUTO SAVES NOTHING - your progress is untouched - and AUTO NEVER SKIPS: if a level burns all 5 attempts, the run stops there and the card says THIS ONE NEEDS A HUMAN. Starting AUTO asks how (v2.3-beta6): FROM START runs the whole campaign from Level 1, or CONTINUE starts at the furthest level AUTO has ever reached - a fresh five attempts there - and plays on to Level 20. AUTO keeps that furthest-level record between runs; it is AUTO's own statistic, not your progress, and it unlocks nothing. The 1x / 2x speed is picked on the same panel, and the chip in the run still toggles it live.",
-        "B:HOW AUTO PLAYS (v2.2-beta5): it watches the level ahead and plays it properly - it jumps pits at the edge, stomps the enemies it can land on, leaps the ones it must never touch (Spiky, a paused Gear-Bot) or waits for their patrol to pass, times fire vents and saws to their off-beat, and rides ferries and spring pads across pits too wide to jump. Each hero uses their own trick: Leo hovers, Vex air-dashes, Nando double-jumps, Nova climbs, Gearbeard pounds through cracked floors. It also COLLECTS as it goes: coin lines and power-ups on ledges it can reach and leave safely, and a bump for every Nexus block on the route - but no coin is worth a life, so loot guarded by an enemy or hanging over a pit is left behind. And it FIGHTS THE BOSSES by their own mechanics: it camps the arena perch and drops on Brambleback only when he wilts, throws a shell into Voltclaw's overcharge to short him out, baits Galehawk into the mast, stays on the brass grates while the Forgemaster burns, and against King Gear it lives by the core - gold takes shells only, flared takes stomps, dark takes nothing, and nobody stands on the floor when the Core Slam falls. If a pit is honestly too wide and there is no ride, AUTO stops at the edge instead of walking off - and waiting patiently never costs it an attempt. And if it ever gets stuck chasing something it cannot reach, it gives up on that spot, backs off, and takes the low road - it never loops forever. Touch anything mid-run and AUTO pauses on its card with three ways out: DONE ends the run, AGAIN restarts it the way it began, and CONTINUE picks the very same run back up exactly where it froze - same level, same attempt, same clock, boss and all.",
+        "B:HOW AUTO PLAYS (v2.3-beta14): it watches the level ahead and plays it properly - it jumps pits at the edge, stomps the enemies it can land on, leaps the ones it must never touch (Spiky, a paused Gear-Bot) or waits for their patrol to pass, times fire vents and saws to their off-beat, and rides ferries and spring pads across pits too wide to jump. Each hero uses their own trick: Leo hovers, Vex air-dashes, Nando double-jumps, Nova climbs, Gearbeard pounds through cracked floors. It also COLLECTS as it goes: coin lines and power-ups on ledges it can reach and leave safely, and a bump for every Nexus block on the route - but no coin is worth a life, so loot guarded by an enemy or hanging over a pit is left behind. And now it EXPLORES: it ducks through doors to loot the rooms behind them and comes back out, rides warp tubes that leap it forward along the course, and hunts the GEAR - the chests in the rooms, the chests in the sky vaults, and the chest a sub-boss drops when it falls. Gear AUTO earns is its own for that run only: Spring Soles lift its jumps for the rest of the run, the Heart Tank starts every later attempt a heart richer, the Coil pulls coins in - and your save is never touched, not by a coin, not by a chest. Loot floating over a pit with nothing under it is bait, and AUTO leaves bait alone; a prize it cannot reach after an honest try is given up on, never chased forever. And it FIGHTS THE BOSSES by their own mechanics: it camps the arena perch and drops on Brambleback only when he wilts, throws a shell into Voltclaw's overcharge to short him out, baits Galehawk into the mast, stays on the brass grates while the Forgemaster burns, and against King Gear it lives by the core - gold takes shells only, flared takes stomps, dark takes nothing, and nobody stands on the floor when the Core Slam falls. If a pit is honestly too wide and there is no ride, AUTO stops at the edge instead of walking off - and waiting patiently never costs it an attempt. And if it ever gets stuck chasing something it cannot reach, it gives up on that spot, backs off, and takes the low road - it never loops forever. Touch anything mid-run and AUTO pauses on its card with three ways out: DONE ends the run, AGAIN restarts it the way it began, and CONTINUE picks the very same run back up exactly where it froze - same level, same attempt, same clock, boss and all.",
         "H:UPDATES COLD-BOOT",
         "B:Every update is a cold boot: a new version always opens on the loading screen and waits for your START tap. Only the 'where was I standing' snapshot is discarded - levels, stars, coins, gear and shards are never touched. On the same version there is no load screen: your home stays exactly where you left it.",
         "H:IT IS ALSO YOUR HOME SCREEN",

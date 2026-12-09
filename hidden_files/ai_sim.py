@@ -11,8 +11,11 @@ Simplifications (documented, all conservative — they can only make the sim
 HARDER or neutral vs the phone): Nexus blocks ARE placed (v2.3-beta4: the
 genWide draw replay below — java.util.Random through the style/coin/block
 draws, with the beta4 clearance rule; legacy_blocks() replays the pre-beta4
-rule for the stall fixture), no doors / tubes / chests / shards (AUTO never
-uses them), no boss FIGHTS
+rule for the stall fixture). v2.3-beta14: doors / tubes / chests / shards
+ARE modelled for the NEW brain's exploration layer (rooms ported from
+authorRoom; the Enemy Arena wave machine is NOT ported — arena rooms
+carry their authored geometry only, so L18's Anchor chest never spawns
+here), and boss FIGHTS
 (the boss driver aiBossDrive is unchanged by beta4 — a boss level's course
 counts as traversed when the hero reaches the arena gate), groundY fixed at
 37 cells (rows 44; only relative geometry matters), dt = 1/60.
@@ -29,6 +32,7 @@ EK_WALKER, EK_SPEEDER, EK_HOPPER, EK_WINGED, EK_CHARGER, EK_SPIKY, EK_BOT = rang
 GK_DOUBLE, GK_HOVER, GK_DASH, GK_CLIMB, GK_POUND = range(5)
 HOVER_MAX = 2.2
 PW_STAR, PW_HEART, PW_BERRY, PW_BLOOM = 0, 1, 2, 3   # v2.3: bloom joins the kinds
+G_MAGNET, G_SOLES, G_LANTERN, G_TANK, G_AEGIS, G_FEATHER, G_CHARM, G_ANCHOR = range(8)   # v2.3-beta14 gear indices
 
 DES_RUNS = [
     [24, 26, 24, 26, 24, 26, 24, 26], [26, 24, 22, 24, 22, 24, 22, 20], [28, 24, 22, 24, 22, 24, 22, 22], [47, 44, 41, 52, 38],
@@ -88,6 +92,70 @@ class Haz:
     def __init__(s, kind, x, y, w, phase=0.0, bossHz=0):
         s.kind, s.x, s.y, s.w, s.phase, s.bossHz = kind, x, y, w, phase, bossHz
 
+# ---------------- v2.3-beta14: exploration objects ----------------
+class DoorS:
+    __slots__ = ('x', 'y', 'room_id', 'is_exit')
+    def __init__(s, x, y, room_id, is_exit):
+        s.x, s.y, s.room_id, s.is_exit = x, y, room_id, is_exit
+class ChestS:
+    __slots__ = ('x', 'y', 'reward', 'param', 'opened')
+    def __init__(s, x, y, reward, param):
+        s.x, s.y, s.reward, s.param, s.opened = x, y, reward, param, False
+class ShardS:
+    __slots__ = ('x', 'y', 'bit', 'got')
+    def __init__(s, x, y, bit):
+        s.x, s.y, s.bit, s.got = x, y, bit, False
+class TubeS:
+    __slots__ = ('x', 'y', 'variant', 'world', 'pair', 'veiled')
+    def __init__(s, x, y, variant, world=False, veiled=False):
+        s.x, s.y, s.variant, s.world, s.veiled = x, y, variant, world, veiled
+        s.pair = None
+
+# authorRoom ports (room-local coords, x 0..54; the shell — ground
+# 0..54, ceiling plat at GY-24, wall solids at 0 and 51, exit door at
+# local 3 — is added by Sim.enter_room). Item kinds: plat (x, y, w),
+# spikes (x, w), vent (x), saw (x, y), shard (x, y, bit), chest
+# (x, y, reward, param), spring (x), enemy (x, y, kind, rng),
+# coin (x, y), tube (x, variant).
+ROOMS = {
+ 1: [('spikes', 20, 16),
+     ('plat', 16, GY - 5, 7), ('plat', 24, GY - 10, 7), ('plat', 31, GY - 15, 7), ('plat', 38, GY - 19.5, 10),
+     ('shard', 27, GY - 10, 2), ('chest', 41, GY - 19.5, 0, G_SOLES), ('spring', 44),
+     ('enemy', 47, GY, EK_WALKER, 2),
+     ('coin', 18, GY - 6.5), ('coin', 20, GY - 6.5), ('coin', 22, GY - 6.5),
+     ('coin', 33, GY - 16.5), ('coin', 35, GY - 16.5), ('coin', 37, GY - 16.5),
+     ('coin', 41, GY - 21), ('coin', 43, GY - 21), ('coin', 45, GY - 21)],
+ 6: [('vent', 16), ('vent', 30), ('vent', 42),
+     ('spikes', 22, 6), ('spikes', 36, 5), ('saw', 24, GY - 4.5),
+     ('plat', 20, GY - 5.5, 6), ('plat', 34, GY - 5.5, 6),
+     ('shard', 37, GY - 5.5, 2), ('enemy', 26, GY, EK_WALKER, 3),
+     ('chest', 47, GY, 0, G_TANK),
+     ('coin', 21, GY - 7), ('coin', 23, GY - 7), ('coin', 25, GY - 7),
+     ('coin', 43, GY - 2.5), ('coin', 45, GY - 2.5), ('coin', 47, GY - 2.5)],
+ 9: [('enemy', 20, GY, EK_WALKER, 5), ('enemy', 34, GY, EK_WALKER, 5),
+     ('plat', 24, GY - 5, 8), ('plat', 36, GY - 10, 8), ('plat', 24, GY - 15, 8),
+     ('enemy', 39, GY - 10, EK_SPIKY, 1.5), ('spring', 46),
+     ('chest', 27, GY - 15, 1, 2), ('chest', 47, GY, 3, 30),
+     ('coin', 26, GY - 6.5), ('coin', 28, GY - 6.5), ('coin', 30, GY - 6.5),
+     ('coin', 26, GY - 16.5), ('coin', 28, GY - 16.5), ('coin', 30, GY - 16.5)],
+ 13: [('plat', 20, GY - 6, 8), ('plat', 34, GY - 6, 8),
+      ('coin', 25, GY - 8), ('coin', 27, GY - 8), ('coin', 29, GY - 8)],
+ 17: [('plat', 18, GY - 6, 7), ('plat', 30, GY - 9, 7), ('plat', 40, GY - 6, 7),
+      ('coin', 31, GY - 11), ('coin', 33, GY - 11), ('coin', 35, GY - 11),
+      ('tube', 46, 10)],
+}
+
+def pair_tubes(w):
+    for t in w.tubes:
+        t.pair = None
+        if t.world: continue
+        best = None; bd = 1e18
+        for o in w.tubes:
+            if o is t or o.world or o.variant != t.variant: continue
+            d = abs(o.x - t.x)
+            if d < bd: bd = d; best = o
+        t.pair = best
+
 class World:
     def __init__(s):
         s.segs = []; s.plats = []; s.solids = []; s.springs = []   # springs: (x, y)
@@ -99,6 +167,8 @@ class World:
         s.boss = None                                              # boss spec dict (v2.2-beta5)
         s.bossGateX = None
         s.flagX = WW - 5.5
+        # v2.3-beta14: exploration objects (authorSecrets / authorTubes ports)
+        s.doors = []; s.tubes = []; s.chests = []; s.shards = []
 
 # ---------------- bosses (v2.2-beta5: updateBoss port) ----------------
 # BOSS_CFG rows mirror GameView exactly: maxHp, bodyW, bodyH, drawH,
@@ -457,6 +527,42 @@ def build_level(idx, blocks='new'):
         w.powers.append([kinds[i], px, py, False])
     if blocks == 'new': place_blocks(w, idx)          # v2.3-beta4 clearance rule
     elif blocks == 'legacy': place_blocks(w, idx, legacy=True)
+    # ---- v2.3-beta14: secrets (authorSecrets / authorTubes ports) ----
+    # Added AFTER place_blocks on purpose: the genWide draw replay above
+    # must see exactly the world it has always seen (the vault plats are
+    # already accounted in _coin_draws), so beta13's block placement —
+    # and every baseline built on it — is bit-identical. L3's veiled W0
+    # end is carried inert (world tubes are never AUTO goals, so its
+    # crack-cover plat geometry is not modelled).
+    if idx in (1, 6, 9, 13, 17):
+        w.doors.append(DoorS(12.0, GY, 0, False))
+    _seeds, _style, _vault = _gen_tables()
+    if idx in _vault:
+        sx = float(_vault[idx])
+        bit = {1: 0, 2: 1, 4: 0, 6: 1, 8: 0, 10: 1, 12: 0, 14: 1, 16: 0, 18: 1}[idx]
+        w.springs.append((sx, GY))
+        w.plats.append(Plat(sx - 1, GY - 11.5, 8))
+        w.plats.append(Plat(sx + 6, GY - 16.5, 8))
+        w.plats.append(Plat(sx + 13, GY - 21, 12))
+        w.coins.append([sx + 1.5, GY - 6, False])
+        w.coins.append([sx + 1.5, GY - 11, False])
+        w.coins.append([sx + 1.5, GY - 15.5, False])
+        w.shards.append(ShardS(sx + 18, GY - 21, bit))
+    if idx == 2:
+        w.chests.append(ChestS(248.5, GY - 21, 0, G_LANTERN))
+        w.tubes.append(TubeS(106.0, GY, 8, world=True, veiled=True))
+    if idx == 4: w.tubes += [TubeS(40.0, GY, 0), TubeS(100.0, GY, 0)]
+    if idx == 5: w.tubes.append(TubeS(196.0, GY, 9, world=True))
+    if idx == 8: w.tubes.append(TubeS(104.0, GY - 15, 10, world=True))
+    if idx == 10:
+        w.tubes += [TubeS(36.0, GY, 0), TubeS(70.0, GY, 0), TubeS(244.0, GY - 21, 8, world=True)]
+    if idx == 14: w.tubes.append(TubeS(130.0, GY, 9, world=True))
+    if idx == 18: w.tubes += [TubeS(36.0, GY, 0), TubeS(180.0, GY, 0)]
+    if idx == 19: w.shards.append(ShardS(239.0, GY - 13, 3))
+    if idx in (3, 7): w.shards.append(ShardS(segs[3][0] + 71, GY - 6.8, 3))
+    if idx == 11: w.shards.append(ShardS(segs[3][0] + 33, GY - 6.8, 3))
+    if idx == 15: w.shards.append(ShardS(segs[3][0] + 29, GY - 6.8, 3))
+    pair_tubes(w)
     return w
 
 # ---------------- v2.3-beta4: genWide draw replay (Nexus blocks) ----------------
@@ -635,7 +741,7 @@ class Sim:
     enemy contacts -> flag. Deaths are recorded, not fatal to the object:
     pitFall / heroHurt respawn exactly as the game does; hearts == 0 ends
     the attempt (wipeout)."""
-    def __init__(s, idx, brain_factory, hero=None, world=None):
+    def __init__(s, idx, brain_factory, hero=None, world=None, gear=None):
         s.idx = idx
         s.w = world if world is not None else build_level(idx)
         s.hero = design_char(idx) if hero is None else hero
@@ -644,7 +750,8 @@ class Sim:
         s.time = 0.0
         s.hx, s.hy, s.hvx, s.hvy = 5.0, GY, 0.0, 0.0
         s.prevHy = GY; s.prevHx = 5.0; s.onGround = True; s.standPlat = None
-        s.hearts = 3; s.heartsLost = 0
+        s.gear = set(gear) if gear else set()   # v2.3-beta14: the run's earned set
+        s.hearts = 4 if G_TANK in s.gear else 3; s.heartsLost = 0
         s.padL = s.padR = s.padD = s.padBDown = False
         s.jumpHeld = False; s.jumpBufT = 0.0; s.jumpAge = 9.0; s.jumpCut = True
         s.coyoteT = 0.0; s.djUsed = False; s.airDashUsed = False; s.hoverT = HOVER_MAX
@@ -667,6 +774,11 @@ class Sim:
         s.vineHits = 0; s.flareHits = 0; s.bossContactHits = 0; s.waveHits = 0
         s.boss = None; s.bossShots = []; s.bossWaves = []
         s.aiFails = 0; s.deathPits = []; s.hurtSpots = []; s.stuckT = 0.0
+        # v2.3-beta14: exploration state (rooms / tubes / counters)
+        s.in_room = False; s.room_id = -1; s.room_x0 = 0.0
+        s.room_return = (5.0, GY); s.room_base = None
+        s.tube_cd = 0.0; s.room_spark_taken = False
+        s.doorsUsed = 0; s.tubesUsed = 0; s.chestsOpened = 0; s.shardsGot = 0
         if s.w.boss is not None:
             s._init_boss()
 
@@ -720,6 +832,69 @@ class Sim:
         for sg in s.w.segs:
             if sg[0] - 0.3 <= x <= sg[1] + 0.3: return sg
         return None
+    # ---------- v2.3-beta14: rooms / tubes / chests (GameView ports) ----------
+    def enter_room(s, door):
+        s.room_id = door.room_id
+        s.room_x0 = WW + 8.0 + door.room_id * 62.0
+        s.room_return = (s.hx, s.hy)
+        off = s.room_x0
+        w = s.w
+        s.room_base = {k: len(getattr(w, k)) for k in
+                       ('segs', 'plats', 'solids', 'springs', 'hazards', 'enemies',
+                        'coins', 'chests', 'shards', 'doors', 'tubes', 'powers')}
+        w.segs.append([off, off + 54.0])
+        w.plats.append(Plat(off, GY - 24, 54))
+        for i in range(8):
+            w.solids.append((off, GY - 3.0 * (i + 1)))
+            w.solids.append((off + 51, GY - 3.0 * (i + 1)))
+        w.doors.append(DoorS(off + 3, GY, door.room_id, True))
+        for it in ROOMS.get(s.idx, []):
+            k = it[0]
+            if k == 'plat': w.plats.append(Plat(off + it[1], it[2], it[3]))
+            elif k == 'spikes': w.hazards.append(Haz(0, off + it[1], GY, it[2], ((off + it[1]) * 0.7) % 2.6))
+            elif k == 'vent': w.hazards.append(Haz(1, off + it[1], GY, 2, ((off + it[1]) * 0.7) % 2.6))
+            elif k == 'saw': w.hazards.append(Haz(2, off + it[1], it[2], 6, 0.0))
+            elif k == 'shard': w.shards.append(ShardS(off + it[1], it[2], it[3]))
+            elif k == 'chest': w.chests.append(ChestS(off + it[1], it[2], it[3], it[4]))
+            elif k == 'spring': w.springs.append((off + it[1], GY))
+            elif k == 'enemy': w.enemies.append(make_enemy(off + it[1], it[2], it[3], it[4], LV_SPEED[s.idx], w))
+            elif k == 'coin': w.coins.append([off + it[1], it[2], False])
+            elif k == 'tube': w.tubes.append(TubeS(off + it[1], GY, it[2], world=True))
+        pair_tubes(w)
+        s.in_room = True
+        s.hx, s.hy = off + 12.5, GY
+        s.hvx = s.hvy = 0.0; s.onGround = True; s.standPlat = None
+        s.lastSafeX, s.lastSafeY = s.hx, s.hy
+        s.room_spark_taken = False
+        s.doorsUsed += 1
+    def exit_room(s):
+        w = s.w
+        for k, n in s.room_base.items(): del getattr(w, k)[n:]
+        pair_tubes(w)
+        s.in_room = False; s.room_id = -1
+        s.hx, s.hy = s.room_return
+        s.hvx = s.hvy = 0.0; s.onGround = True; s.standPlat = None
+        s.lastSafeX, s.lastSafeY = s.hx, s.hy
+        s.doorsUsed += 1
+    def claim_door(s, door):
+        if door.is_exit: s.exit_room()
+        else: s.enter_room(door)
+    def claim_tube(s, t):
+        pr = t.pair
+        s.hx, s.hy = pr.x + 0.2, pr.y
+        s.hvx = 0.0; s.hvy = 0.0; s.onGround = True; s.standPlat = None
+        s.lastSafeX, s.lastSafeY = s.hx, s.hy
+        s.tube_cd = 1.0
+        s.tubesUsed += 1
+    def open_chest(s, c):
+        c.opened = True; s.chestsOpened += 1
+        if c.reward == 0: s.gear.add(c.param)          # run gear only — no save exists here to touch
+        elif c.reward == 1: s.shardsGot += 1
+        elif c.reward == 2:
+            if not s.room_spark_taken:
+                s.room_spark_taken = True
+                s.w.powers.append([PW_STAR, c.x + 1.7, c.y, False])
+        elif c.reward == 3: s.coinsGot += c.param
     def next_seg_start(s, afterX):
         best = WW
         for sg in s.w.segs:
@@ -1146,6 +1321,11 @@ class Sim:
         for i in range(n):   # the fountain lands as pickups (visual arc not modelled)
             s.w.coins.append([b.cx() - 1 + (i - (n - 1) / 2.0) * 2.2, GY - 1.4, False])
         s.wilt_vines()
+        if b.cfg != 0:   # v2.3-beta14: the sub-boss drop (bossDie port)
+            param = {BOSS_BRAMBLE: G_MAGNET, BOSS_VOLT: G_AEGIS,
+                     BOSS_GALE: G_FEATHER, BOSS_FORGE: G_CHARM}[b.cfg]
+            cxp = max(b.arenaX0, min(b.arenaX1 + b.bodyW - 3.4, b.cx() - 1.7))
+            s.w.chests.append(ChestS(cxp, GY, 0, param))
         s.events.append(('boss_down', b.cfg))
     def wilt_vines(s):
         s.w.hazards = [hz for hz in s.w.hazards if hz.kind != 4]
@@ -1509,7 +1689,8 @@ class Sim:
                 s.hvx = max(-25.0, min(25.0, s.hvx))
         s.hx += s.hvx * dt
         if s.hx < 1.5: s.hx = 1.5; s.hvx = max(0.0, s.hvx)
-        if s.hx > WW - 2.5: s.hx = WW - 2.5; s.hvx = min(0.0, s.hvx)
+        _lim = (s.room_x0 + 51.5) if s.in_room else WW - 2.5   # v2.3-beta14: room strips live past WW
+        if s.hx > _lim: s.hx = _lim; s.hvx = min(0.0, s.hvx)
         s.jumpAge += dt
         if s.jumpBufT > 0: s.jumpBufT -= dt
         if s.dashCdT > 0: s.dashCdT -= dt
@@ -1518,7 +1699,7 @@ class Sim:
         elif s.coyoteT > 0: s.coyoteT -= dt
         if s.jumpBufT > 0 and (s.onGround or s.coyoteT > 0):
             s.jumpBufT = 0; s.coyoteT = 0
-            s.hvy = -30.0; s.onGround = False; s.jumpCut = False; s.jumpAge = 0.0   # v2.3 jump -27 -> -30
+            s.hvy = -31.8 if G_SOLES in s.gear else -30.0; s.onGround = False; s.jumpCut = False; s.jumpAge = 0.0   # v2.3 jump -27 -> -30 (v2.3-beta14: run-gear Soles -31.8)
         elif s.jumpBufT > 0 and s.hero == CH_PAX and not s.djUsed and not s.onGround and not s.climbing:
             s.jumpBufT = 0; s.djUsed = True
             s.hvy = -24.0; s.hvx *= 0.50; s.jumpCut = False; s.jumpAge = 0.0   # v2.3 double jump -23/x0.55 -> -24/x0.50
@@ -1609,7 +1790,7 @@ class Sim:
                     pushL = s.hx - (r[0] - 1.3); pushR = (r[2] + 1.3) - s.hx
                     if pushL < pushR: s.hx = r[0] - 1.3; s.hvx = min(0.0, s.hvx)
                     else: s.hx = r[2] + 1.3; s.hvx = max(0.0, s.hvx)
-        s.hx = max(1.5, min(WW - 2.5, s.hx))
+        s.hx = max(1.5, min((s.room_x0 + 51.5) if s.in_room else WW - 2.5, s.hx))   # v2.3-beta14: room-aware
         if s.onGround and s.standPlat is None and s.over_ground(s.hx):
             s.safeClock += dt
             if s.safeClock >= 0.5:
@@ -1711,6 +1892,7 @@ class Sim:
         if s.invT > 0: s.invT -= dt
         if s.starT > 0: s.starT -= dt
         if s.fireCdT > 0: s.fireCdT -= dt
+        if s.tube_cd > 0: s.tube_cd -= dt   # v2.3-beta14
         for pl in s.w.plats:
             if pl.dyn in (1, 2):
                 off = (ping01(s.time * 0.14 + pl.phase) - 0.5) * 12.0
@@ -1738,6 +1920,12 @@ class Sim:
             elif pw[0] == PW_BLOOM: s.big = True; s.fire = True   # v2.3: grow + fire
             elif not s.big: s.big = True                          # v2.3: berry grows the form
             else: s.coinsGot += 5                                 # berry while BIG pays coins
+        if getattr(s.brain, 'EXPLORES', False):   # v2.3-beta14: shard touch (updateRooms port)
+            for sh in s.w.shards:
+                if sh.got: continue
+                if abs((s.hx + 1.3) - (sh.x + 1)) < 2.3 and s.hy > sh.y - 6.4 \
+                        and s.hy - (4.6 if s.big else 3.1) < sh.y - 0.2:
+                    sh.got = True; s.shardsGot += 1
         s.check_hazards()
         if s.done: return
         s.check_flare()
@@ -1755,7 +1943,7 @@ class Sim:
             s.update_waves(dt)
             if s.done: return
         s.maxX = max(s.maxX, s.hx)
-        if s.boss is None and s.w.bossGateX is not None and s.hx >= s.w.bossGateX:
+        if not s.in_room and s.boss is None and s.w.bossGateX is not None and s.hx >= s.w.bossGateX:
             s.reachedBoss = True; s.done = True; return
         # v2.3-beta6: CROSSING, not contact (the updateLevel port) — the
         # old window (hx within 1.9 of flagX+1 AND feet within 1.4 of the
@@ -1766,12 +1954,12 @@ class Sim:
         if abs(s.hx - s.prevHx) > 4: s.prevHx = s.hx
         _plane = s.w.flagX + 1
         _crossed = (s.prevHx < _plane <= s.hx) or (s.prevHx > _plane >= s.hx) or (s.hx >= _plane)
-        if _crossed:
+        if _crossed and not s.in_room:   # v2.3-beta14: room strips live past the flag plane
             if s.boss is None or s.boss.dead:   # the flag is boss-sealed while he lives
                 s.cleared = True; s.done = True
 
-def run_attempt(idx, brain_factory, hero=None, world=None, max_seconds=180):
-    sim = Sim(idx, brain_factory, hero=hero, world=world)
+def run_attempt(idx, brain_factory, hero=None, world=None, max_seconds=180, gear=None):
+    sim = Sim(idx, brain_factory, hero=hero, world=world, gear=gear)
     steps = int(max_seconds / DT)
     for _ in range(steps):
         sim.step()
@@ -2088,6 +2276,17 @@ class BrainNew(BrainBase):
         s.escapeT = 0.0
         s.escapes = 0
         s.waitWit = None; s.waitWitPrev = None   # deliberate-wait witness value
+        # v2.3-beta14 EXPLORATION state (GameView aiExplore* mirror).
+        # legacy replays the pre-beta4 brain: no exploration at all.
+        s.EXPLORES = not legacy
+        s.goalKind = None; s.goalObj = None   # 'door'/'exit'/'chest'/'shard'/'tube'
+        s.goalX = 0.0; s.goalY = 0.0; s.goalT = 0.0
+        s.goalPlat = None                     # the ledge handed to the detour layer
+        s.goalBan = []                        # goals blacklisted for this attempt
+        s.doorsDone = []                      # doors whose rooms are explored
+        s.tubeMemo = []                       # (tube, expiry) rides, pair-wide
+        s.roomT = 0.0; s.roomExpired = False; s.roomWasIn = False
+        s.mountT = 0.0   # vault-mount hop in flight: steering stays neutral
 
     def block_threat(s, x0, x1, refY=None):
         """A Nexus block whose bump span intersects [x0, x1] at the
@@ -2157,16 +2356,167 @@ class BrainNew(BrainBase):
             if s.detourPlat is not None:
                 if s.detourPlat not in s.detourBan: s.detourBan.append(s.detourPlat)
                 s.detourPlat = None; s.detourPw = None
+            if s.goalKind is not None: s.goal_ban_now()   # v2.3-beta14: an escape abandons the goal that stalled
             s.landX = None
             s.escapes += 1
             s.escapeT = 1.1
             s.progT = 0.0
             if g.onGround: g.press_jump(); s.holdFull = True
+    # ---------- v2.3-beta14 EXPLORATION (GameView aiExplore* ports) ----------
+    def loot_reachable(s, x, y):
+        g = s.g
+        if g.in_room: return True
+        if abs(y - GY) < 1.2 and g.seg_at(x) is not None: return True
+        for pl in g.w.plats:
+            if abs(pl.y - y) < 0.9 and pl.x - 1 < x < pl.x + pl.w + 1: return True
+        return False
+    def set_goal(s, kind, obj, x, y, budget):
+        s.goalKind, s.goalObj, s.goalX, s.goalY, s.goalT = kind, obj, x, y, budget
+        s.goalPlat = None
+    def goal_clear(s):
+        s.goalKind = None; s.goalObj = None; s.goalPlat = None
+    def goal_ban_now(s):
+        if s.goalObj is not None and not any(b is s.goalObj for b in s.goalBan):
+            s.goalBan.append(s.goalObj)
+        s.goal_clear()
+    def tube_memo_live(s, t):
+        g = s.g
+        return any((m is t or (t.pair is not None and m is t.pair)) and g.time < mt
+                   for (m, mt) in s.tubeMemo)
+    def explore_tick(s):
+        g = s.g
+        heroCx = g.hx + 1.3
+        if g.in_room and not s.roomWasIn: s.roomT = 50.0; s.roomExpired = False
+        if not g.in_room and s.roomWasIn: s.roomT = 0.0
+        s.roomWasIn = g.in_room
+        if s.goalKind is not None:
+            done = False
+            if s.goalKind == 'chest': done = s.goalObj.opened
+            elif s.goalKind == 'shard': done = s.goalObj.got
+            elif s.goalKind == 'door': done = g.in_room
+            elif s.goalKind == 'exit': done = not g.in_room
+            elif s.goalKind == 'tube':
+                t = s.goalObj
+                done = t.pair is not None and abs(heroCx - (t.pair.x + 1.5)) < 4 and abs(g.hy - t.pair.y) < 3.5
+            if done:
+                if s.goalKind == 'door' and not any(d is s.goalObj for d in s.doorsDone):
+                    s.doorsDone.append(s.goalObj)
+                if s.goalKind == 'tube':
+                    s.tubeMemo.append((s.goalObj, g.time + 25.0))
+                    if s.goalObj.pair is not None: s.tubeMemo.append((s.goalObj.pair, g.time + 25.0))
+                s.goal_clear()
+                s.progX, s.progY, s.progT = g.hx, g.hy, 0.0
+            elif s.goalPlat is not None and any(b is s.goalPlat for b in s.detourBan):
+                s.goal_ban_now()
+            else:
+                s.goalT -= 0.1
+                if s.goalT <= 0: s.goal_ban_now()
+        if s.mountT > 0: s.mountT -= 0.1
+        if g.in_room and s.roomT > 0:
+            s.roomT -= 0.1
+            if s.roomT <= 0 and not s.roomExpired:
+                s.roomExpired = True
+                if s.goalKind is not None and s.goalKind != 'exit': s.goal_ban_now()
+        if s.goalKind is None and g.onGround: s.explore_select(heroCx)
+        if s.goalKind is not None:
+            s.waitWit = abs(s.goalX - heroCx) + abs(s.goalY - g.hy)
+    def explore_select(s, heroCx):
+        g = s.g
+        if g.in_room:
+            # (the sim ports no arena wave machine: L14/L18 rooms are
+            # quiet, so no arena suppression is needed here)
+            if not s.roomExpired:
+                bestC = None; bd = 1e9
+                for c in g.w.chests:
+                    if c.opened or c.x < g.room_x0 or any(b is c for b in s.goalBan): continue
+                    d = abs((c.x + 1.7) - heroCx)
+                    if d < bd: bd = d; bestC = c
+                if bestC is not None:
+                    s.set_goal('chest', bestC, bestC.x + 1.7, bestC.y, 20.0); return
+                bestS = None; bd = 1e9
+                for sh in g.w.shards:
+                    if sh.got or sh.x < g.room_x0 or any(b is sh for b in s.goalBan): continue
+                    d = abs((sh.x + 1) - heroCx)
+                    if d < bd: bd = d; bestS = sh
+                if bestS is not None:
+                    s.set_goal('shard', bestS, bestS.x + 1, bestS.y, 15.0); return
+                if s.detourPlat is not None: return
+            for d in g.w.doors:
+                if d.is_exit:
+                    s.set_goal('exit', d, d.x + 2.5, d.y, 20.0); return
+            return
+        bossLevel = g.boss is not None
+        if bossLevel and not g.boss.dead: return
+        bestC = None; bd = 1e9
+        for c in g.w.chests:
+            if c.opened or c.reward != 0 or any(b is c for b in s.goalBan): continue
+            cxp = c.x + 1.7; d = cxp - heroCx
+            if bossLevel:
+                if d < -3 or d > 34: continue
+            elif d < -2 or d > 70: continue
+            if not s.loot_reachable(cxp, c.y): continue
+            if abs(d) < bd: bd = abs(d); bestC = c
+        if bestC is not None:
+            s.set_goal('chest', bestC, bestC.x + 1.7, bestC.y, 25.0); return
+        if bossLevel: return
+        bestD = None; bd = 1e9
+        for d in g.w.doors:
+            if d.is_exit or any(b is d for b in s.doorsDone) or any(b is d for b in s.goalBan): continue
+            dxx = (d.x + 2.5) - heroCx
+            if dxx < -2 or dxx > 42: continue
+            if abs(dxx) < bd: bd = abs(dxx); bestD = d
+        if bestD is not None:
+            s.set_goal('door', bestD, bestD.x + 2.5, bestD.y, 25.0); return
+        bestS = None; bd = 1e9
+        for sh in g.w.shards:
+            if sh.got or any(b is sh for b in s.goalBan): continue
+            sxp = sh.x + 1; d = sxp - heroCx
+            if d < -2 or d > 30: continue
+            if not s.loot_reachable(sxp, sh.y): continue
+            if abs(d) < bd: bd = abs(d); bestS = sh
+        if bestS is not None:
+            s.set_goal('shard', bestS, bestS.x + 1, bestS.y, 15.0); return
+        bestC = None; bd = 1e9
+        for c in g.w.chests:
+            if c.opened or c.reward == 0 or any(b is c for b in s.goalBan): continue
+            cxp = c.x + 1.7; d = cxp - heroCx
+            rng = 30.0 if c.reward == 1 else 18.0
+            if d < -2 or d > rng: continue
+            if not s.loot_reachable(cxp, c.y): continue
+            if abs(d) < bd: bd = abs(d); bestC = c
+        if bestC is not None:
+            s.set_goal('chest', bestC, bestC.x + 1.7, bestC.y, 20.0); return
+        bestT = None; bd = 1e9
+        for t in g.w.tubes:
+            if t.world or t.pair is None or t.veiled or g.tube_cd > 0: continue
+            if any(b is t for b in s.goalBan) or s.tube_memo_live(t): continue
+            dxx = (t.x + 1.5) - heroCx
+            if dxx < -2 or dxx > 30: continue
+            if t.pair.x < g.hx + 12: continue
+            if t.pair.x > g.w.flagX - 4: continue
+            if not s.loot_reachable(t.pair.x + 1.5, t.pair.y): continue
+            if abs(dxx) < bd: bd = abs(dxx); bestT = t
+        if bestT is not None:
+            s.set_goal('tube', bestT, bestT.x + 1.5, bestT.y, 15.0); return
+    def claim_goal(s):
+        g = s.g
+        if s.goalKind == 'chest':
+            if s.goalObj.opened: return False
+            g.open_chest(s.goalObj); return True
+        if s.goalKind in ('door', 'exit'):
+            g.claim_door(s.goalObj); return True
+        if s.goalKind == 'tube':
+            t = s.goalObj
+            if t.world or t.pair is None or t.veiled or g.tube_cd > 0: return False
+            g.claim_tube(t); return True
+        return False
+
     def decide(s):
         g = s.g
         if g.boss is not None and g.boss.active and not g.boss.dead:
             s.decide_boss(); return
         s.waitWit = None    # v2.3-beta4: deliberate-wait witness, set below
+        if s.EXPLORES: s.explore_tick()   # v2.3-beta14: the goal keeper
         goR, goL, jump, full = True, False, False, True
         hold = False        # deliberate wait: patrol / vent window / ferry
         front = g.hx + 1.2
@@ -2631,11 +2981,100 @@ class BrainNew(BrainBase):
                     goL = True; goR = False
                 elif g.stuckT > 1.6:
                     jump = True; full = False
+            # ---------- EXPLORATION STEERING (v2.3-beta14) ----------
+            if s.EXPLORES and s.goalKind is not None:
+                gdx = s.goalX - heroCx
+                if s.goalKind in ('chest', 'door', 'exit', 'tube'):
+                    if abs(gdx) <= 1.61 and abs(g.hy - s.goalY) < 2.6 and s.claim_goal():
+                        goR = False; goL = False; jump = False; hold = True
+                if s.goalKind is not None and gdx < -1.2:
+                    # RETURN STEERING: walk back with mirrored survival
+                    goR = False; goL = True; jump = False; hold = False; s.landX = None
+                    bf = None; bfD = 1e9
+                    for e in g.w.enemies:
+                        if e.state not in (0, 6): continue
+                        if abs(e.feetY(g.time) - g.hy) > 3.2: continue
+                        d = heroCx - (e.x + 2.2)
+                        if 0 < d < bfD: bf, bfD = e, d
+                    if bf is not None and bfD < 7.4:
+                        ec = bf.x + 2.2
+                        riskyB = bf.kind == EK_SPIKY or (bf.kind == EK_BOT and bf.state == 3) \
+                            or bf.state == 6 or s.hurt_near(ec)
+                        approachingB = (ec - heroCx) * bf.dir < 0
+                        if bfD <= 2.6 and approachingB:
+                            goL = False; goR = True
+                        elif not riskyB:
+                            jump = True; full = True; s.landX = ec
+                        elif s.landing_clear(bf.x - 11.5, bf.x - 5.2):
+                            jump = True; full = True; s.landX = bf.x - 5.0
+                        else:
+                            goL = False; hold = True; s.waitWit = bf.x
+                    if not jump and not hold:
+                        for hz in g.w.hazards:
+                            if hz.kind == 0 and abs(hz.y - g.hy) <= 1.6:
+                                dSp = heroCx - (hz.x + hz.w)
+                                if 0 < dSp < 4.6:
+                                    if s.landing_clear(hz.x - 6.5, hz.x - 0.5):
+                                        if dSp <= 3.4: jump = True; full = hz.w > 3; s.landX = hz.x - 3.0
+                                    elif dSp < 3.4: goL = False; hold = True
+                            elif hz.kind == 1 and g.hero != CH_BOLT:
+                                vd = heroCx - (hz.x + 1.0)
+                                if -2.2 < vd <= 7.5:   # the window covers the vent's own lip
+                                    cyc = (g.time + hz.phase) % 2.6
+                                    if cyc < 1.1 or cyc >= 1.95:   # flaming, or too late to clear
+                                        hold = True; s.waitWit = cyc
+                                        if vd < 3.4: goL = False; goR = True   # point blank: back off to the standoff
+                                        else: goL = False
+                    if not jump and not hold:
+                        for (sx, sy) in g.w.solids:
+                            dS = heroCx - (sx + 3)
+                            if -1.0 < dS < 4.2 and g.hy > sy - 0.4 and g.hy - 4.4 < sy + 3:
+                                stacked = any(s2x == sx and abs(s2y - (sy - 3)) < 0.1
+                                              for (s2x, s2y) in g.w.solids)
+                                jump = True; full = stacked; break
+                    if not jump and not hold and g.standPlat is None and abs(g.hy - GY) < 0.6:
+                        segB = g.seg_at(g.hx)
+                        if segB is not None and g.hx - segB[0] < 2.4:
+                            prevEnd = -1.0
+                            for sg in g.w.segs:
+                                if sg[1] < segB[0] - 0.3 and sg[1] > prevEnd: prevEnd = sg[1]
+                            if prevEnd > 0 and segB[0] - prevEnd <= AI_BUDGET[g.hero] + 1.0:
+                                jump = True; full = True; s.landX = prevEnd - 1.0
+                            elif prevEnd > 0: goL = False; hold = True
+                elif s.goalKind in ('chest', 'shard') and g.standPlat is None \
+                        and abs(g.hy - GY) < 0.6 and s.goalY < GY - 1.2:
+                    # VAULT MOUNT (v2.3-beta14): stand over the pad, hop
+                    # straight up, drop back onto it — a spring only
+                    # fires when fallen onto
+                    mounted = False
+                    if s.goalY < GY - 8:
+                        for (sx, sy) in g.w.springs:
+                            if abs(sy - GY) > 0.6: continue
+                            chain = False; top = False
+                            for pl in g.w.plats:
+                                if pl.ghost or pl.cracked or pl.dyn != 0: continue
+                                if sy - 16.2 <= pl.y < sy - 6 and sx - 4 <= pl.x <= sx + 21: chain = True
+                                if abs(pl.y - s.goalY) < 0.9 and sx - 2 <= pl.x <= sx + 30: top = True
+                            if not chain or not top: continue
+                            rel = g.hx - sx
+                            if -0.6 <= rel <= 1.0:
+                                jump = True; full = False; goR = False; goL = False; mounted = True
+                                s.mountT = 0.9
+                            elif rel > 1.0:
+                                goL = True; goR = False; mounted = True   # past the mount point: walk back
+                            break
+                    if not mounted and s.goalY > g.hy - 8.5 and s.detourPlat is None:
+                        for pl in g.w.plats:
+                            if abs(pl.y - s.goalY) < 0.9 and pl.x - 1 < s.goalX < pl.x + pl.w + 1:
+                                if not any(b is pl for b in s.detourBan):
+                                    s.detourPlat = pl; s.detourPw = None; s.detourT = 6.0; s.goalPlat = pl
+                                break
             if hold:
                 g.stuckT = 0.0    # a deliberate wait is not a stall
         else:
             # ---------- AIRBORNE: steer to the landing, spend the hero's answer ----------
             goR = True
+            if s.EXPLORES and s.mountT > 0: goR = False; goL = False   # v2.3-beta14: the mount drop falls straight
             # the pound ends the moment the crack gives: aiPoundArm must NOT
             # stay latched through the fall, or ▼ re-engages the pound on
             # the exit spring's bounce and slams him back into the pit
@@ -2675,6 +3114,10 @@ class BrainNew(BrainBase):
             if s.detourPlat is not None and g.hvy > 0 and g.hy > s.detourPlat.y - 0.5:
                 # v2.2-beta5: a loot detour in flight — aim for the ledge's middle
                 d = (s.detourPlat.x + s.detourPlat.w / 2) - (g.hx + 1.3)
+                if abs(d) > 0.9: goR = d > 0; goL = d < 0
+            elif s.EXPLORES and s.goalKind is not None and s.goalX < heroCx - 1.2 and g.hvy > 0:
+                # v2.3-beta14: a return flight — steer onto the goal behind
+                d = s.goalX - (g.hx + 1.3)
                 if abs(d) > 0.9: goR = d > 0; goL = d < 0
             elif g.hvy > 0:
                 leaping = s.landX is not None and s.landX - (g.hx + 1.3) > 3.5
@@ -3628,14 +4071,19 @@ def run_campaign(brain_factory, max_seconds_per_attempt=240):
     report dict."""
     rep = {'cleared': [], 'traversed': [], 'wall': None, 'deaths': {'pit': 0, 'enemy': 0, 'hazard': 0},
            'attempts': 0, 'kills': 0, 'per_level': [], 'boss': {},
-           'coins': 0, 'powers': 0, 'blocks': 0}
+           'coins': 0, 'powers': 0, 'blocks': 0,
+           'gear': [], 'doors': 0, 'tubes': 0, 'chests': 0, 'shards': 0}   # v2.3-beta14: exploration report
+    gear = set()   # v2.3-beta14: the run's earned set, threaded across attempts AND levels
     for idx in range(20):
         ok = False; lvlDeaths = {'pit': 0, 'enemy': 0, 'hazard': 0}
         cap = 420 if idx in BOSS_LEVELS else max_seconds_per_attempt
         bestBossHp = None
         for attempt in range(5):
             rep['attempts'] += 1
-            sim = run_attempt(idx, brain_factory, max_seconds=cap)
+            sim = run_attempt(idx, brain_factory, max_seconds=cap, gear=gear)
+            gear |= sim.gear
+            rep['doors'] += sim.doorsUsed; rep['tubes'] += sim.tubesUsed
+            rep['chests'] += sim.chestsOpened; rep['shards'] += sim.shardsGot
             for k in rep['deaths']: rep['deaths'][k] += sim.deaths[k]; lvlDeaths[k] += sim.deaths[k]
             rep['kills'] += sim.kills
             rep['coins'] += sim.coinsGot; rep['powers'] += sim.powersGot
@@ -3650,6 +4098,7 @@ def run_campaign(brain_factory, max_seconds_per_attempt=240):
                 break   # timed out in sim: count as a wall (honest)
         if idx in BOSS_LEVELS:
             rep['boss'][idx + 1] = {'dead': ok, 'bestHp': bestBossHp}
+        rep['gear'] = sorted(gear)
         rep['per_level'].append((idx + 1, ok, lvlDeaths))
         if ok:
             rep['cleared'].append(idx + 1)

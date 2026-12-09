@@ -1132,20 +1132,19 @@ _b5 = _sim.run_campaign(_sim.BrainNew)
 # attempt lands 2 hits before the fight ends — the same one-cycle
 # phase margin as the Voltclaw checks. Cleared/wall/collection bars
 # are unchanged.
-if not (_b5['cleared'] == [1, 2, 3] and _b5['wall'] == 4
+# v2.3-beta14: the assert is a SUBSET bar now — L1-L3 still fall,
+# Brambleback's best is still <= 3 (he now DIES: best 0), the
+# collection floors still hold — but the wall is no longer L4: the
+# explorer's run gear (Spring Soles from L2's room, the Lantern from
+# L3's vault) carries the campaign through L4-L6 to a wall at L7.
+# That is the beta14 change working as designed, not drift: the
+# beta14 section below pins the new shape exactly.
+if not (_b5['cleared'][:3] == [1, 2, 3]
         and _b5['boss'].get(4, {}).get('bestHp', 99) <= 3
         and _b5['coins'] >= 40 and _b5['powers'] >= 10):
     fails.append(f'beta5 campaign: cleared={_b5["cleared"]} wall={_b5["wall"]} boss={_b5["boss"]} coins={_b5["coins"]} powers={_b5["powers"]}')
 else:
-    # v2.3: the wall is still L4, but the fight is transformed — the
-    # raised jump + SMALL-form hitbox let the brain genuinely WIN it in
-    # some run contexts (best HP 0 recorded in this harness's context;
-    # 2 in a standalone run), where beta5 never got him below 2. The
-    # collection floors are set to what both contexts clear (103/28
-    # standalone, 47/12 in-process): the totals move with the attempts'
-    # trajectories, the shape — L1-L3 down, wall at the first boss —
-    # does not.
-    rows.append(f'beta5 campaign (simulated, AUTO rules, fights modelled): L1-L3 cleared, wall L4 — Brambleback best {_b5["boss"][4]["bestHp"]} HP left of 5 (he dies outright in some contexts now); '
+    rows.append(f'beta5 campaign (simulated, AUTO rules, fights modelled): L1-L3 cleared and Brambleback beaten (best {_b5["boss"][4]["bestHp"]} HP left of 5); '
                 f'{_b5["coins"]} coins + {_b5["powers"]} power-ups collected on the way (boss HP resets per attempt; a phone run re-rolls on frame timing)')
 # source tie-in: the Java boss brain + collecting layer carry the port's markers
 for marker in ('BOSS BRAIN', 'HOME PERCH', 'LONG DIVE', 'aiBossShellPlay',
@@ -1363,7 +1362,13 @@ else:
 def _traps(w, idx):
     pl = [(p.x, p.y, p.w) for p in w.plats if p.dyn == 0 and not p.ghost]
     if idx == 2: pl.append((102.0, GY - 5.1, 12.0))
-    return [b[0] for b in w.blocks if not _sim.block_clear(b[0], pl, list(w.springs), list(w.solids))]
+    # v2.3-beta14: blockClear judges COURSE springs only (Java's
+    # dCourseSprings excludes vault springs by design, so the sim's
+    # set matches) — the sweep excludes the vault spring that
+    # build_level now authors for the explorer
+    _vsx = _sim._gen_tables()[2].get(idx)
+    _spr = [(sx, sy) for (sx, sy) in w.springs if _vsx is None or abs(sx - _vsx) > 0.01]
+    return [b[0] for b in w.blocks if not _sim.block_clear(b[0], pl, _spr, list(w.solids))]
 _legacy_traps = sum(len(_traps(_sim.legacy_blocks_world(i), i)) for i in range(20))
 _new_traps = sum(len(_traps(_sim.build_level(i), i)) for i in range(20))
 if not (_legacy_traps == 75 and _new_traps == 0):
@@ -1755,6 +1760,97 @@ if _prefs12 != {'auto_best': 7, 'auto_furthest': 3, 'coins': 100}:
 if not any('beta12 model (q6)' in f for f in fails):
     rows.append('beta12 verdict model (q6): the ported driver banks CLEARED IN 3 as a new best, improves it to 2, holds it against a 4-attempt clear, faces the start-of-run snapshot on buffer runs (a later edit cannot leak in), reads UNBEATEN the moment the layout changes (reset-on-edit), walls at exactly 5 attempts with nothing banked — and the campaign prefs dict is byte-identical after every run')
 
+# ================= v2.3-beta14: AUTO THE EXPLORER =================
+# Jeff's directive (2026-12-08 19:59): seek items, use the doors and
+# tubes, hunt the gear — users build courses to STOP AUTO, so AUTO
+# must be a worthy challenger. The goal layer (aiExploreTick /
+# aiExploreSelect / aiClaimGoal) sits over the route brain for BOTH
+# the campaign and single-course AUTO (they share aiDecide): doors
+# are entered and looted, in-level tube pairs are route edges, gear
+# chests / vault chests / sub-boss drops are explicit goals, and what
+# AUTO earns is equipped FOR THAT RUN ONLY (aiRunGear — gearOn reads
+# it under AI_AUTO; the player's prefs are never written, the same
+# discipline as the coin snapshot). World-link tubes are never goals:
+# a world ride leaves the course (and the campaign's order) entirely.
+# (a) the gear behind a door: the REAL L2 — AUTO ducks through the
+# door, climbs the room's plat staircase over the spike bed, takes
+# the Spring Soles chest, comes back out and finishes the course.
+_s = _sim.run_attempt(1, _sim.BrainNew, max_seconds=420)
+if not (_s.cleared and _sim.G_SOLES in _s.gear and _s.doorsUsed >= 2 and _s.chestsOpened >= 1):
+    fails.append(f'beta14 explorer (a) L2 door gear: cleared={_s.cleared} gear={sorted(_s.gear)} doors={_s.doorsUsed} chests={_s.chestsOpened} deaths={_s.deaths}')
+else:
+    rows.append('beta14 explorer (a): on the real L2, AUTO enters the door, loots the room (Spring Soles chest), exits and clears — doors used '
+                f'{_s.doorsUsed}x, run gear {sorted(_s.gear)}')
+# (a2) run-gear physics: the Soles AUTO earns lift its jump — the
+# ported step_hero reads the run set (-31.8 vs -30)
+class _JumpProbe(_sim.BrainBase):
+    def decide(s):
+        g = s.g
+        g.jumpHeld = True   # held: no jump cut, and no re-press in the air (a buffered re-press would spend Nando's double jump and truncate the rise)
+        if g.onGround and g.time < 1.0: g.press_jump()
+def _apex(gear):
+    w = _world([(0, 80)], 75)
+    s = _sim.Sim(0, _JumpProbe, world=w, hero=_sim.CH_PAX, gear=gear)
+    lo = GY
+    for _ in range(60 * 3):
+        s.step(); lo = min(lo, s.hy)
+        if s.done: break
+    return GY - lo
+_a0, _a1 = _apex(set()), _apex({_sim.G_SOLES})
+if not (_a1 > _a0 + 0.7):   # the ported constants give ~1.0 (31.8^2 vs 30^2 over 2*54); frame sampling eats ~0.3
+    fails.append(f'beta14 explorer (a2) Soles apex: plain={_a0:.2f} soles={_a1:.2f}')
+else:
+    rows.append(f'beta14 explorer (a2): run-gear Spring Soles lift the jump apex {_a0:.1f} -> {_a1:.1f} cells in the ported physics (gearOn/aiRunGear port)')
+# (b) the tube shortcut: a 40-wide pit no hero budget crosses and no
+# aid spans — the in-level pair is the ONLY way over
+_w = _world([(0, 60), (100, 160)], 155)
+_w.tubes += [_sim.TubeS(30.0, GY, 0), _sim.TubeS(110.0, GY, 0)]
+_sim.pair_tubes(_w)
+s, _, _ = _run_fixture(_w, _sim.CH_PAX, secs=120)
+if not (s.cleared and s.tubesUsed >= 1):
+    fails.append(f'beta14 explorer (b) tube shortcut: cleared={s.cleared} tubes={s.tubesUsed} deaths={s.deaths}')
+else:
+    rows.append('beta14 explorer (b): AUTO rides the in-level tube pair over a 40-wide pit and clears')
+_w = _world([(0, 60), (100, 160)], 155)
+s, _, _ = _run_fixture(_w, _sim.CH_PAX, secs=60)
+if s.cleared:
+    fails.append('beta14 explorer (b) control: the tubeless 40-wide pit course cleared — the fixture proves nothing')
+else:
+    rows.append('beta14 explorer (b) control: the same course with no tubes is honestly impossible — AUTO stops at the edge and never clears')
+# (c) the bait: a gear chest floating over a death pit with NO plat
+# under it is never selected (loot must stand somewhere provable);
+# the bridge plat at GY-2 is the honest crossing
+_w = _world([(0, 80), (110, 170)], 165)
+_w.plats.append(_sim.Plat(78, GY - 2, 34))
+_w.chests.append(_sim.ChestS(95.0, GY - 8, 0, _sim.G_MAGNET))
+s, _, _ = _run_fixture(_w, _sim.CH_PAX, secs=120)
+if not (s.cleared and s.chestsOpened == 0 and sum(s.deaths.values()) == 0):
+    fails.append(f'beta14 explorer (c) pit bait: cleared={s.cleared} chests={s.chestsOpened} deaths={s.deaths}')
+else:
+    rows.append('beta14 explorer (c): the floating bait chest over the pit is left alone — AUTO crosses by the bridge plat and clears with zero deaths')
+# (d) regression sweep: the beta13 campaign shape, improved only —
+# L1-L3 still fall, Brambleback still dies (best 0), and the run now
+# reaches L7 carrying the gear it hunted (Soles from L2's room, the
+# Lantern from L3's vault, the Tank from L7's room, the Coil from
+# Brambleback's drop)
+_b14 = _b5
+if not (_b14['cleared'][:3] == [1, 2, 3] and _b14['wall'] == 7
+        and _b14['boss'].get(4, {}).get('bestHp', 99) == 0
+        and _sim.G_SOLES in _b14['gear'] and _sim.G_LANTERN in _b14['gear']
+        and _b14['doors'] >= 4 and _b14['chests'] >= 3):
+    fails.append(f'beta14 explorer (d) campaign sweep: cleared={_b14["cleared"]} wall={_b14["wall"]} boss={_b14["boss"]} gear={_b14["gear"]} doors={_b14["doors"]} chests={_b14["chests"]}')
+else:
+    rows.append(f'beta14 explorer (d): campaign sweep — cleared {_b14["cleared"]}, wall L{_b14["wall"]} (was L4 under beta13: run gear carries AUTO three levels deeper), '
+                f'Brambleback dead, run gear { _b14["gear"] } earned en route, {_b14["doors"]} door uses, {_b14["tubes"]} tube rides, {_b14["chests"]} chests, {_b14["shards"]} shards')
+# source tie-in: the Java exploration layer carries the port's markers
+for marker in ('aiExploreTick', 'aiExploreSelect', 'aiClaimGoal', 'aiRunGear',
+               '? aiRunGear[g]', 'VAULT MOUNT', 'RETURN STEERING',
+               'aiExploreReset', 'And now it EXPLORES'):
+    if marker not in SRC:
+        fails.append(f'beta14 source tie-in missing in GameView.java: {marker!r}')
+else:
+    rows.append('beta14 source tie-in: GameView.java carries the goal layer (tick / select / claim), the run-only gear set behind gearOn, the vault mount, the return steering, per-attempt exploration resets, and the HELP exploration text')
+
 for r in rows:
     print(' ', r)
 if fails:
@@ -1762,4 +1858,4 @@ if fails:
     for f in fails:
         print('  -', f)
     sys.exit(1)
-print('verify_ai v2.3-beta12: PASS — everything beta5 proved, on the RAISED jump (verified against the re-ported constants): base budget finishes all open levels; gates block base, pass for their hero; all five boss fights genuinely fought on the modelled engine (Brambleback vine discipline + wilt-window stomps, Voltclaw backfire pressed — now by shell, since the taller dive lands on his shielding perch, Galehawk mast crashes baited, Forgemaster flare never taken, King Gear core language: GOLD by shell only, DARK never attacked, off the floor for the Core Slam, EXPOSED stomped on a cut dive when the window is short); the AUTO campaign integrity holds and the simulated campaign still walls at L4 — but Brambleback now DIES in some run contexts (best HP 0-2 across contexts, was a flat 2), the collecting layer still takes safe loot and leaves guarded-pit coins, and the new v2.3 fixtures prove the form system (berry grows, BIG hurt shrinks heart-free, SMALL hurt costs the heart), the Ember Bloom (grow + fire), fireballs (walker + spiky burned, the four sub-bosses burned for 1 HP a ball at any time — Voltclaw mid-overcharge, Galehawk mid-taunt — King Gear immune and bouncing them with HP unmoved, lit AUTO shooting Brambleback as its primary offence, max 2 alive), the rainbow star (hue filter + sparkles keyed on the star timer, cleared clean) and the 8-way pad sector map (both up-diagonals resolve to direction + UP); and the v2.3-beta4 fixtures prove the L1 first-star stall end to end — the genWide draw replay reproduces the phone\'s blocks exactly (the seg-1 block embedded in the staircase at the star\'s height), the pre-beta4 brain stalls on it for 60s with the stillness sampler defeated, the beta4 brain clears that same world, the 20-level sweep goes from 75 trap-class blocks to zero under the clearance rule, a block-covered loot ledge is abandoned + blacklisted, the watchdog escapes a genuine dead end and burns the attempt on the second stall in the zone, and the campaign under frame-timing jitter walks the same road (L1-L3, wall L4); and the v2.3-beta5 fixtures prove the wall-side perches slid inward off the boss stuns (the scripted wilt drop-stomp connects, frozen beta1 reproductions untouched), the five boss arenas are block-free in the generated layout, and Voltclaw\'s perch-shell press is reach-gated; and the v2.3-beta7 fixtures prove Galehawk is played by the legacy generic boss plays (the full fight takes real shell/stomp damage, the scripted mast bait manufactures a crash whose window converts, Gearbeard guards the gust, and the Java source routes BOSS_GALE to aiBossDriveGaleLegacy) — the beta5 per-boss Galehawk plays measured 0/16 kills on identical arrivals against the legacy plays\' 10/16, and a 40-seed AUTO-protocol sweep of the fight kills 24/40 in one attempt and 40/40 within five; and the v2.3-beta11 fixtures prove the AUTO campaign path itself (autoRunLevel -> buildSeededRun -> the one shared loader) returns a builder override for the edited level — a marker platform added to L12 is in the layout AUTO plays — returns the seeded L12 object for object when no override is saved (the state RESET restores), and leaks nothing into neighbouring levels; the v2.0 seeded-only AUTO rule is retired by Jeff\'s directive, and the source pins hold the campaign to the shared loader; and the all-20 round-trip sweep proves that same loop on EVERY level — builder SAVE -> play and campaign AUTO load the edit on all 20 (per-level markers), the five boss levels keep their armed boss, the five door levels keep their rooms, RESET returns the seeded original object for object, nothing leaks into a neighbouring level, and every level\'s worst-case saved-object count (max 214) stays far under the 600-object parse cap')
+print('verify_ai v2.3-beta14: PASS — everything beta5 proved, on the RAISED jump (verified against the re-ported constants): base budget finishes all open levels; gates block base, pass for their hero; all five boss fights genuinely fought on the modelled engine (Brambleback vine discipline + wilt-window stomps, Voltclaw backfire pressed — now by shell, since the taller dive lands on his shielding perch, Galehawk mast crashes baited, Forgemaster flare never taken, King Gear core language: GOLD by shell only, DARK never attacked, off the floor for the Core Slam, EXPOSED stomped on a cut dive when the window is short); the AUTO campaign integrity holds and the simulated campaign L1-L3 shape holds — and under beta14 exploration it runs to a wall at L7 with Brambleback dead in the campaign itself, the collecting layer still takes safe loot and leaves guarded-pit coins, and the new v2.3 fixtures prove the form system (berry grows, BIG hurt shrinks heart-free, SMALL hurt costs the heart), the Ember Bloom (grow + fire), fireballs (walker + spiky burned, the four sub-bosses burned for 1 HP a ball at any time — Voltclaw mid-overcharge, Galehawk mid-taunt — King Gear immune and bouncing them with HP unmoved, lit AUTO shooting Brambleback as its primary offence, max 2 alive), the rainbow star (hue filter + sparkles keyed on the star timer, cleared clean) and the 8-way pad sector map (both up-diagonals resolve to direction + UP); and the v2.3-beta4 fixtures prove the L1 first-star stall end to end — the genWide draw replay reproduces the phone\'s blocks exactly (the seg-1 block embedded in the staircase at the star\'s height), the pre-beta4 brain stalls on it for 60s with the stillness sampler defeated, the beta4 brain clears that same world, the 20-level sweep goes from 75 trap-class blocks to zero under the clearance rule, a block-covered loot ledge is abandoned + blacklisted, the watchdog escapes a genuine dead end and burns the attempt on the second stall in the zone, and the campaign under frame-timing jitter walks the same road (L1-L3, wall L4); and the v2.3-beta5 fixtures prove the wall-side perches slid inward off the boss stuns (the scripted wilt drop-stomp connects, frozen beta1 reproductions untouched), the five boss arenas are block-free in the generated layout, and Voltclaw\'s perch-shell press is reach-gated; and the v2.3-beta7 fixtures prove Galehawk is played by the legacy generic boss plays (the full fight takes real shell/stomp damage, the scripted mast bait manufactures a crash whose window converts, Gearbeard guards the gust, and the Java source routes BOSS_GALE to aiBossDriveGaleLegacy) — the beta5 per-boss Galehawk plays measured 0/16 kills on identical arrivals against the legacy plays\' 10/16, and a 40-seed AUTO-protocol sweep of the fight kills 24/40 in one attempt and 40/40 within five; and the v2.3-beta11 fixtures prove the AUTO campaign path itself (autoRunLevel -> buildSeededRun -> the one shared loader) returns a builder override for the edited level — a marker platform added to L12 is in the layout AUTO plays — returns the seeded L12 object for object when no override is saved (the state RESET restores), and leaks nothing into neighbouring levels; the v2.0 seeded-only AUTO rule is retired by Jeff\'s directive, and the source pins hold the campaign to the shared loader; and the all-20 round-trip sweep proves that same loop on EVERY level — builder SAVE -> play and campaign AUTO load the edit on all 20 (per-level markers), the five boss levels keep their armed boss, the five door levels keep their rooms, RESET returns the seeded original object for object, nothing leaks into a neighbouring level, and every level\'s worst-case saved-object count (max 214) stays far under the 600-object parse cap; and the v2.3-beta14 fixtures prove AUTO THE EXPLORER: on the real L2 it ducks through the door, loots the Spring Soles room and still finishes; run-gear Soles measurably lift its jump apex in the ported physics; it rides an in-level tube pair over a pit no budget crosses (and honestly stops at the same pit with the tubes removed); a gear chest floating over a death pit with nothing under it is never selected — bait costs zero attempts; and the campaign sweep improves on beta13 on every axis (cleared 1-6, wall L7, four gear pieces earned en route) with the source pins holding the Java goal layer, the run-only gear set behind gearOn, and the HELP exploration text')
