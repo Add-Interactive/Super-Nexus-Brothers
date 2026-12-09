@@ -120,7 +120,7 @@ import java.util.Set;
 public class GameView extends View {
     // ---------- screens ----------
     static final int S_LOAD = 0, S_MAP = 1, S_LEVEL = 2, S_EDIT = 3;
-    static final String BUILD_VERSION = "2.3-beta20";   // v2.2: shown in Settings + HELP > ABOUT (build.sh stamps the same string)
+    static final String BUILD_VERSION = "2.3-beta24";   // v2.2: shown in Settings + HELP > ABOUT (build.sh stamps the same string)
     int screen = S_LOAD;
     float loadT = 0f;   // v0.6: start-screen clock (was the load timer; the start screen no longer auto-advances)
     static final String[] TIPS = {
@@ -3419,17 +3419,29 @@ public class GameView extends View {
      *  Levels/editor play their zone theme at full setting gain — except
      *  a live boss fight, which takes the BOSS theme. The title screen
      *  and the world map play the MAIN THEME at 80% gain (v2.3-beta18:
-     *  the score's title tune, replacing the Zone-1-at-55% stand-in). */
+     *  the score's title tune, replacing the Zone-1-at-55% stand-in).
+     *  v2.3-beta24 THE CLIMB: a zone theme plays at the intensity tier
+     *  of the level's position in its zone (first level subtle, the
+     *  sub-boss level full and tense — see Snd's tier staging). The
+     *  position is honest exactly when the zone being played is the
+     *  level's OWN zone (zone == level / 4): seeded levels, builder
+     *  overrides of them, and courses sitting in their home zone all
+     *  qualify. A course wearing another zone's theme (an explicit
+     *  music pick) has no position in it — tier stays -1 here and
+     *  Snd plays its TIER_DEFAULT, the middle weight. */
     void musicTick() {
         if (snd == null || !snd.running()) return;
         if (ringerMuted) { snd.setMusicVol(0f); return; }   // v0.95: ringer respect — the loop stays loaded but silent
-        int zone; float g;
+        int zone, tier = -1; float g;
         if (screen == S_LEVEL) {
             // v1.9 (§3.9): a custom's music meta — a zone track, AUTO (the
             // theme's own track), or OFF (silence; the loop stays loaded)
             if (levelIsCustom && runMeta != null && runMeta.music == 5) { snd.setMusicVol(0f); return; }
             zone = levelIsCustom && runMeta != null && runMeta.music >= 0 ? runMeta.music
                     : runZone >= 0 ? runZone : curLevel / 4;
+            // v2.3-beta24: the climb tier — the level's position in
+            // its own zone, when the zone playing is that zone
+            if (zone == curLevel / 4) tier = curLevel % 4;
             // v2.3-beta18: the gate slam (boss.active) swaps the BOSS
             // theme in; the kill (active=false) swaps back. The custom
             // OFF case already returned above and still wins.
@@ -3440,11 +3452,13 @@ public class GameView extends View {
             if (edMeta != null && edMeta.music == 5) { snd.setMusicVol(0f); return; }
             zone = edMeta != null && edMeta.music >= 0 ? edMeta.music
                     : edMeta != null && edMeta.zone >= 0 ? edMeta.zone : editLevel / 4;
+            if (zone == editLevel / 4) tier = editLevel % 4;   // v2.3-beta24: the editor climbs too
             g = 1f;
         }
         else { zone = Snd.MUSIC_MAIN; g = 0.8f; }
         snd.setMusicVol(setMusic / 100f * g);
-        snd.playMusic(zone);
+        if (tier >= 0 && zone >= 0 && zone < Snd.MUSIC_MAIN) snd.playMusicTier(zone, tier);
+        else snd.playMusic(zone);
     }
 
     void sfx(int id) { if (snd != null && !ringerMuted) snd.play(id); }   // v0.95: SFX mute with the ringer too

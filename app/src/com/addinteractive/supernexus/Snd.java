@@ -73,7 +73,40 @@ import java.util.Random;
  *  and the drum gates inside zone(); every other track renders
  *  exactly as before. (The drum gates change rnd consumption for
  *  track 5, so render_score.py's sample-parity note now holds for
- *  tracks 0–4 and 6.) */
+ *  tracks 0–4 and 6.)
+ *
+ *  v2.3-beta24 THE CLIMB — Jeff's direction (2026-12-09): the zone
+ *  music is not the main theme, and it must BUILD toward the
+ *  sub-bosses — "more subtle, and create suspense as the player
+ *  climbs levels." Each zone theme now renders in four intensity
+ *  TIERS, one per level-in-zone. Tier 1 is sparse and spacious: the
+ *  lead states only its opening phrase, softly; the harmony visits
+ *  in even-bar fragments; the bass ostinato is soft; a lone kick
+ *  keeps time; the echo opens up — suspense from what is missing.
+ *  Tier 2 lets the lead in under a half kit. Tier 3 is the full
+ *  beta18 arrangement (its staging row is all 1s — the same values
+ *  the track has always rendered with). Tier 4 is the boss's
+ *  doorstep: everything in tier 3, plus the lead doubled at the
+ *  octave, a pulsing harmony ostinato, driving extra hats and a
+ *  push kick on each bar's last step, and the echo tightened — the
+ *  arrangement leaning forward into the arena gate, where the boss
+ *  theme takes over as it always has. The beta18 composition tables
+ *  are untouched inputs; the staging lives in envLead / envHarm /
+ *  envBass and the drum + echo tier gates inside renderTrack().
+ *  The MAIN THEME and the BOSS theme render exactly as before
+ *  (they are rendered with tier -1: no tier staging). Tier buffers
+ *  render LAZILY per (zone, tier) on first need and live in a small
+ *  LRU cache (TIER_CACHE_CAP): at the preferred rate a zone buffer
+ *  is ~1.3–1.7 MB, so the worst case resident is the cap's four
+ *  tier buffers (≈6.8 MB) plus the main + boss buffers (≈2.6 MB) —
+ *  the full 20-buffer climb (≈29 MB) never sits resident at once,
+ *  and the cache never evicts the buffer the mixer is streaming.
+ *  A course with no honest position in its zone (a custom wearing
+ *  another zone's theme) plays at TIER_DEFAULT, the middle weight;
+ *  GameView.musicTick derives the tier from the level's position
+ *  in its zone, tiers change only at level load, and swaps still
+ *  land on the mixer's chunk boundary — no mid-level tier changes,
+ *  no clicks. */
 public class Snd {
     /** The PREFERRED sample rate — the rate the score was composed and
      *  proven at (hidden_files/render_score.py renders at this rate and
@@ -93,6 +126,16 @@ public class Snd {
     public static final int MUSIC_MAIN = 5, MUSIC_BOSS = 6;
     static final int NTRACKS = 7;
 
+    /** v2.3-beta24 THE CLIMB: zone themes render in NTIERS intensity
+     *  tiers (index 0..3 = the level's position 1..4 in its zone).
+     *  TIER_DEFAULT is where a course with no honest position in the
+     *  zone it plays lands — the middle weight. Tiered loops key the
+     *  current-music identity from TIER_KEY_BASE up, so a tier key
+     *  can never collide with a track id. */
+    static final int NTIERS = 4;
+    static final int TIER_DEFAULT = 1;
+    private static final int TIER_KEY_BASE = 100;
+
     // ---- SFX ids ----
     public static final int JUMP = 0, COIN = 1, STOMP = 2, KICK = 3, BUMP = 4,
             SPRING = 5, POWER = 6, HEART = 7, HURT = 8, PIT = 9, FANFARE = 10,
@@ -103,6 +146,14 @@ public class Snd {
 
     private final short[][] sfxBuf = new short[NSFX][];
     private final short[][] trackBuf = new short[NTRACKS][];
+    // v2.3-beta24: the tiered zone buffers (index zone * NTIERS +
+    // tier) — rendered lazily by zoneTier() and kept in a small LRU
+    // (TIER_CACHE_CAP entries; tierUse is the recency stamp). The
+    // specials (main + boss) keep their single buffers in trackBuf;
+    // trackBuf's zone slots stay unused from beta24 on.
+    private final short[][] tierBuf = new short[MUSIC_MAIN * NTIERS][];
+    private final int[] tierUse = new int[MUSIC_MAIN * NTIERS];
+    private int tierClock = 0;
     // v2.3-beta20: the music loop the MIXER is streaming (mono, at the
     // chosen rate) and the pending swap it picks up at the next chunk
     // boundary — playMusic() writes the pending pair, mixLoop() owns
@@ -288,6 +339,8 @@ public class Snd {
             // never stream a buffer rendered for the old rate.
             clearMusicLocked();
             java.util.Arrays.fill(trackBuf, null);
+            java.util.Arrays.fill(tierBuf, null);   // v2.3-beta24: tier buffers are rate-bound too
+            java.util.Arrays.fill(tierUse, 0);
             buildSfx();
             builtSr = pickRate; builtCh = pickCount;
         }
@@ -304,11 +357,14 @@ public class Snd {
             if (sfxTrack != null) { try { sfxTrack.release(); } catch (Exception ignored) {} sfxTrack = null; }
             return;
         }
-        // pre-render the score off the UI thread — the main theme
-        // first: the title screen is already asking for it
+        // pre-render the specials off the UI thread — the main theme
+        // first: the title screen is already asking for it.
+        // v2.3-beta24: the zone themes are NOT pre-rendered — each
+        // (zone, tier) buffer renders lazily on first need and lives
+        // in the tier LRU, so startup never pays for the whole climb
         try {
             Thread gen = new Thread(() -> {
-                int[] order = {MUSIC_MAIN, 0, 1, 2, 3, 4, MUSIC_BOSS};
+                int[] order = {MUSIC_MAIN, MUSIC_BOSS};
                 for (int tr : order) zone(tr);
             }, "snb-music-gen");
             gen.setPriority(Thread.MIN_PRIORITY);
@@ -362,6 +418,25 @@ public class Snd {
         pendingMusicBuf = buf;
         musicSwapPending = true;
         musicZone = z;
+    }
+
+    /** v2.3-beta24 THE CLIMB: play zone z's theme at an intensity
+     *  tier (0..3 = the level's position in its zone). Same contract
+     *  as playMusic — a loop-pointer swap the mixer picks up at the
+     *  next chunk boundary — but the identity is the (zone, tier)
+     *  pair, keyed from TIER_KEY_BASE so it can never alias a track
+     *  id. The buffer renders lazily on this first need (zoneTier);
+     *  later visits hit the LRU cache. */
+    void playMusicTier(int z, int tier) {
+        if (!running || z < 0 || z >= MUSIC_MAIN) return;
+        tier = Math.max(0, Math.min(NTIERS - 1, tier));
+        int key = TIER_KEY_BASE + z * NTIERS + tier;
+        if (key == musicZone) return;
+        short[] buf = zoneTier(z, tier);
+        if (buf == null) return;
+        pendingMusicBuf = buf;
+        musicSwapPending = true;
+        musicZone = key;
     }
 
     void play(int id) {
@@ -571,6 +646,19 @@ public class Snd {
     private static final float[] T_LEAD_GAIN = {0.34f, 0.32f, 0.34f, 0.34f, 0.26f, 0.34f, 0.33f};
     private static final float[] T_HARM_LEN = {1.9f, 7.5f, 1.9f, 3.9f, 1.9f, 1.9f, 0.9f};   // ring length, in steps
     private static final float[] T_HARM_GAIN = {0.15f, 0.12f, 0.15f, 0.14f, 0.15f, 0.15f, 0.13f};
+    // v2.3-beta24 THE CLIMB: per-tier layer gains for the zone themes
+    // (index = tier 0..3). The composition tables are untouched
+    // inputs — this is arrangement only. Tier 3's row (index 2) is
+    // all 1s: the beta18 arrangement verbatim. Tier 4 (index 3) is
+    // tier 3 at full gains PLUS its tension devices (the lead octave
+    // double and the harmony ostinato, below; the drum + echo tier
+    // gates live in renderTrack()).
+    private static final float[] TIER_LEAD_GAIN = {0.50f, 0.78f, 1f, 1f};
+    private static final float[] TIER_HARM_GAIN = {0.50f, 0.80f, 1f, 1f};
+    private static final float[] TIER_BASS_GAIN = {0.45f, 0.75f, 1f, 1f};
+    private static final float TIER_LEAD_OCT = 0.35f;   // tier 4 lead octave double (relative gain)
+    private static final float TIER_HARM_OST = 0.45f;   // tier 4 harmony ostinato (relative gain)
+    private static final int TIER_CACHE_CAP = 4;        // tier buffers kept resident (LRU) — see header
     private static final int[][] T_BASS = {
         {48,43,45,41,48,43,41,43,48,43,45,41,41,43,48,43},   // ZONE 1 - PIXEL PLAINS
         {45,45,41,43,45,45,41,40,45,41,43,45,45,41,40,45},   // ZONE 2 - CIRCUIT CAVERNS
@@ -838,27 +926,46 @@ public class Snd {
     };
 
     // v2.3-beta22: the main theme's build-up staging (see header).
-    // Every other track gets a flat 1 — these are only consulted with
-    // the step/bar already known, so non-orchestrated tracks render
-    // byte-identically to before.
-    private static float envLead(int t, int s) {
-        if (t != MUSIC_MAIN) return 1f;
-        if (s < 16) return 0f;        // harp + violins alone
-        if (s < 32) return 0.55f;     // the theme, stated softly
-        if (s < 64) return 0.8f;
-        return 1f;                    // full statement
-    }
-    private static float envHarm(int t, int s) {
-        if (t != MUSIC_MAIN) return 1f;
-        if (s < 16) return 0f;
-        if (s < 32) return 0.5f;
+    // v2.3-beta24: the same functions now also carry the CLIMB —
+    // for a zone track rendered at a tier, they return the tier's
+    // layer gain and phrase gates (the lead's bar gates live here:
+    // tier 1 hears only the opening phrase, steps 0-31; tier 2
+    // hears three phrases of four, steps 0-95; tiers 3-4 the whole
+    // line; the harmony at tier 1 visits only even bars). The main
+    // theme keeps its beta22 staging verbatim, the boss theme (and
+    // any tier -1 render) gets a flat 1 — so the specials render
+    // byte-identically to before, and a zone at tier 3 (index 2)
+    // renders with the exact staging values beta18 shipped.
+    private static float envLead(int t, int tier, int s) {
+        if (t == MUSIC_MAIN) {
+            if (s < 16) return 0f;        // harp + violins alone
+            if (s < 32) return 0.55f;     // the theme, stated softly
+            if (s < 64) return 0.8f;
+            return 1f;                    // full statement
+        }
+        if (tier == 0) return s < 32 ? TIER_LEAD_GAIN[0] : 0f;
+        if (tier == 1) return s < 96 ? TIER_LEAD_GAIN[1] : 0f;
+        if (tier > 1) return TIER_LEAD_GAIN[tier];
         return 1f;
     }
-    private static float envBass(int t, int bar) {
-        if (t != MUSIC_MAIN) return 1f;
-        if (bar < 2) return 0f;
-        if (bar < 4) return 0.5f;
-        if (bar < 8) return 0.75f;
+    private static float envHarm(int t, int tier, int s) {
+        if (t == MUSIC_MAIN) {
+            if (s < 16) return 0f;
+            if (s < 32) return 0.5f;
+            return 1f;
+        }
+        if (tier == 0) return (s / 8) % 2 == 0 ? TIER_HARM_GAIN[0] : 0f;   // fragments: even bars only
+        if (tier > 0) return TIER_HARM_GAIN[tier];
+        return 1f;
+    }
+    private static float envBass(int t, int tier, int bar) {
+        if (t == MUSIC_MAIN) {
+            if (bar < 2) return 0f;
+            if (bar < 4) return 0.5f;
+            if (bar < 8) return 0.75f;
+            return 1f;
+        }
+        if (tier >= 0) return TIER_BASS_GAIN[tier];
         return 1f;
     }
 
@@ -879,31 +986,95 @@ public class Snd {
     }
 
     // v2.2 (CODE_REVIEW SHOULD-4): synchronized — the snb-music-gen thread
-    // and playMusic can both reach zone() for the same buffer; without the
-    // guard they could double-render it concurrently. The loser now just
-    // finds trackBuf[t] already filled. (The name stays zone() — the
-    // render entry for every track, zones and the two specials alike.)
+    // and playMusic can both reach the render for the same buffer; without
+    // the guard they could double-render it concurrently. The loser now
+    // just finds the buffer already filled. (The name stays zone() — the
+    // render entry for the two specials, and the safety net that routes
+    // a bare zone id to its TIER_DEFAULT buffer.)
+    // v2.3-beta24: the render itself lives in renderTrack(t, tier);
+    // zone tracks are cached per (zone, tier) in the tier LRU by
+    // zoneTier(), the specials keep their single trackBuf slots.
     private synchronized short[] zone(int t) {
-        if (trackBuf[t] != null) return trackBuf[t];
+        if (t >= MUSIC_MAIN) {
+            if (trackBuf[t] != null) return trackBuf[t];
+            return renderTrack(t, -1);
+        }
+        return zoneTier(t, TIER_DEFAULT);
+    }
+
+    /** v2.3-beta24: the (zone, tier) buffer — the tier LRU's front
+     *  door. A hit refreshes the entry's recency stamp; a miss
+     *  renders, caches, and evicts down to TIER_CACHE_CAP. */
+    synchronized short[] zoneTier(int z, int tier) {
+        if (z < 0 || z >= MUSIC_MAIN) return zone(z);
+        tier = Math.max(0, Math.min(NTIERS - 1, tier));
+        int idx = z * NTIERS + tier;
+        short[] b = tierBuf[idx];
+        if (b != null) { tierUse[idx] = ++tierClock; return b; }
+        b = renderTrack(z, tier);
+        tierBuf[idx] = b;
+        tierUse[idx] = ++tierClock;
+        evictTierCache();
+        return b;
+    }
+
+    /** v2.3-beta24: trim the tier LRU to TIER_CACHE_CAP, coldest
+     *  first — but never a buffer the mixer holds (the streaming
+     *  loop or the pending swap): evicting one of those would only
+     *  force a re-render of what is audibly playing. If everything
+     *  cached is in the mixer's hands the cache rides over the cap
+     *  until a later insert can trim it. */
+    private void evictTierCache() {
+        int n = 0;
+        for (short[] b : tierBuf) if (b != null) n++;
+        while (n > TIER_CACHE_CAP) {
+            int lru = -1;
+            for (int i = 0; i < tierBuf.length; i++) {
+                if (tierBuf[i] == null) continue;
+                if (tierBuf[i] == musicBuf || tierBuf[i] == pendingMusicBuf) continue;
+                if (lru < 0 || tierUse[i] < tierUse[lru]) lru = i;
+            }
+            if (lru < 0) return;
+            tierBuf[lru] = null;
+            n--;
+        }
+    }
+
+    /** Render track t's loop. tier is the CLIMB tier (0..3) for a
+     *  zone track, or -1 for the specials (no tier staging — the
+     *  main theme's beta22 build-up lives in the env functions, the
+     *  boss theme renders flat). Callers own the caching: zone()
+     *  stores the specials into trackBuf, zoneTier() stores zone
+     *  buffers into the tier LRU. Only called with the Snd monitor
+     *  held (from the two synchronized entries above). */
+    private short[] renderTrack(int t, int tier) {
         int steps = T_LEAD[t].length;
         int bars = steps / 8;
         double stepDur = 60.0 / T_TEMPO[t] / 2.0;
         int per = (int) (sr * stepDur);
         int total = per * steps;
         double[] mix = new double[total];
-        // lead: soft square (saw for the castle) with a per-note envelope
+        // lead: soft square (saw for the castle) with a per-note envelope.
+        // v2.3-beta24: at tier 4 every note is rendered twice — the
+        // line itself and its octave double at TIER_LEAD_OCT — the
+        // arrangement leaning forward into the boss gate.
         for (int s = 0; s < steps; s++) {
             int m = T_LEAD[t][s];
             if (m < 0) continue;
-            double f = mf(m);
-            int len = (int) (per * 0.92);
-            for (int i = 0; i < len; i++) {
-                double ph = (i * f / sr) % 1.0;
-                double v = T_LEAD_WAVE[t] == 1
-                        ? Math.tanh(1.6 * (ph * 2 - 1))
-                        : Math.tanh(2.0 * Math.sin(2 * Math.PI * ph));
-                double env = Math.min(1, i / (sr * 0.01)) * (1 - 0.45 * (i / (double) len));
-                mix[(s * per + i) % total] += v * env * T_LEAD_GAIN[t] * envLead(t, s);
+            float lg = envLead(t, tier, s);
+            if (lg <= 0f) continue;   // a gated phrase (tiers 1-2, the main theme's intro)
+            int passes = tier == 3 ? 2 : 1;
+            for (int p = 0; p < passes; p++) {
+                double f = mf(m + (p == 1 ? 12 : 0));
+                int len = (int) (per * 0.92);
+                for (int i = 0; i < len; i++) {
+                    double ph = (i * f / sr) % 1.0;
+                    double v = T_LEAD_WAVE[t] == 1
+                            ? Math.tanh(1.6 * (ph * 2 - 1))
+                            : Math.tanh(2.0 * Math.sin(2 * Math.PI * ph));
+                    double env = Math.min(1, i / (sr * 0.01)) * (1 - 0.45 * (i / (double) len));
+                    mix[(s * per + i) % total] += v * env * T_LEAD_GAIN[t] * lg * (p == 1 ? TIER_LEAD_OCT : 1.0);
+                }
             }
         }
         // harmony: triangle counterline; rings for T_HARM_LEN steps with
@@ -917,12 +1088,35 @@ public class Snd {
                 double ph = (i * f / sr) % 1.0;
                 double tri = ph < 0.5 ? (ph * 4 - 1) : (3 - ph * 4);
                 double env = Math.min(1, i / (sr * 0.02)) * Math.min(1, (len - i) / (sr * 0.05));
-                mix[(s * per + i) % total] += tri * env * T_HARM_GAIN[t] * envHarm(t, s);
+                mix[(s * per + i) % total] += tri * env * T_HARM_GAIN[t] * envHarm(t, tier, s);
+            }
+        }
+        // v2.3-beta24 tier 4: the harmony OSTINATO — each bar's own
+        // harmony pitch (its first note) pulses on the bar's even
+        // steps as short triangle stabs under the line: a counter-
+        // rhythm built from the track's own harmony table, leaning
+        // the arrangement forward. Bars with no harmony note skip.
+        if (tier == 3) {
+            for (int bar = 0; bar < bars; bar++) {
+                int hm = -1;
+                for (int k = 0; k < 8; k++) if (T_HARM[t][bar * 8 + k] >= 0) { hm = T_HARM[t][bar * 8 + k]; break; }
+                if (hm < 0) continue;
+                double f = mf(hm);
+                int len = (int) (per * 0.45);
+                for (int q = 0; q < 8; q += 2) {
+                    int s0 = (bar * 8 + q) * per;
+                    for (int i = 0; i < len; i++) {
+                        double ph = (i * f / sr) % 1.0;
+                        double tri = ph < 0.5 ? (ph * 4 - 1) : (3 - ph * 4);
+                        double env = Math.min(1, i / (sr * 0.02)) * Math.min(1, (len - i) / (sr * 0.05));
+                        mix[(s0 + i) % total] += tri * env * T_HARM_GAIN[t] * TIER_HARM_OST;
+                    }
+                }
             }
         }
         // bass: per-bar roots in the track's style
         for (int bar = 0; bar < bars; bar++) {
-            float bGain = envBass(t, bar);
+            float bGain = envBass(t, tier, bar);
             if (bGain <= 0f) continue;   // beta22: the main theme's first two bars have no bass
             int root = T_BASS[t][bar] - 12;
             int[] at, offs;
@@ -949,21 +1143,42 @@ public class Snd {
         // drums: kick, hats, and (FULL kits) a backbeat snare. This is
         // the ONLY consumer of rnd, in step order, so the offline port
         // in render_score.py reproduces the noise sample-for-sample.
+        // v2.3-beta24: the kit is staged by tier (zone tracks only —
+        // at tier 3 (index 2) and for the specials every condition
+        // below reduces to the beta18/beta22 behaviour verbatim):
+        // tier 1 keeps a lone soft kick per bar, tier 2 is a half kit
+        // (the track's own kick pattern, hats at 0.6, no snare — for
+        // the SOFT-kit caverns that pattern is the bar-top kick
+        // alone, so the climb stays monotone there too), tier 4 adds
+        // driving hats on the even steps and a push kick on each
+        // bar's last step on top of the track's own kit.
         Random rnd = new Random(4242 + t);
         boolean orch = (t == MUSIC_MAIN);   // beta22 build-up gates, main theme only
         for (int s = 0; s < steps; s++) {
             int kit = T_DRUM[t];
             int inBar = s % 8;
-            if ((inBar == 0 || (kit != DRUM_SOFT && inBar == 4)) && (!orch || s >= 32)) {
+            boolean kickHit = tier == 0 ? inBar == 0
+                    : (inBar == 0 || (kit != DRUM_SOFT && inBar == 4));
+            if (kickHit && (!orch || s >= 32)) {
                 int len = (int) (sr * 0.09);
                 double ph = 0;
                 for (int i = 0; i < len; i++) {
                     double f = 120 - 70 * (i / (double) len);
                     ph += f / sr;
-                    mix[(s * per + i) % total] += Math.sin(2 * Math.PI * ph) * (1 - i / (double) len) * (kit == DRUM_SOFT ? 0.28 : 0.32);
+                    mix[(s * per + i) % total] += Math.sin(2 * Math.PI * ph) * (1 - i / (double) len) * (kit == DRUM_SOFT ? 0.28 : 0.32) * (tier == 0 ? 0.7 : 1.0);
                 }
             }
-            if (kit == DRUM_FULL && (inBar == 2 || inBar == 6) && (!orch || s >= 64)) {
+            if (tier == 3 && inBar == 7) {
+                // tier 4: the push kick — each bar shoves into the next
+                int len = (int) (sr * 0.09);
+                double ph = 0;
+                for (int i = 0; i < len; i++) {
+                    double f = 120 - 70 * (i / (double) len);
+                    ph += f / sr;
+                    mix[(s * per + i) % total] += Math.sin(2 * Math.PI * ph) * (1 - i / (double) len) * (kit == DRUM_SOFT ? 0.28 : 0.32) * 0.8;
+                }
+            }
+            if (kit == DRUM_FULL && (inBar == 2 || inBar == 6) && tier != 0 && tier != 1 && (!orch || s >= 64)) {
                 int len = (int) (sr * 0.07);
                 double ph = 0;
                 for (int i = 0; i < len; i++) {
@@ -973,10 +1188,16 @@ public class Snd {
                             + Math.sin(2 * Math.PI * ph) * d * 0.10;
                 }
             }
-            if (s % 2 == 1 && (!orch || s >= 16)) {
+            if (s % 2 == 1 && tier != 0 && (!orch || s >= 16)) {
                 int len = (int) (sr * 0.03);
                 for (int i = 0; i < len; i++)
-                    mix[(s * per + i) % total] += (rnd.nextDouble() * 2 - 1) * (1 - i / (double) len) * (kit == DRUM_SOFT ? 0.05 : 0.10) * (orch && s < 64 ? 0.6 : 1.0);
+                    mix[(s * per + i) % total] += (rnd.nextDouble() * 2 - 1) * (1 - i / (double) len) * (kit == DRUM_SOFT ? 0.05 : 0.10) * (orch && s < 64 ? 0.6 : 1.0) * (tier == 1 ? 0.6 : 1.0);
+            }
+            if (tier == 3 && s % 2 == 0) {
+                // tier 4: driving hats on the off-steps too
+                int len = (int) (sr * 0.03);
+                for (int i = 0; i < len; i++)
+                    mix[(s * per + i) % total] += (rnd.nextDouble() * 2 - 1) * (1 - i / (double) len) * (kit == DRUM_SOFT ? 0.05 : 0.10) * 0.65;
             }
         }
         // v2.3-beta22 ORCHESTRA LAYER — main theme only: a harp and a
@@ -1016,11 +1237,22 @@ public class Snd {
                 addViolin(mix, total, s * per, (int) (per * 0.92), mf(m), 0.075f, sr);
             }
         }
-        // wrap-around echo where the arrangement asks for space
-        if (T_ECHO[t] > 0) {
+        // wrap-around echo where the arrangement asks for space.
+        // v2.3-beta24: the echo is staged by tier — tier 1 opens it
+        // up (more air; a floor for the dry zones, so the suspense
+        // has somewhere to ring), tier 2 a touch more than the
+        // track's own, tier 4 tightens it (less wash, a step closer:
+        // rhythmic pressure instead of space). Tier 3 (index 2) and
+        // the specials use the track's own values verbatim.
+        float echoG = T_ECHO[t];
+        int echoSteps = T_ECHO_STEPS[t];
+        if (tier == 0) echoG = echoG > 0f ? echoG * 1.5f : 0.15f;
+        else if (tier == 1) echoG *= 1.25f;
+        else if (tier == 3) { echoG *= 0.8f; echoSteps = Math.max(1, echoSteps - 1); }
+        if (echoG > 0f) {
             double[] echo = mix.clone();
-            int dly = per * T_ECHO_STEPS[t];
-            for (int i = 0; i < total; i++) mix[i] += echo[(i - dly + total) % total] * T_ECHO[t];
+            int dly = per * echoSteps;
+            for (int i = 0; i < total; i++) mix[i] += echo[(i - dly + total) % total] * echoG;
         }
         short[] out = new short[total];
         for (int i = 0; i < total; i++) {
@@ -1028,7 +1260,7 @@ public class Snd {
             if (v > 0.85) v = 0.85; else if (v < -0.85) v = -0.85;
             out[i] = (short) (v * 30000);
         }
-        trackBuf[t] = out;
+        if (t >= MUSIC_MAIN) trackBuf[t] = out;   // zone tiers are cached by zoneTier()
         return out;
     }
 

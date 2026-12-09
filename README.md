@@ -2166,6 +2166,21 @@ read-only: its only state is view state, and it touches no gameplay
 code path. All nine harnesses pass (gen / ai / migration / enemy
 physics / gear / boot / editor / beatability / help).
 
+## v2.3-beta24 — THE CLIMB (2026-12-09)
+
+Each zone's music now climbs with you. The first level of a zone
+plays its theme quietly and sparsely — just the opening phrase of
+the melody, soft bass, a lone drumbeat, lots of echo and space:
+suspense from what's missing. Each level after adds weight — the
+full melody comes in, the drums fill out, the harmony thickens —
+and on the fourth level, the sub-boss's doorstep, the theme is at
+full strength and leaning forward: the melody doubled at the
+octave, a pulsing counter-line underneath, driving drums, the
+echo tightened. Same tune all the way up — it's the arrangement
+that grows teeth, so by the time you reach the boss gate the
+music has been warning you for three levels. (The title-screen
+theme and the boss music are unchanged.)
+
 ## v2.3-beta20 — MUSIC GOES STREAMING (2026-12-08)
 
 Beta19 fixed the sound effects on phones that had been silent —
