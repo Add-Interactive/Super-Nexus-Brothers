@@ -2253,6 +2253,41 @@ prize was on the far side of the ceiling. Both are fixed:
   memory lasts for the one run only; the next run starts
   fresh, and your own game is never touched.
 
+## v2.3-beta27 — AUTO LEAVES THE ARENA (2026-12-09)
+
+Jeff watched AUTO walk through the door on World 4-2, into the
+Enemy Arena — and never come back out. AUTO got mesmerised by
+4-2's arena wall: Nova climbed it like it was a ladder to
+somewhere, parked herself at the top, and stayed there while the
+waves milled around below. Three separate things were conspiring
+to keep her up there, and all three are fixed:
+
+- **The arena door doesn't lock anymore — for anyone.** The
+  waves used to seal the exit behind a wall until the arena was
+  cleared. That wall is gone: you can always walk back out, and
+  clearing the arena is now purely about earning the reward
+  chests that appear when the last wave falls. (That's a rule
+  change for players too, and a fair one: the wave-two Spiky can
+  only be beaten with a shell or fire, and nobody should be
+  trapped in a room with a fight they can't finish.)
+- **AUTO actually fights the arena now.** Before, AUTO's brain
+  simply switched off for the whole fight. Now it picks its
+  targets, uses the room's platforms as a perch when the pack
+  closes in, and drops on enemies as they pass underneath. And
+  it knows when it's losing: down to its last heart, or bleeding
+  while outnumbered, it turns around and walks out — the level
+  matters more than the loot. Same when a fight drags on too
+  long, or the room's clock runs out: done is done, and out
+  it goes.
+- **AUTO doesn't climb walls for no reason anymore.** Climbing
+  is for the climb shafts the levels actually build (World 3-1's
+  big wall still works exactly as before). Anywhere else, if
+  Nova starts up a wall and there's no reason for it, AUTO
+  climbs back down, remembers that wall, and doesn't get
+  mesmerised twice. When a room is done — cleared, looted, or
+  honestly given up on — AUTO turns around and walks out the
+  door, every time.
+
 ## v2.3-beta20 — MUSIC GOES STREAMING (2026-12-08)
 
 Beta19 fixed the sound effects on phones that had been silent —

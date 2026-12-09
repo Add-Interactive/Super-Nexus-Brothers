@@ -13,7 +13,7 @@ SHOULDs, asserted by source inspection in the house style:
   MUST-3  level-code import inflation is capped at 2 MB.
   MUST-4  exit instructions exist (HELP > GAME SYSTEMS + onboarding).
   MUST-5  build.sh fails loudly on a missing keystore (SNB_ALLOW_KEYGEN
-          is the only way back), the version stamp is 2.3-beta26/60, and
+          is the only way back), the version stamp is 2.3-beta27/61, and
           the backed-up keystore matches the live one byte for byte.
   MUST-6  the notification disclosure is on the onboarding card and in
           HELP > GAME SYSTEMS.
@@ -113,9 +113,26 @@ check("MUST-5: build.sh fails loudly on a missing keystore",
       "SNB_ALLOW_KEYGEN" in BSH and "exit 1" in BSH and "Refusing to generate a new key" in BSH)
 check("MUST-5: keygen survives ONLY behind the override",
       BSH.find("keytool -genkeypair") > BSH.find('SNB_ALLOW_KEYGEN'))
-check("BETA: build.sh stamps 2.3-beta26 / code 60",
-      "--version-code 60" in BSH and "--version-name 2.3-beta26" in BSH)
-check("BETA: GameView BUILD_VERSION matches", 'BUILD_VERSION = "2.3-beta26"' in GV)
+check("BETA: build.sh stamps 2.3-beta27 / code 61",
+      "--version-code 61" in BSH and "--version-name 2.3-beta27" in BSH)
+check("BETA: GameView BUILD_VERSION matches", 'BUILD_VERSION = "2.3-beta27"' in GV)
+
+# ---------- BETA27: AUTO LEAVES THE ARENA (World 4-2's door room) ----------
+# Jeff's report: AUTO enters 4-2's Enemy Arena, climbs the back wall
+# and never comes out. The fair-exit rule removes the lock wall (the
+# exit is always available; clearing buys the chests), the goal layer
+# fights the waves (AIG_FIGHT) or leaves (retreat / clock / bans),
+# and the climb discipline keeps Nova off unjustified walls.
+check("BETA27: the arena lock wall is gone (the exit is always available)",
+      "roomLock.add" not in GV and "NO lock wall" in GV and "clearArena" in GV)
+check("BETA27: the FIGHT goal + arena select/retreat live in the goal layer",
+      "AIG_FIGHT = 6" in GV and "void aiArenaSelect" in GV and "boolean aiArenaRetreat" in GV
+      and "PERCH PLAY" in GV)
+check("BETA27: fight goals are planner-routed in rooms",
+      "aiGoalKind == AIG_EXIT || aiGoalKind == AIG_FIGHT" in GV)
+check("BETA27: the climb discipline guards aiDecide's pad write",
+      "aiClimbDiscipline(goL, goR)" in GV and "WALL-CLIMB DISCIPLINE" in GV
+      and "aiClimbDropMode" in GV)
 check("BETA10: play renders at 1.5x behind a vertical camera (render-only)",
       "PLAY_SCALE = 1.5f" in GV and "float camY = 0f;" in GV and "snapCamY()" in GV
       and "cv.scale(camScale(), camScale())" in body(GV, "void drawLevel(Canvas cv)")   # beta25: the live scale — PLAY_SCALE x the fight-frame zoom

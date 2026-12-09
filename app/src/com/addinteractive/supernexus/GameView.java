@@ -124,7 +124,7 @@ import java.util.Set;
 public class GameView extends View {
     // ---------- screens ----------
     static final int S_LOAD = 0, S_MAP = 1, S_LEVEL = 2, S_EDIT = 3;
-    static final String BUILD_VERSION = "2.3-beta26";   // v2.2: shown in Settings + HELP > ABOUT (build.sh stamps the same string)
+    static final String BUILD_VERSION = "2.3-beta27";   // v2.2: shown in Settings + HELP > ABOUT (build.sh stamps the same string)
     int screen = S_LOAD;
     float loadT = 0f;   // v0.6: start-screen clock (was the load timer; the start screen no longer auto-advances)
     static final String[] TIPS = {
@@ -474,7 +474,7 @@ public class GameView extends View {
     // this run only, never written to the player's save — the v2.0
     // "AUTO saves nothing" discipline stands untouched.
     final boolean[] aiRunGear = new boolean[8];
-    static final int AIG_NONE = 0, AIG_DOOR = 1, AIG_CHEST = 2, AIG_SHARD = 3, AIG_TUBE = 4, AIG_EXIT = 5;
+    static final int AIG_NONE = 0, AIG_DOOR = 1, AIG_CHEST = 2, AIG_SHARD = 3, AIG_TUBE = 4, AIG_EXIT = 5, AIG_FIGHT = 6;
     int aiGoalKind = AIG_NONE;
     Object aiGoalObj = null;            // the DoorR / ChestR / ShardR / TubeR being chased
     float aiGoalX = 0f, aiGoalY = 0f;   // its claim point
@@ -488,6 +488,27 @@ public class GameView extends View {
     boolean aiRoomExpired = false;      // the room budget ran out: leave, whatever is left
     boolean aiRoomWasIn = false;        // inRoom last tick (entry / exit edges)
     float aiMountT = 0f;                // vault-mount hop in flight: steering stays neutral so he drops onto the pad
+    // ---------- v2.3-beta27: the ARENA FIGHT + CLIMB DISCIPLINE ----------
+    // Jeff's report (2026-12-09): on World 4-2 AUTO enters the Enemy
+    // Arena, climbs the back wall, and never comes back out. Three
+    // shipped facts chained into the park: the goal layer went silent
+    // for the whole fight (the arena suppression), the course brain's
+    // only drive is rightward, and Nova's climb made the room's far
+    // wall magnetic. Beta27 answers all three: a FIGHT goal (below),
+    // a fair exit (the arena door never locks — spawnArenaWave), and
+    // a climb discipline (aiClimbDiscipline) that treats climbing as
+    // a means, never a behaviour.
+    Enemy aiFightShell = null;          // the still shell the fight goal means to kick at a Spiky
+    Plat aiFightPerch = null;           // the plat the fight goal is serving as a refuge
+    int aiFightFromState = 0;           // the enemy state the fight goal was chosen in
+    int aiArenaBans = 0;                // fight goals that burned their budget this visit
+    String aiClimbKey = null;           // face key of the current climb episode
+    float aiClimbT = 0f;                // accumulated climb seconds this episode
+    float aiClimbBaseY = 0f;            // hy where the episode's first climb began
+    float aiClimbIdleT = 9f;            // seconds since the last climb (episode window)
+    boolean aiClimbStruck = false;      // this episode already paid its strike
+    boolean aiClimbDropMode = false;    // dropping off an unjustified face: press away, no re-grab till grounded
+    int aiClimbDropDir = 1;             // the face direction the drop mode is escaping
     // ---------- v2.3-beta26: the ROOM PLANNER + RUN MEMORY ----------
     // Jeff's report (2026-12-09): AUTO beelined under L2's Soles chest
     // and looped in the room on the last coins — the greedy steering
@@ -516,7 +537,7 @@ public class GameView extends View {
     final Map<String, Integer> aiRunFails = new HashMap<>(); // run-scoped failure counts per prize
     static class AiOut { boolean goR, goL, jump, full, hold; }
     final AiOut aiOut = new AiOut();
-    void aiGoalClear() { aiGoalKind = AIG_NONE; aiGoalObj = null; aiGoalPlat = null; }
+    void aiGoalClear() { aiGoalKind = AIG_NONE; aiGoalObj = null; aiGoalPlat = null; aiFightShell = null; aiFightPerch = null; }   // v2.3-beta27: a cleared goal drops its shell play + perch
     void aiGoalBanNow() {
         if (aiGoalObj != null && !aiGoalBan.contains(aiGoalObj)) aiGoalBan.add(aiGoalObj);
         if (aiPlanGoal != null && aiPlanGoal == aiGoalObj) aiPlanClear();   // v2.3-beta26: a banned goal's plan dies with it
@@ -7497,11 +7518,13 @@ public class GameView extends View {
     }
     void spawnArenaWave(int n) {
         if (n == 1) {
-            // the door locks behind the hero (§3.4): a full-height wall
-            for (int i = 0; i < 8; i++) {
-                Solid s = new Solid(); s.x = roomX0 + 8.2f; s.y = groundY - 3f - 3f * i;
-                solids.add(s); roomLock.add(s);
-            }
+            // v2.3-beta27: NO lock wall. Pre-beta27 the wave sealed the
+            // exit door behind a full-height wall at +8.2 until the
+            // arena cleared — a roach motel if the waves could not be
+            // finished (the wave-2 Spiky dies only to a shell or fire).
+            // The fair rule: the exit is ALWAYS available; clearing
+            // the arena is what buys the reward chests. roomLock stays
+            // as an always-empty list so clearArena keeps its shape.
             spawnRoomEnemy(EK_WALKER, roomX0 + 30f); spawnRoomEnemy(EK_WALKER, roomX0 + 44f);
             showToast("WAVE 1!");
         } else if (n == 2) {
@@ -10850,6 +10873,7 @@ public class GameView extends View {
     }
     void aiSetGoal(int kind, Object obj, float x, float y, float budget) {
         aiGoalKind = kind; aiGoalObj = obj; aiGoalX = x; aiGoalY = y; aiGoalT = budget; aiGoalPlat = null;
+        if (kind == AIG_FIGHT) aiFightFromState = ((Enemy) obj).state;   // v2.3-beta27: done when the target leaves this state
     }
     boolean aiTubeMemoLive(TubeR t) {
         for (int i = 0; i < aiTubeMemo.size(); i++)
@@ -10867,21 +10891,118 @@ public class GameView extends View {
      *  so a fight never drains a goal's budget. */
     void aiExploreTick() {
         float heroCx = hx + 1.3f;
-        if (inRoom && !aiRoomWasIn) { aiRoomT = 50f; aiRoomExpired = false; }   // a fresh room budget
+        if (inRoom && !aiRoomWasIn) { aiRoomT = 50f; aiRoomExpired = false; aiArenaBans = 0; }   // a fresh room budget (+ v2.3-beta27: per-visit fight tally)
         if (!inRoom && aiRoomWasIn) { aiRoomT = 0f; aiPlanClear(); }   // v2.3-beta26: leaving the room retires its plan
         aiRoomWasIn = inRoom;
         if (doorFade > 0f || tubeFade > 0f) return;   // a transition is in flight; the world is frozen anyway
         if (aiGoalKind != AIG_NONE) {
             boolean done = false;
-            switch (aiGoalKind) {
-                case AIG_CHEST: done = ((ChestR) aiGoalObj).opened; break;
-                case AIG_SHARD: done = ((ShardR) aiGoalObj).got; break;
-                case AIG_DOOR: done = inRoom; break;
-                case AIG_EXIT: done = !inRoom; break;
-                case AIG_TUBE: {
-                    TubeR t = (TubeR) aiGoalObj;
-                    done = t.pair != null && Math.abs(heroCx - (t.pair.x + 1.5f)) < 4f && Math.abs(hy - t.pair.y) < 3.5f;
-                    break;
+            if (aiGoalKind == AIG_FIGHT) {
+                Enemy e = (Enemy) aiGoalObj;
+                // v2.3-beta27: the target moves — refresh the steering
+                // point every tick. The shell we meant to kick may wake
+                // (state 0): then IT is the stompable target again.
+                if (aiFightShell != null && aiFightShell.state == 0) {
+                    aiGoalObj = aiFightShell; e = aiFightShell; aiFightShell = null;
+                    aiGoalT = Math.max(aiGoalT, 6f);
+                }
+                // v2.3-beta27 PERCH PLAY: the room's plats are the
+                // designed refuge. When foes converge (2+ live foes
+                // close at her level, or a charger dashing near), the
+                // serve point becomes the plat nearest the TARGET and
+                // the planner routes her up — from the perch the pack
+                // passes below out of reach; when the target crosses
+                // under her, the serve flips back to the foe and the
+                // plan's drop edge + the air branch's stomp steering
+                // put her on his head.
+                Plat perch = null;
+                if (inRoom) {
+                    int near = 0; boolean dashNear = false;
+                    for (Enemy oe : enemies) {
+                        if (oe.state != 0 && oe.state != 6) continue;
+                        if (oe.x < roomX0 || oe.x >= roomX0 + 54f) continue;
+                        if (Math.abs(oe.feetY(time) - hy) >= 3.5f) continue;
+                        float od = Math.abs((oe.x + 2.2f) - heroCx);
+                        if (od < 9f) near++;
+                        if (oe.kind == EK_CHARGER && oe.state == 6 && od < 13f) dashNear = true;
+                    }
+                    if (near >= 2 || dashNear) {
+                        float bd = 1e9f;
+                        for (Plat pl : plats) {
+                            if (pl.ghost || pl.dyn != 0 || pl.cracked || pl.w >= 53f) continue;
+                            if (pl.x < roomX0 - 0.5f || pl.x + pl.w > roomX0 + 54.5f) continue;
+                            float d = Math.abs((pl.x + pl.w / 2f) - (e.x + 2.2f));
+                            if (d < bd) { bd = d; perch = pl; }
+                        }
+                    }
+                }
+                if (perch != null && !(standPlat == perch && (e.state == 0 || e.state == 6)
+                        && Math.abs((e.x + 2.2f) - heroCx) < 5.5f)) {
+                    aiFightPerch = perch;
+                    aiGoalX = perch.x + perch.w / 2f; aiGoalY = perch.y;
+                } else {
+                    aiFightPerch = null;
+                    if (aiFightShell != null && aiFightShell.state == 1) {
+                        // aim THROUGH the shell, at a point past it on
+                        // the Spiky's side: walking to the serve point
+                        // crosses the shell, and the crossing IS the
+                        // kick (a stand-off point short of the shell
+                        // was never crossed, so the kick never fired)
+                        float scx = aiFightShell.x + 2.2f, tcx = e.x + 2.2f;
+                        aiGoalX = scx + (scx < tcx ? 2.6f : -2.6f);
+                    } else {
+                        if (aiFightShell != null && aiFightShell.state != 1) aiFightShell = null;   // kicked / gone: steer at the target itself
+                        aiGoalX = e.x + 2.2f;
+                    }
+                    aiGoalY = groundY;
+                }
+                if (aiPlanGoal == e && Math.abs(aiPlanTx - aiGoalX) + Math.abs(aiPlanTy - aiGoalY) > 7f)
+                    aiPlanClear();   // the serve point moved: replan to it
+                if (aiFightFromState == 1) {
+                    // a WAIT goal (a still shell between waves): done
+                    // when the shell leaves state 1 — and it YIELDS the
+                    // moment any real foe is live in the strip, so a
+                    // fresh wave never finds her parked beside it.
+                    done = e.state != 1 || !(arenaWave >= 1 && arenaWave <= 8);
+                    if (!done) {
+                        for (Enemy oe : enemies) {
+                            if (oe != e && (oe.state == 0 || oe.state == 6) && oe.x >= roomX0 && oe.x < roomX0 + 54f) { done = true; break; }
+                        }
+                    }
+                } else {
+                    // a live target is engaged in state 0 AND in the
+                    // charger's dash state 6 (the foe scan's own pair);
+                    // done only when it is neutralised (shelled / dead)
+                    done = (e.state != 0 && e.state != 6) || !(arenaWave >= 1 && arenaWave <= 8);
+                }
+                if (aiArenaRetreat()) {
+                    // v2.3-beta27: the arena is OPTIONAL content (its
+                    // chests are the prize, the level is the job) — a
+                    // losing fight is abandoned AT ONCE: the exit goal
+                    // is set directly, not via the (grounded-gated)
+                    // selection, so even a wall-clinging hero gets it —
+                    // the return steering's away-press is itself the
+                    // climb disengage, then the plan routes her out
+                    // from the floor.
+                    boolean set = false;
+                    for (DoorR d : doors) if (d.exit) {
+                        aiGoalClear();
+                        aiSetGoal(AIG_EXIT, d, d.x + 2.5f, d.y, 20f);
+                        set = true; break;
+                    }
+                    done = !set;
+                }
+            } else {
+                switch (aiGoalKind) {
+                    case AIG_CHEST: done = ((ChestR) aiGoalObj).opened; break;
+                    case AIG_SHARD: done = ((ShardR) aiGoalObj).got; break;
+                    case AIG_DOOR: done = inRoom; break;
+                    case AIG_EXIT: done = !inRoom; break;
+                    case AIG_TUBE: {
+                        TubeR t = (TubeR) aiGoalObj;
+                        done = t.pair != null && Math.abs(heroCx - (t.pair.x + 1.5f)) < 4f && Math.abs(hy - t.pair.y) < 3.5f;
+                        break;
+                    }
                 }
             }
             if (done) {
@@ -10899,6 +11020,8 @@ public class GameView extends View {
                     // budget is an execution failure in the run memory
                     if (inRoom && (aiGoalKind == AIG_CHEST || aiGoalKind == AIG_SHARD))
                         aiRunNoteFail(aiGoalKey(aiGoalKind, aiGoalX, aiGoalY), false);
+                    if (inRoom && aiGoalKind == AIG_FIGHT)
+                        aiArenaBans++;   // v2.3-beta27: two burned fights = the arena is done-as-possible
                     aiGoalBanNow();
                 }
             }
@@ -10924,6 +11047,82 @@ public class GameView extends View {
             aiWaitWitSet = true;
         }
     }
+    /** v2.3-beta27: is this fight a losing one? At one heart,
+     *  always. At two hearts, only while two or more foes are still
+     *  live in the strip — one stomp from finishing a wave, she
+     *  finishes it; outnumbered and bleeding, she leaves. */
+    boolean aiArenaRetreat() {
+        if (hearts <= 1) return true;
+        if (hearts <= 2) {
+            int live = 0;
+            for (Enemy oe : enemies)
+                if ((oe.state == 0 || oe.state == 6) && oe.x >= roomX0 && oe.x < roomX0 + 54f) live++;
+            if (live >= 2) return true;
+        }
+        return false;
+    }
+    /** v2.3-beta27: pick the fight goal while an Enemy Arena's waves
+     *  are live. The goal rides the base brain's own foe play (stomp /
+     *  leap / wait, mirrored on the way back) plus the room planner —
+     *  the goal only supplies the heading and keeps it current
+     *  (aiExploreTick tracks the target). Order: a carried shell goes
+     *  to the Spiky; a still shell is kicked at the Spiky; otherwise
+     *  the nearest stompable enemy; a lone Spiky is approached last
+     *  (the base brain leaps or waits it out, and its shell source —
+     *  a shelled walker — always wakes back into a stompable target);
+     *  between waves, wait by the nearest still shell. */
+    void aiArenaSelect(float heroCx) {
+        Enemy spiky = null; float bd = 1e9f;
+        for (Enemy e : enemies) {
+            if (e.state == 0 && e.kind == EK_SPIKY && e.x >= roomX0 && e.x < roomX0 + 54f) {
+                float d = Math.abs((e.x + 2.2f) - heroCx);
+                if (d < bd) { bd = d; spiky = e; }
+            }
+        }
+        if (spiky != null && !aiGoalBan.contains(spiky)) {
+            if (carrying != null) {
+                aiFightShell = null;
+                aiSetGoal(AIG_FIGHT, spiky, spiky.x + 2.2f, groundY, 12f); return;
+            }
+            for (Enemy e : enemies) {
+                if (e.state == 1 && e.x >= roomX0 && e.x < roomX0 + 54f) {
+                    aiFightShell = e;
+                    float scx = e.x + 2.2f, tcx = spiky.x + 2.2f;
+                    aiSetGoal(AIG_FIGHT, spiky, scx + (scx < tcx ? 2.6f : -2.6f), groundY, 12f); return;
+                }
+            }
+        }
+        Enemy best = null; bd = 1e9f;
+        for (Enemy e : enemies) {
+            if (e.state != 0 && e.state != 6) continue;
+            if (e.kind == EK_SPIKY || e.x < roomX0 || e.x >= roomX0 + 54f) continue;
+            if (aiGoalBan.contains(e)) continue;
+            float d = Math.abs((e.x + 2.2f) - heroCx);
+            if (d < bd) { bd = d; best = e; }
+        }
+        if (best != null) {
+            aiFightShell = null;
+            aiSetGoal(AIG_FIGHT, best, best.x + 2.2f, groundY, 12f); return;
+        }
+        if (spiky != null && !aiGoalBan.contains(spiky)) {
+            aiFightShell = null;
+            aiSetGoal(AIG_FIGHT, spiky, spiky.x + 2.2f, groundY, 12f); return;
+        }
+        // between waves (or with every live enemy banned): wait by the
+        // nearest still shell instead of charging the room's far wall —
+        // it wakes into the next stompable target on its own clock.
+        best = null; bd = 1e9f;
+        for (Enemy e : enemies) {
+            if (e.state != 1 || e.x < roomX0 || e.x >= roomX0 + 54f) continue;
+            if (aiGoalBan.contains(e)) continue;
+            float d = Math.abs((e.x + 2.2f) - heroCx);
+            if (d < bd) { bd = d; best = e; }
+        }
+        if (best != null) {
+            aiFightShell = null;
+            aiSetGoal(AIG_FIGHT, best, best.x + 2.2f, groundY, 12f); return;
+        }
+    }
     /** Pick the next goal, in Jeff's priority: the gear first (a
      *  sub-boss drop, a gear chest, a door whose room hides one), then
      *  shards, then the small change, then a tube that leaps the route
@@ -10932,13 +11131,31 @@ public class GameView extends View {
      *  the course in front of it. */
     void aiExploreSelect(float heroCx) {
         if (inRoom) {
-            // an Enemy Arena mid-waves owns the room (and the exit is
-            // locked behind its wall) — no goals until it clears.
             // Room goals are scoped to the strip (x >= roomX0): the
             // course's own prizes stay the course brain's business —
             // an unscoped scan would march him out through the wall
             // after a vault shard on the far side of the level.
-            if (arenaWave >= 1 && arenaWave <= 8) return;
+            if (arenaWave >= 1 && arenaWave <= 8) {
+                // v2.3-beta27: an Enemy Arena mid-waves owns the room,
+                // but it no longer owns the BRAIN. Pre-beta27 the goal
+                // layer went silent for the whole fight (the shipped
+                // suppression) and the course brain — whose only drive
+                // is rightward — parked Nova on the room's back wall.
+                // Now: while the room clock runs, AUTO fights
+                // (aiArenaSelect); once the clock is spent, the exit
+                // outranks the fight. The exit is never locked since
+                // beta27, so a room is always leavable. The retreat is
+                // also honest about a losing fight (aiArenaRetreat),
+                // or after two targets burned their whole budget, the
+                // arena is done-as-possible and AUTO leaves with the
+                // level still winnable.
+                if (aiRoomExpired || aiArenaRetreat() || aiArenaBans >= 2) {
+                    for (DoorR d : doors) if (d.exit) { aiSetGoal(AIG_EXIT, d, d.x + 2.5f, d.y, 20f); return; }
+                    return;
+                }
+                aiArenaSelect(heroCx);
+                return;
+            }
             if (!aiRoomExpired) {
                 // v2.3-beta26: a room prize is only selected when the
                 // planner can route to it FROM HERE and the run memory
@@ -11244,6 +11461,7 @@ public class GameView extends View {
         } else {
             if (aiGoalObj != null && aiGoalObj == aiPlanGoal) {
                 aiRunNoteFail(aiGoalKey(aiGoalKind, aiGoalX, aiGoalY), false);
+                if (aiGoalKind == AIG_FIGHT) aiArenaBans++;   // v2.3-beta27: an unroutable fight counts toward the retreat
                 aiGoalBanNow();
             }
             aiPlanClear();
@@ -11882,7 +12100,7 @@ public class GameView extends View {
                 // or a hold, the plan waits its turn.
                 boolean goalPlanDrove = false;
                 if (aiGoalKind != AIG_NONE && inRoom
-                        && (aiGoalKind == AIG_CHEST || aiGoalKind == AIG_SHARD || aiGoalKind == AIG_EXIT)) {
+                        && (aiGoalKind == AIG_CHEST || aiGoalKind == AIG_SHARD || aiGoalKind == AIG_EXIT || aiGoalKind == AIG_FIGHT)) {
                     if (aiPlanGoal != aiGoalObj) {
                         if (aiPlanForDetour && aiGoalPlat != null && aiGoalPlat == aiPlanGoal) {
                             goalPlanDrove = true;   // the goal's own hand-off detour is driving its plan (collecting, above)
@@ -12080,9 +12298,83 @@ public class GameView extends View {
                 }
             }
         }
+        int lr = aiClimbDiscipline(goL, goR);   // v2.3-beta27: Nova never parks on a wall
+        goL = (lr & 1) != 0; goR = (lr & 2) != 0;
         padL = goL; padR = goR && !goL;
         padD = aiPoundArm && heroChar == CH_GEAR && !hOnGround;   // v0.9: ▼ mid-air = Gearbeard's pound
         if (jump) { pressJump(); aiHoldFull = full; }
+    }
+
+    String aiClimbKeyOf(float faceX, int dir) {
+        return curLevel + ":CLIMB:" + Math.round(faceX * 2) + ":" + dir;
+    }
+    /** A climb is a means, never a behaviour: it is justified only
+     *  inside a designed climb shaft (a GK_CLIMB gate is near). The
+     *  planner's graph has no climb edges, so no plan ever needs one;
+     *  boss fights never reach this code (aiBossDrive returns first). */
+    boolean aiClimbJustified() {
+        Gate g = gateNear(30f);
+        return g != null && g.kind == GK_CLIMB;
+    }
+    /** v2.3-beta27 WALL-CLIMB DISCIPLINE. Runs at the pad-write end of
+     *  aiDecide; returns the (goL, goR) bitmask to actually write.
+     *  While Nova climbs a face no climb gate justifies, seven cells
+     *  of ascent in one episode (or 2.5s of slow creep — the bound is
+     *  distance-first because the room wall re-grabs seamlessly and
+     *  summits in ~1.5s) pays one run-memory strike against the face
+     *  and enters DROP MODE: the pads press AWAY from the face — the
+     *  physics' own disengage — and keep the toward-press suppressed
+     *  until she is grounded, so the fall cannot re-grab (a padD
+     *  slide only reaches the current wall segment's bottom and
+     *  ratchets). An episode spans re-grabs at the same face within
+     *  a second. A face with two strikes is banned for the run: the
+     *  want-press toward it is suppressed at the pads and the grab
+     *  never engages. */
+    int aiClimbDiscipline(boolean goL, boolean goR) {
+        if (heroChar != CH_NOVA) {
+            aiClimbDropMode = false;
+            return (goL ? 1 : 0) | (goR ? 2 : 0);
+        }
+        if (climbing) {
+            String key = aiClimbKeyOf(climbFaceX, climbDir);
+            if (!key.equals(aiClimbKey)) {
+                aiClimbKey = key; aiClimbT = 0f; aiClimbStruck = false;
+                aiClimbBaseY = hy;
+            }
+            aiClimbIdleT = 0f;
+            aiClimbT += 0.1f;
+            if ((aiClimbBaseY - hy > 7f || aiClimbT > 2.5f) && !aiClimbJustified()) {
+                if (!aiClimbStruck) {
+                    aiClimbStruck = true;
+                    aiRunNoteFail(key, false);
+                }
+                aiClimbDropMode = true; aiClimbDropDir = climbDir;
+            }
+            if (aiClimbDropMode) {
+                return climbDir > 0 ? 1 : 2;   // press away from the face
+            }
+            return (goL ? 1 : 0) | (goR ? 2 : 0);
+        }
+        aiClimbIdleT += 0.1f;
+        if (aiClimbIdleT > 1f) {
+            aiClimbKey = null; aiClimbT = 0f; aiClimbStruck = false;
+        }
+        if (aiClimbDropMode) {
+            if (hOnGround) {
+                aiClimbDropMode = false;
+            } else {
+                if (aiClimbDropDir > 0) goR = false; else goL = false;
+                return (goL ? 1 : 0) | (goR ? 2 : 0);
+            }
+        }
+        int want = (goR ? 1 : 0) - (goL ? 1 : 0);
+        if (want != 0) {
+            float[] f = climbFaceAt(want);
+            if (f != null && aiRunBanned(aiClimbKeyOf(f[2], want))) {
+                if (want > 0) goR = false; else goL = false;
+            }
+        }
+        return (goL ? 1 : 0) | (goR ? 2 : 0);
     }
 
     /** Start the builder WATCH: auto-play the editor's current objects. */

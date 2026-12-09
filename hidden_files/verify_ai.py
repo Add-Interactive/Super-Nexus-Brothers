@@ -2041,6 +2041,163 @@ if SRC.count('aiRunBan.clear()') < 2:
 else:
     rows.append('beta26 source tie-in: GameView.java carries the room planner (graph / BFS / drive), the run memory (bans + two-strike counts, cleared at both run entries, never in prefs), the genBeta26 flag and the pre-beta26 room matcher, and the L2 spring-bridge authoring')
 
+# ================= v2.3-beta27: AUTO LEAVES THE ARENA =================
+# Jeff's report (2026-12-09 10:39): "The door on 4-2 — when auto play
+# goes in, he climbs up the back wall and thinks he can keep going; he
+# doesn't turn around and go back out of the room." World 4-2 = L14,
+# whose door room is the Enemy Arena; its designed hero is Nova, the
+# wall-climber. The reproduction (the arena wave machine was NOT
+# ported before this build — ported minimally and faithfully here:
+# waves, wave-advance, reward chests; the pre-beta27 lock wall was
+# ported and then removed again by the fair-exit rule below): on the
+# beta26 brain AUTO enters, the goal layer goes silent for the whole
+# fight (the shipped arena suppression), the course brain's only
+# drive is rightward, Nova's climb grabs the room's far wall, the
+# mount-staircase parks her at the ceiling corner, and she is STILL
+# there 160s later — the watchdog counts her bobbing as progress, the
+# planner cannot locate a clinging hero, the room budget's expiry
+# only bans a goal that doesn't exist, and the exit is anyway locked
+# behind the wave's wall (whose wave-2 Spiky dies only to a shell or
+# fire — an AUTO that can't arrange the kick can NEVER leave).
+# beta27 answers every link: (1) the FIGHT goal — while waves are
+# live AUTO fights (nearest stompable foe, the Spiky by shell-kick
+# or carried shell, a still shell as the between-waves wait), with a
+# PERCH serve (the room's plats, routed by the beta26 planner) when
+# foes converge; (2) the exit is a goal with teeth — the room clock,
+# a losing fight (aiArenaRetreat: 1 heart, or 2 hearts while 2+ foes
+# live), or two burned fight budgets end the visit, and the 1-heart
+# pre-emption sets the exit goal directly so even a clinging hero
+# gets it (the return steering's away-press IS the climb disengage);
+# (3) the fair-exit rule — the arena door NEVER locks (the lock wall
+# is gone from spawnArenaWave in Java and from the port here):
+# clearing buys the chests, leaving is always allowed; (4) the
+# CLIMB DISCIPLINE — an unjustified climb (no GK_CLIMB gate near)
+# that gains 7 cells in one episode enters drop mode (press away,
+# no re-grab until grounded) and pays a run-memory strike; two
+# strikes ban the face for the run.
+# (a) THE fixture: Jeff's level, the campaign contract — up to 5
+# jittered attempts per seed; the level must fall, no room visit may
+# park (visit bound, wall-top park window, climb-time bound).
+def _b27_campaign(seed):
+    _st = [seed]
+    def _rnd():
+        _st[0] = (_st[0] * 25214903917 + 11) & 0xFFFFFFFFFFFF
+        return _st[0] / float(1 << 48)
+    _sim.BrainNew.RUN_BAN.clear(); _sim.BrainNew.RUN_FAILS.clear()
+    _att = 0; _cleared = False; _worstVisit = 0.0; _worstPark = 0.0; _worstClimb = 0.0
+    while _att < 5 and not _cleared:
+        _att += 1
+        _s = _sim.Sim(13, _sim.BrainNew)
+        _in = False; _t0 = 0.0; _park = 0.0; _climb = 0.0
+        while _s.time < 300.0 and not _s.done:
+            _r = _rnd()
+            _dt = (1 / 60) if _r < 0.86 else ((1 / 45) if _r < 0.93 else ((1 / 30) if _r < 0.98 else 0.05))
+            _s.step(_dt)
+            if _s.in_room:
+                if not _in: _in = True; _t0 = _s.time
+                if _s.climbing: _climb += _dt
+                if (_s.hx - _s.room_x0) > 50 and _s.hy < GY - 20: _park += _dt
+                else: _park = 0.0
+                _worstPark = max(_worstPark, _park)
+            elif _in:
+                _in = False; _worstVisit = max(_worstVisit, _s.time - _t0); _park = 0.0
+        if _in: _worstVisit = max(_worstVisit, _s.time - _t0)
+        _worstClimb = max(_worstClimb, _climb)
+        _cleared = _s.cleared
+    return _cleared, _att, _worstVisit, _worstPark, _worstClimb
+for _seed27 in (1234567, 2024):
+    _c27, _a27, _v27, _p27, _cl27 = _b27_campaign(_seed27)
+    if not (_c27 and _a27 <= 5 and _v27 <= 75.0 and _p27 < 2.0 and _cl27 <= 6.0):
+        fails.append(f'beta27 (a) L14 campaign seed={_seed27}: cleared={_c27} attempts={_a27} worstVisit={_v27:.1f}s worstPark={_p27:.1f}s worstClimb={_cl27:.1f}s')
+    else:
+        rows.append(f'beta27 (a): World 4-2 under the campaign contract (seed {_seed27}) — AUTO clears in {_a27} attempt(s); the arena is fought or fairly abandoned and left by the door (longest visit {_v27:.1f}s, wall-top park {_p27:.1f}s, climb {_cl27:.1f}s — the beta26 port parked at the ceiling corner past 160s)')
+# (b) THE CLEAR PATH: with the waves removed by the fixture's hand
+# (the brain's fight is pinned by (a); this pins what a clear BUYS),
+# clearArena's chests spawn, AUTO claims both, and leaves by the door.
+_sb27 = _sim.Sim(13, _sim.BrainNew)
+_sim.BrainNew.RUN_BAN.clear(); _sim.BrainNew.RUN_FAILS.clear()
+while _sb27.time < 300.0 and not _sb27.done:
+    _sb27.step(1 / 60)
+    if _sb27.in_room and _sb27.arena_wave >= 1:
+        for _e in _sb27.w.enemies:
+            if _sb27.room_x0 <= _e.x < _sb27.room_x0 + 54 and _e.state in (0, 1, 6): _e.state = 8
+if not (_sb27.cleared and _sb27.chestsOpened >= 2 and _sb27.doorsUsed >= 2):
+    fails.append(f'beta27 (b) arena clear loot+exit: cleared={_sb27.cleared} chests={_sb27.chestsOpened} doors={_sb27.doorsUsed} wiped={_sb27.wiped}')
+else:
+    rows.append('beta27 (b): once the arena is cleared, its reward chests spawn and AUTO claims both, then walks out the door and finishes World 4-2 — clearing is what buys the loot, leaving was never the prize')
+# (c) EXIT-GOAL PRIORITY, unit-pinned on the live room: waves live +
+# clock running + healthy = a FIGHT goal; clock spent = the EXIT;
+# one heart = the EXIT (the retreat outranks the fight).
+_sc27 = _sim.Sim(13, _sim.BrainNew)
+_sim.BrainNew.RUN_BAN.clear(); _sim.BrainNew.RUN_FAILS.clear()
+while not (_sc27.in_room and _sc27.arena_alive() > 0) and _sc27.time < 120.0 and not _sc27.done:
+    _sc27.step(1 / 60)
+_bc27 = _sc27.brain
+_bc27.goal_clear(); _sc27.hearts = 3; _bc27.roomExpired = False; _bc27.arenaBans = 0
+_bc27.explore_select(_sc27.hx + 1.3)
+_fightOk = _bc27.goalKind == 'fight'
+_bc27.goal_clear(); _bc27.roomExpired = True
+_bc27.explore_select(_sc27.hx + 1.3)
+_expOk = _bc27.goalKind == 'exit'
+_bc27.goal_clear(); _bc27.roomExpired = False; _sc27.hearts = 1
+_bc27.explore_select(_sc27.hx + 1.3)
+_retOk = _bc27.goalKind == 'exit'
+if not (_fightOk and _expOk and _retOk):
+    fails.append(f'beta27 (c) exit-goal priority: fight={_fightOk} expiredExit={_expOk} retreatExit={_retOk}')
+else:
+    rows.append('beta27 (c): exit-goal priority — mid-waves and healthy, AUTO fights; the moment the room clock is spent or the fight is losing (1 heart), the exit door is the goal')
+# (d) CLIMB DISCIPLINE, unit-pinned: an unjustified climb that gains
+# 7+ cells enters drop mode (press away; the toward-press stays
+# suppressed while she falls clear; grounded clears it) and pays one
+# run-memory strike per episode — the second episode bans the face
+# for the run. Inside a designed climb shaft (GK_CLIMB), the same
+# ascent is none of the discipline's business.
+_sim.BrainNew.RUN_BAN.clear(); _sim.BrainNew.RUN_FAILS.clear()
+_su27 = _sim.Sim(13, _sim.BrainNew)
+_bu27 = _su27.brain
+_su27.climbing = True; _su27.climbDir = 1; _su27.climbFaceX = 999.5
+_su27.hy = GY - 1.0
+_o1 = _bu27.climb_discipline(False, True)          # the episode opens at the base: no intervention
+_dropOff = not _bu27.climbDropMode
+_su27.hy = GY - 9.0                                 # 8 cells up an unjustified face
+_o2 = _bu27.climb_discipline(False, True)          # drop mode: press AWAY from the face
+_key27 = _bu27.climb_key(999.5, 1)
+_strike1 = _sim.BrainNew.RUN_FAILS.get(_key27) == 1 and _key27 not in _sim.BrainNew.RUN_BAN
+_su27.climbing = False; _su27.onGround = False
+_o3 = _bu27.climb_discipline(True, False)          # falling clear: the toward-press stays suppressed
+_su27.onGround = True
+for _i in range(11): _bu27.climb_discipline(False, False)   # grounded: drop mode clears; the episode ages out
+_dropCleared = not _bu27.climbDropMode
+_su27.climbing = True; _su27.hy = GY - 1.0
+_bu27.climb_discipline(False, True)
+_su27.hy = GY - 9.0
+_bu27.climb_discipline(False, True)                # the second episode pays strike two
+_banned27 = _key27 in _sim.BrainNew.RUN_BAN
+_sj27 = _sim.Sim(8, _sim.BrainNew)                  # World 3-1: the designed climb shaft
+_bj27 = _sj27.brain
+_gk27 = [g for g in _sj27.w.gates if g[0] == _sim.GK_CLIMB][0]
+_sj27.hx = (_gk27[1] + _gk27[2]) / 2
+_sj27.climbing = True; _sj27.climbDir = 1; _sj27.climbFaceX = 555.5
+_sj27.hy = GY - 1.0
+_bj27.climb_discipline(False, True)
+_sj27.hy = GY - 12.0
+_oj27 = _bj27.climb_discipline(False, True)         # justified: untouched, no drop mode
+_justOk = _oj27 == (False, True) and not _bj27.climbDropMode
+if not (_o1 == (False, True) and _dropOff and _o2 == (False, True) and _bu27.climbDropMode
+        and _strike1 and _o3 == (False, False) and _dropCleared and _banned27 and _justOk):
+    fails.append(f'beta27 (d) climb discipline: open={_o1}/{_dropOff} drop={_o2} strike1={_strike1} fallSuppress={_o3} cleared={_dropCleared} banned={_banned27} justified={_justOk}')
+else:
+    rows.append('beta27 (d): climb discipline — 7 cells up an unjustified face drops Nova off it (away-press, no re-grab while she falls, one strike per episode, two strikes ban the face for the run); inside World 3-1\'s designed climb shaft the same ascent is left alone')
+# source tie-in: the Java fight goal, fair exit, and climb discipline
+for marker in ('AIG_FIGHT', 'aiArenaSelect', 'aiArenaRetreat', 'aiClimbDiscipline',
+               'NO lock wall', 'PERCH PLAY', 'WALL-CLIMB DISCIPLINE', 'AIG_FIGHT = 6'):
+    if marker not in SRC:
+        fails.append(f'beta27 source tie-in missing in GameView.java: {marker!r}')
+if 'roomLock.add' in SRC:
+    fails.append('beta27 source tie-in: the arena lock wall is still spawned in GameView.java (roomLock.add)')
+else:
+    rows.append('beta27 source tie-in: GameView.java carries the FIGHT goal (select / retreat / perch play), the fair exit (no lock wall is ever spawned), and the climb discipline at the pad write')
+
 for r in rows:
     print(' ', r)
 if fails:

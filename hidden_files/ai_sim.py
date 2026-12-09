@@ -13,8 +13,9 @@ genWide draw replay below — java.util.Random through the style/coin/block
 draws, with the beta4 clearance rule; legacy_blocks() replays the pre-beta4
 rule for the stall fixture). v2.3-beta14: doors / tubes / chests / shards
 ARE modelled for the NEW brain's exploration layer (rooms ported from
-authorRoom; the Enemy Arena wave machine is NOT ported — arena rooms
-carry their authored geometry only, so L18's Anchor chest never spawns
+authorRoom; the Enemy Arena wave machine IS ported as of v2.3-beta27
+(waves + reward chests; the pre-beta27 lock wall was ported and then
+removed again by beta27's fair-exit rule), so L18's Anchor chest spawns
 here), and boss FIGHTS
 (the boss driver aiBossDrive is unchanged by beta4 — a boss level's course
 counts as traversed when the hero reaches the arena gate), groundY fixed at
@@ -781,6 +782,13 @@ class Sim:
         s.in_room = False; s.room_id = -1; s.room_x0 = 0.0
         s.room_return = (5.0, GY); s.room_base = None
         s.tube_cd = 0.0; s.room_spark_taken = False
+        # v2.3-beta27: the Enemy Arena wave machine (updateRooms port —
+        # L14/L18 rooms): wave state, the inter-wave timer, the door
+        # lock wall's solids, and the per-attempt "arena already run"
+        # flag (Java reads the player's roomDone pref here; an AUTO
+        # attempt never sets that pref, so a fresh attempt always
+        # faces the waves — the conservative reading).
+        s.arena_wave = 0; s.arena_t = 0.0; s.room_lock = []; s.arena_done = False
         s.doorsUsed = 0; s.tubesUsed = 0; s.chestsOpened = 0; s.shardsGot = 0
         if s.w.boss is not None:
             s._init_boss()
@@ -865,6 +873,11 @@ class Sim:
             elif k == 'tube': w.tubes.append(TubeS(off + it[1], GY, it[2], world=True))
         pair_tubes(w)
         s.in_room = True
+        # v2.3-beta27: entering an Enemy Arena room arms wave 1
+        # (enterRoom port: L14/L18, room 0, arena not yet done)
+        s.arena_wave = 0; s.arena_t = 0.0; s.room_lock = []
+        if s.idx in (13, 17) and door.room_id == 0 and not s.arena_done:
+            s.arena_wave = 1; s.arena_t = 1.0
         s.hx, s.hy = off + 12.5, GY
         s.hvx = s.hvy = 0.0; s.onGround = True; s.standPlat = None
         s.lastSafeX, s.lastSafeY = s.hx, s.hy
@@ -875,6 +888,7 @@ class Sim:
         for k, n in s.room_base.items(): del getattr(w, k)[n:]
         pair_tubes(w)
         s.in_room = False; s.room_id = -1
+        s.arena_wave = 0; s.arena_t = 0.0; s.room_lock = []   # exitRoom port
         s.hx, s.hy = s.room_return
         s.hvx = s.hvy = 0.0; s.onGround = True; s.standPlat = None
         s.lastSafeX, s.lastSafeY = s.hx, s.hy
@@ -898,6 +912,54 @@ class Sim:
                 s.room_spark_taken = True
                 s.w.powers.append([PW_STAR, c.x + 1.7, c.y, False])
         elif c.reward == 3: s.coinsGot += c.param
+    # ---------- v2.3-beta27: the Enemy Arena (updateRooms port) ----------
+    def arena_waves(s): return 3 if s.idx == 17 else 2
+    def arena_alive(s):
+        return sum(1 for e in s.w.enemies
+                   if e.state == 0 and s.room_x0 <= e.x < s.room_x0 + 54.0)
+    def spawn_room_enemy(s, kind, x):
+        s.w.enemies.append(make_enemy(x, GY, kind, 5.0, LV_SPEED[s.idx], s.w))
+    def spawn_arena_wave(s, n):
+        if n == 1:
+            # v2.3-beta27: NO lock wall. Pre-beta27 the wave sealed the
+            # exit door behind a full-height wall at +8.2 until the
+            # arena cleared — a roach motel if the waves could not be
+            # finished (the wave-2 Spiky dies only to a shell or fire).
+            # The fair rule, shipped in the Java too: the exit is
+            # ALWAYS available; clearing the arena is what buys the
+            # reward chests. room_lock stays as an always-empty list
+            # so clear_arena/exit keep their shape.
+            s.spawn_room_enemy(EK_WALKER, s.room_x0 + 30.0)
+            s.spawn_room_enemy(EK_WALKER, s.room_x0 + 44.0)
+        elif n == 2:
+            s.spawn_room_enemy(EK_WALKER, s.room_x0 + 26.0)
+            s.spawn_room_enemy(EK_SPIKY, s.room_x0 + 38.0)
+            s.spawn_room_enemy(EK_CHARGER, s.room_x0 + 47.0)
+            if s.idx == 17: s.spawn_room_enemy(EK_WALKER, s.room_x0 + 33.0)
+        else:
+            s.spawn_room_enemy(EK_WALKER, s.room_x0 + 26.0)
+            s.spawn_room_enemy(EK_BOT, s.room_x0 + 38.0)
+            s.spawn_room_enemy(EK_CHARGER, s.room_x0 + 47.0)
+    def clear_arena(s):
+        for t in s.room_lock:
+            if t in s.w.solids: s.w.solids.remove(t)
+        s.room_lock = []
+        s.arena_done = True   # per-attempt: AUTO never re-enters a done door
+        if s.idx == 13:
+            s.w.chests.append(ChestS(s.room_x0 + 38.0, GY, 1, 2))
+            s.w.chests.append(ChestS(s.room_x0 + 45.0, GY, 2, 0))
+        elif s.idx == 17:
+            s.w.chests.append(ChestS(s.room_x0 + 40.0, GY, 0, G_ANCHOR))
+    def update_rooms(s, dt):
+        if s.in_room and 1 <= s.arena_wave <= 3:
+            if s.arena_t > 0:
+                s.arena_t -= dt
+                if s.arena_t <= 0: s.spawn_arena_wave(s.arena_wave)
+            elif s.arena_alive() == 0:
+                if s.arena_wave < s.arena_waves():
+                    s.arena_wave += 1; s.arena_t = 1.1
+                else:
+                    s.arena_wave = 9; s.clear_arena()
     def next_seg_start(s, afterX):
         best = WW
         for sg in s.w.segs:
@@ -1996,6 +2058,7 @@ class Sim:
                 if abs((s.hx + 1.3) - (sh.x + 1)) < 2.3 and s.hy > sh.y - 6.4 \
                         and s.hy - (4.6 if s.big else 3.1) < sh.y - 0.2:
                     sh.got = True; s.shardsGot += 1
+        s.update_rooms(dt)   # v2.3-beta27: the arena wave machine (updateRooms port)
         s.check_hazards()
         if s.done: return
         s.check_flare()
@@ -2541,6 +2604,20 @@ class BrainNew(BrainBase):
         s.planEdgeT = 0.0
         s.planFails = 0
         s.planBanEdges = []  # "a>b" edges banned for this goal
+        # v2.3-beta27: the ARENA FIGHT goal + Nova's CLIMB DISCIPLINE
+        # (GameView aiArenaSelect / aiClimb* mirror). fightShell is the
+        # still shell the current fight goal means to kick at a Spiky.
+        s.fightShell = None
+        s.fightPerch = None    # the plat the fight goal is serving as a refuge
+        s.fightFromState = 0   # the enemy state the fight goal was chosen in
+        s.arenaBans = 0        # fight goals that burned their whole budget this visit
+        s.climbKey = None      # face key of the current climb episode
+        s.climbT = 0.0         # accumulated climb seconds this episode
+        s.climbBaseY = 0.0     # hy where the episode's first climb began
+        s.climbIdleT = 9.0     # seconds since the last climb (episode window)
+        s.climbStruck = False  # this episode already paid its strike
+        s.climbDropMode = False  # dropping off an unjustified face: press away, no re-grab till grounded
+        s.climbDropDir = 1       # the face direction the drop mode is escaping
 
     def block_threat(s, x0, x1, refY=None):
         """A Nexus block whose bump span intersects [x0, x1] at the
@@ -2627,8 +2704,11 @@ class BrainNew(BrainBase):
     def set_goal(s, kind, obj, x, y, budget):
         s.goalKind, s.goalObj, s.goalX, s.goalY, s.goalT = kind, obj, x, y, budget
         s.goalPlat = None
+        if kind == 'fight': s.fightFromState = obj.state   # v2.3-beta27: done when the target leaves this state
     def goal_clear(s):
         s.goalKind = None; s.goalObj = None; s.goalPlat = None
+        s.fightShell = None   # v2.3-beta27: a cleared goal drops its shell play
+        s.fightPerch = None
     def goal_ban_now(s):
         if s.goalObj is not None and not any(b is s.goalObj for b in s.goalBan):
             s.goalBan.append(s.goalObj)
@@ -2641,12 +2721,101 @@ class BrainNew(BrainBase):
     def explore_tick(s):
         g = s.g
         heroCx = g.hx + 1.3
-        if g.in_room and not s.roomWasIn: s.roomT = 50.0; s.roomExpired = False
+        if g.in_room and not s.roomWasIn: s.roomT = 50.0; s.roomExpired = False; s.arenaBans = 0   # v2.3-beta27: per-visit fight tally
         if not g.in_room and s.roomWasIn: s.roomT = 0.0; s.plan_clear()   # v2.3-beta26: leaving retires the plan
         s.roomWasIn = g.in_room
         if s.goalKind is not None:
             done = False
-            if s.goalKind == 'chest': done = s.goalObj.opened
+            if s.goalKind == 'fight':
+                # v2.3-beta27: the target moves — refresh the steering
+                # point every tick. The shell we meant to kick may wake
+                # (state 0): then IT is the stompable target again.
+                if s.fightShell is not None and s.fightShell.state == 0:
+                    s.goalObj = s.fightShell; s.fightShell = None
+                    s.goalT = max(s.goalT, 6.0)
+                e = s.goalObj
+                # v2.3-beta27 PERCH PLAY: the room's plats are the
+                # designed refuge. When foes converge (2+ live foes
+                # close at her level, or a charger dashing near), the
+                # serve point becomes the nearest plat top and the
+                # planner routes her up — from the perch the pack
+                # passes below out of reach; when the target crosses
+                # under her, the serve flips back to the foe and the
+                # plan's drop edge + the air branch's stomp steering
+                # put her on his head.
+                perch = None
+                if g.in_room:
+                    near = 0; dashNear = False
+                    for oe in g.w.enemies:
+                        if oe.state not in (0, 6) or not (g.room_x0 <= oe.x < g.room_x0 + 54.0): continue
+                        if abs(oe.feetY(g.time) - g.hy) >= 3.5: continue
+                        od = abs((oe.x + 2.2) - heroCx)
+                        if od < 9: near += 1
+                        if oe.kind == EK_CHARGER and oe.state == 6 and od < 13: dashNear = True
+                    if near >= 2 or dashNear:
+                        # the perch nearest the TARGET (she fights
+                        # where he patrols, not where she happens to be)
+                        bd = 1e9
+                        for pl in g.w.plats:
+                            if pl.ghost or pl.dyn != 0 or pl.cracked or pl.w >= 53: continue
+                            if pl.x < g.room_x0 - 0.5 or pl.x + pl.w > g.room_x0 + 54.5: continue
+                            d = abs((pl.x + pl.w / 2) - (e.x + 2.2))
+                            if d < bd: bd = d; perch = pl
+                if perch is not None and not (g.standPlat is perch and e.state in (0, 6)
+                        and abs((e.x + 2.2) - heroCx) < 5.5):
+                    s.fightPerch = perch
+                    s.goalX = perch.x + perch.w / 2; s.goalY = perch.y
+                else:
+                    s.fightPerch = None
+                    if s.fightShell is not None and s.fightShell.state == 1:
+                        # aim THROUGH the shell, at a point past it on
+                        # the Spiky's side: walking to the serve point
+                        # crosses the shell, and the crossing IS the
+                        # kick (a stand-off point short of the shell
+                        # was never crossed, so the kick never fired)
+                        scx = s.fightShell.x + 2.2; tcx = e.x + 2.2
+                        s.goalX = scx + (2.6 if scx < tcx else -2.6)
+                    else:
+                        if s.fightShell is not None and s.fightShell.state != 1:
+                            s.fightShell = None   # kicked / gone: steer at the target itself
+                        s.goalX = e.x + 2.2
+                    s.goalY = GY
+                if s.planGoal is e and abs(s.planTx - s.goalX) + abs(s.planTy - s.goalY) > 7:
+                    s.plan_clear()   # the serve point moved: replan to it
+                if s.fightFromState == 1:
+                    # a WAIT goal (a still shell between waves): done
+                    # when the shell leaves state 1 — and it YIELDS the
+                    # moment any real foe is live in the strip, so a
+                    # fresh wave never finds her parked beside it.
+                    done = (e.state != 1) or not (1 <= g.arena_wave <= 8)
+                    if not done:
+                        for oe in g.w.enemies:
+                            if oe is not e and oe.state in (0, 6) \
+                                    and g.room_x0 <= oe.x < g.room_x0 + 54.0:
+                                done = True; break
+                else:
+                    # a live target is engaged in state 0 AND in the
+                    # charger's dash state 6 (the foe scan's own pair);
+                    # done only when it is neutralised (shelled / dead)
+                    done = (e.state not in (0, 6)) or not (1 <= g.arena_wave <= 8)
+                if s.arena_retreat():
+                    # v2.3-beta27: the arena is OPTIONAL content (its
+                    # chests are the prize, the level is the job) — a
+                    # losing fight is abandoned AT ONCE: the exit goal
+                    # is set directly, not via the (grounded-gated)
+                    # selection, so even a wall-clinging hero gets it —
+                    # the return steering's away-press is itself the
+                    # climb disengage, then the plan routes her out
+                    # from the floor.
+                    for d in g.w.doors:
+                        if d.is_exit:
+                            s.goal_clear()
+                            s.set_goal('exit', d, d.x + 2.5, d.y, 20.0)
+                            done = False
+                            break
+                    else:
+                        done = True
+            elif s.goalKind == 'chest': done = s.goalObj.opened
             elif s.goalKind == 'shard': done = s.goalObj.got
             elif s.goalKind == 'door': done = g.in_room
             elif s.goalKind == 'exit': done = not g.in_room
@@ -2670,6 +2839,8 @@ class BrainNew(BrainBase):
                     # an execution failure in the run memory
                     if g.in_room and s.goalKind in ('chest', 'shard'):
                         s.run_note_fail(s.goal_key(s.goalKind, s.goalX, s.goalY), False)
+                    if g.in_room and s.goalKind == 'fight':
+                        s.arenaBans += 1   # v2.3-beta27: two burned fights = the arena is done-as-possible
                     s.goal_ban_now()
         if s.mountT > 0: s.mountT -= 0.1
         if g.in_room and s.roomT > 0:
@@ -2683,11 +2854,155 @@ class BrainNew(BrainBase):
         if s.goalKind is None and g.onGround: s.explore_select(heroCx)
         if s.goalKind is not None:
             s.waitWit = abs(s.goalX - heroCx) + abs(s.goalY - g.hy)
+    def climb_key(s, faceX, d):
+        return f'{s.g.idx}:CLIMB:{round(faceX * 2)}:{d}'
+    def climb_justified(s):
+        """A climb is a means, never a behaviour: it is justified only
+        inside a designed climb shaft (a GK_CLIMB gate is near). The
+        planner's graph has no climb edges, so no plan ever needs one;
+        boss fights never reach this code (decide_boss returns first)."""
+        gt = s.gate_near(30.0)
+        return gt is not None and gt[0] == GK_CLIMB
+    def climb_discipline(s, goR, goL):
+        """v2.3-beta27 WALL-CLIMB DISCIPLINE (GameView aiClimbDiscipline
+        mirror). Runs at the pad-write end of decide. Climbing is a
+        means, never a behaviour: while Nova climbs a face no climb
+        gate justifies, seven cells of ascent in one episode (or 2.5s
+        of slow creep — the bound is distance-first because the room
+        wall re-grabs seamlessly and summits in ~1.5s) pays one
+        run-memory strike against the face and enters DROP MODE: the
+        pads press AWAY from the face — the physics' own disengage —
+        and keep the toward-press suppressed until she is grounded,
+        so the fall cannot re-grab (a padD slide only reaches the
+        current wall segment's bottom and ratchets). An episode spans
+        re-grabs at the same face within a second. A face with two
+        strikes is banned for the run: the want-press toward it is
+        suppressed at the pads and the grab never engages."""
+        g = s.g
+        if g.hero != CH_NOVA:
+            s.climbDropMode = False
+            return goR, goL
+        if g.climbing:
+            key = s.climb_key(g.climbFaceX, g.climbDir)
+            if key != s.climbKey:
+                s.climbKey = key; s.climbT = 0.0; s.climbStruck = False
+                s.climbBaseY = g.hy
+            s.climbIdleT = 0.0
+            s.climbT += 0.1
+            if (s.climbBaseY - g.hy > 7.0 or s.climbT > 2.5) and not s.climb_justified():
+                if not s.climbStruck:
+                    s.climbStruck = True
+                    s.run_note_fail(key, False)
+                s.climbDropMode = True; s.climbDropDir = g.climbDir
+            if s.climbDropMode:
+                if g.climbDir > 0: return False, True
+                return True, False
+            return goR, goL
+        s.climbIdleT += 0.1
+        if s.climbIdleT > 1.0:
+            s.climbKey = None; s.climbT = 0.0; s.climbStruck = False
+        if s.climbDropMode:
+            if g.onGround:
+                s.climbDropMode = False
+            else:
+                if s.climbDropDir > 0: goR = False
+                else: goL = False
+                return goR, goL
+        want = (1 if goR else 0) - (1 if goL else 0)
+        if want != 0:
+            f = g.climb_face_at(want)
+            if f is not None and s.run_banned(s.climb_key(f[2], want)):
+                if want > 0: goR = False
+                else: goL = False
+        return goR, goL
+    def arena_retreat(s):
+        """v2.3-beta27: is this fight a losing one? At one heart,
+        always. At two hearts, only while two or more foes are still
+        live in the strip — one stomp from finishing a wave, she
+        finishes it; outnumbered and bleeding, she leaves."""
+        g = s.g
+        if g.hearts <= 1: return True
+        if g.hearts <= 2:
+            live = 0
+            for oe in g.w.enemies:
+                if oe.state in (0, 6) and g.room_x0 <= oe.x < g.room_x0 + 54.0: live += 1
+            if live >= 2: return True
+        return False
+    def arena_select(s, heroCx):
+        """v2.3-beta27: pick the fight goal while an Enemy Arena's
+        waves are live. The goal rides the base brain's own foe play
+        (stomp / leap / wait, mirrored on the way back) — the goal
+        only supplies the heading and keeps it current (explore_tick
+        tracks the target). Order: a carried shell goes to the Spiky;
+        a still shell is kicked at the Spiky; otherwise the nearest
+        stompable enemy; a lone Spiky is approached last (the base
+        brain leaps or waits it out, and its shell source — a shelled
+        walker — always wakes back into a stompable target)."""
+        g = s.g
+        x0 = g.room_x0
+        def in_strip(e): return x0 <= e.x < x0 + 54.0
+        spiky = None; bd = 1e9
+        for e in g.w.enemies:
+            if e.state == 0 and e.kind == EK_SPIKY and in_strip(e):
+                d = abs((e.x + 2.2) - heroCx)
+                if d < bd: bd = d; spiky = e
+        if spiky is not None and not any(b is spiky for b in s.goalBan):
+            if g.carrying is not None:
+                s.fightShell = None
+                s.set_goal('fight', spiky, spiky.x + 2.2, GY, 12.0); return
+            for e in g.w.enemies:
+                if e.state == 1 and in_strip(e):
+                    s.fightShell = e
+                    scx = e.x + 2.2; tcx = spiky.x + 2.2
+                    s.set_goal('fight', spiky, scx + (2.6 if scx < tcx else -2.6), GY, 12.0); return
+        best = None; bd = 1e9
+        for e in g.w.enemies:
+            if e.state not in (0, 6) or e.kind == EK_SPIKY or not in_strip(e): continue
+            if any(b is e for b in s.goalBan): continue
+            d = abs((e.x + 2.2) - heroCx)
+            if d < bd: bd = d; best = e
+        if best is not None:
+            s.fightShell = None
+            s.set_goal('fight', best, best.x + 2.2, GY, 12.0); return
+        if spiky is not None and not any(b is spiky for b in s.goalBan):
+            s.fightShell = None
+            s.set_goal('fight', spiky, spiky.x + 2.2, GY, 12.0); return
+        # between waves (or with every live enemy banned): wait by the
+        # nearest still shell instead of charging the room's far wall —
+        # it wakes into the next stompable target on its own clock.
+        best = None; bd = 1e9
+        for e in g.w.enemies:
+            if e.state != 1 or not in_strip(e): continue
+            if any(b is e for b in s.goalBan): continue
+            d = abs((e.x + 2.2) - heroCx)
+            if d < bd: bd = d; best = e
+        if best is not None:
+            s.fightShell = None
+            s.set_goal('fight', best, best.x + 2.2, GY, 12.0); return
     def explore_select(s, heroCx):
         g = s.g
         if g.in_room:
-            # (the sim ports no arena wave machine: L14/L18 rooms are
-            # quiet, so no arena suppression is needed here)
+            if 1 <= g.arena_wave <= 8:
+                # v2.3-beta27: an Enemy Arena mid-waves owns the room,
+                # but it no longer owns the BRAIN. Pre-beta27 the goal
+                # layer went silent for the whole fight (the shipped
+                # suppression) and the course brain — whose only drive
+                # is rightward — parked Nova on the room's back wall.
+                # Now: while the room clock runs, AUTO fights
+                # (arena_select); once the clock is spent, the exit
+                # outranks the fight. The exit is never locked since
+                # beta27, so a room is always leavable. The retreat is
+                # also honest about a losing fight (arena_retreat),
+                # or after two targets burned their whole budget, the
+                # arena is done-as-possible and AUTO leaves with the
+                # level still winnable.
+                if s.roomExpired or s.arena_retreat() or s.arenaBans >= 2:
+                    for d in g.w.doors:
+                        if d.is_exit:
+                            s.set_goal('exit', d, d.x + 2.5, d.y, 20.0); return
+                    return
+                s.arena_select(heroCx)
+                return
             if not s.roomExpired:
                 # v2.3-beta26: a room prize is only selected when the
                 # planner can route to it FROM HERE and the run memory
@@ -2922,6 +3237,7 @@ class BrainNew(BrainBase):
         else:
             if s.goalObj is not None and s.goalObj is s.planGoal:
                 s.run_note_fail(s.goal_key(s.goalKind, s.goalX, s.goalY), False)
+                if s.goalKind == 'fight': s.arenaBans += 1   # v2.3-beta27: an unroutable fight counts toward the retreat
                 s.goal_ban_now()
             s.plan_clear()
     def plan_drive(s):
@@ -3518,7 +3834,7 @@ class BrainNew(BrainBase):
                 # mirror). Survival pre-empts: while a foe forces a
                 # jump or a hold, the plan waits its turn.
                 goalPlanDrove = False
-                if s.goalKind is not None and g.in_room and s.goalKind in ('chest', 'shard', 'exit'):
+                if s.goalKind is not None and g.in_room and s.goalKind in ('chest', 'shard', 'exit', 'fight'):
                     if s.planGoal is not s.goalObj:
                         if s.planForDetour and s.goalPlat is not None and s.goalPlat is s.planGoal:
                             goalPlanDrove = True   # the goal's own hand-off detour is driving its plan
@@ -3689,6 +4005,7 @@ class BrainNew(BrainBase):
                     if pl.ghost or pl.dyn != 0: continue
                     if g.hy < pl.y and pl.y - g.hy < 4 and pl.x + pl.w - 0.5 < g.hx < pl.x + pl.w + 3:
                         goL = True; goR = False
+        goR, goL = s.climb_discipline(goR, goL)   # v2.3-beta27: Nova never parks on a wall
         g.padL = goL; g.padR = goR and not goL
         g.padD = s.poundArm and g.hero == CH_GEAR and not g.onGround
         if jump:
