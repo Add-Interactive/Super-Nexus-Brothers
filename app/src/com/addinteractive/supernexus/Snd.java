@@ -98,6 +98,15 @@ public class Snd {
     private volatile float musicVol = 0.7f, sfxVol = 0.8f;
     private volatile boolean running = false;
 
+    /** v2.3-beta21 MASTER GAIN — Jeff's beta20 verdict: the theme
+     *  finally plays, but everything is too loud. His ruling: game
+     *  sound AND music 80% quieter, so at max volume the game is only
+     *  as loud as 20% of the old max. Applied once, at the mixer's
+     *  final stage, so music and every SFX voice scale together and
+     *  the in-game MUSIC/SFX sliders keep their relative balance —
+     *  slider 100% now means 20% of the pre-beta21 output. */
+    private static final float MASTER_GAIN = 0.2f;
+
     // ---- SFX mixer ----
     private static class Voice { short[] d; int pos; float gain; }
     private final List<Voice> voices = new ArrayList<>();
@@ -394,7 +403,7 @@ public class Snd {
                 }
             }
             for (int i = 0; i < chunk.length; i++) {
-                int s = mix[i];
+                int s = (int) (mix[i] * MASTER_GAIN);   // v2.3-beta21: master gain (see field note)
                 if (s > 30000) s = 30000; else if (s < -30000) s = -30000;
                 chunk[i] = (short) s;
             }
