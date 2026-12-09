@@ -2166,6 +2166,32 @@ read-only: its only state is view state, and it touches no gameplay
 code path. All nine harnesses pass (gen / ai / migration / enemy
 physics / gear / boot / editor / beatability / help).
 
+## v2.3-beta17 — DOORS GET BUILDINGS (2026-12-08)
+
+Jeff: "Make a building around the doors that fit the scene, so
+not just an odd door." Done — a door is an entrance now, not an
+oddity standing in the grass.
+
+- **Every door stands in a little building styled for its zone:**
+  a stone cottage with a mossy pitched roof in Pixel Plains; a
+  riveted metal hatch-house with a glowing trim line in Circuit
+  Caverns; a pale sky shrine with a stepped cloud-white cap and a
+  gold finial in Sky Circuit; a brick-and-brass gatehouse with a
+  chimney and a gear badge in Gearworks Depths; and a dark castle
+  gate with battlements and a star emblem in Star Nexus Castle.
+  Each one has real walls, a roofline, windows, and a stone step
+  at the door's foot — and it follows the course's zone, so a
+  custom course's doors match the world they stand in.
+- **Room exit doors get a framed portal** — stone pilasters, a
+  lintel with the zone's trim colour, and a wide threshold — so
+  the way home reads as a doorway built into the room's wall.
+- **The builder shows it too:** the door in the library, the drag
+  ghost and the editor view all draw the building, so what you
+  place is what you get.
+- **It's paint, nothing more.** The buildings have no collision
+  and change nothing about how a course plays or proves out —
+  the door underneath works exactly as it always has.
+
 ## v2.3-beta16 — THE ROOMS SCROLL AGAIN (2026-12-08)
 
 Jeff: "The room you enter in Level 1-2 through the door doesn't

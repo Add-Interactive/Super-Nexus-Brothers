@@ -120,7 +120,7 @@ import java.util.Set;
 public class GameView extends View {
     // ---------- screens ----------
     static final int S_LOAD = 0, S_MAP = 1, S_LEVEL = 2, S_EDIT = 3;
-    static final String BUILD_VERSION = "2.3-beta16";   // v2.2: shown in Settings + HELP > ABOUT (build.sh stamps the same string)
+    static final String BUILD_VERSION = "2.3-beta17";   // v2.2: shown in Settings + HELP > ABOUT (build.sh stamps the same string)
     int screen = S_LOAD;
     float loadT = 0f;   // v0.6: start-screen clock (was the load timer; the start screen no longer auto-advances)
     static final String[] TIPS = {
@@ -17808,6 +17808,141 @@ public class GameView extends View {
         circlePx(cv, (x + 3.85f) * C, (y - 5.3f) * C, C * 0.42f, 0xFFFFD23F);
         rect(cv, x - 0.35f, y - 0.5f, 5.7f, 0.5f, 0xFF5A6272);
     }
+    /** v2.3-beta17: a door lives in a BUILDING — a zone-styled facade
+     *  drawn around the leaf (Jeff: "not just an odd door"). PURE
+     *  DRESSING: this method only paints; it adds no object, surface or
+     *  blocker, so physics, VERIFY, the impossibility guard and AUTO see
+     *  the world exactly as before. Drawn by the caller immediately
+     *  BEFORE drawDoorShape, so the leaf sits in the facade's doorway;
+     *  the hero (drawn after the world pass) walks in front of it.
+     *  Sized to the real leaf (5.7 wide x 11.6 tall): the building is
+     *  9.2 wide, walls to y-12.35, roof above. Exit doors (inside rooms)
+     *  get drawDoorPortal instead — a framed doorway in the shell wall. */
+    void drawDoorFacade(Canvas cv, float x, float y, int zone, boolean exit) {
+        if (exit) { drawDoorPortal(cv, x, y, zone); return; }
+        int z = Math.max(0, Math.min(4, zone));
+        float cx = x + 2.5f;                    // the leaf's centre
+        float fx = cx - 4.6f, fw = 9.2f;        // the building's span
+        float wy = y - 12.35f;                  // the wall top
+        int wall, line, found, recess = 0xFF14100C, step, winFrame, winGlow, trim = ZONE_TRIM[z];
+        switch (z) {
+            case 1: wall = 0xFF46525E; line = 0xFF37424C; found = 0xFF2B343D; step = 0xFF596673; winFrame = 0xFF2B343D; winGlow = 0xFF9FF5E8; recess = 0xFF10161C; break;
+            case 2: wall = 0xFFE9EDF2; line = 0xFFC9D6E8; found = 0xFFB9C9DE; step = 0xFFD8E2F0; winFrame = 0xFF7FB2E5; winGlow = 0xFFFFE9A8; recess = 0xFF2A3444; break;
+            case 3: wall = 0xFF7A4436; line = 0xFF5C3226; found = 0xFF4E2A20; step = 0xFF8A5A44; winFrame = 0xFF4E2A20; winGlow = 0xFFFFB35C; recess = 0xFF1C0F08; break;
+            case 4: wall = 0xFF4A5468; line = 0xFF39424F; found = 0xFF333C4B; step = 0xFF5D6878; winFrame = 0xFF333C4B; winGlow = 0xFFBFD9FF; recess = 0xFF0D1017; break;
+            default: wall = 0xFF8D8578; line = 0xFF6E675C; found = 0xFF5D574E; step = 0xFF7C766A; winFrame = 0xFF5C4028; winGlow = 0xFFFFD98A; break;
+        }
+        // wall body + foundation band + the dark doorway recess the
+        // leaf will sit in (the leaf's own frame draws over its middle)
+        rect(cv, fx, wy, fw, 12.35f, wall);
+        rect(cv, fx - 0.15f, y - 1.1f, fw + 0.3f, 1.1f, found);
+        rect(cv, cx - 3.12f, y - 11.95f, 6.24f, 11.95f, recess);
+        // wall texture: courses / panel seams / brick rows, per zone
+        if (z == 0 || z == 4) {   // stone + castle blocks: courses with offset ticks
+            for (int r = 0; r < 7; r++) {
+                float ly = wy + 1.55f + r * 1.55f;
+                if (ly > y - 1.3f) break;
+                rect(cv, fx, ly, fw, 0.16f, line);
+                for (float tx = fx + (r % 2 == 0 ? 1.6f : 3.4f); tx < fx + fw - 0.5f; tx += 3.6f)
+                    rect(cv, tx, ly - 1.39f, 0.16f, 1.39f, line);
+            }
+        } else if (z == 1) {      // caverns: riveted metal panels
+            for (float sx = fx + 2.3f; sx < fx + fw; sx += 2.3f) rect(cv, sx, wy, 0.14f, 12.35f, line);
+            rect(cv, fx, y - 6.2f, fw, 0.14f, line);
+            for (float sx = fx + 2.3f; sx < fx + fw; sx += 2.3f)
+                for (float ry = wy + 0.7f; ry < y - 0.6f; ry += 2.9f) {
+                    rect(cv, sx - 0.55f, ry, 0.2f, 0.2f, 0xFF8A99A8);
+                    rect(cv, sx + 0.35f, ry, 0.2f, 0.2f, 0xFF8A99A8);
+                }
+        } else if (z == 3) {      // depths: brick courses
+            for (float ly = wy + 0.95f; ly < y - 1.3f; ly += 0.95f) {
+                rect(cv, fx, ly, fw, 0.13f, line);
+                for (float tx = fx + (((int) ((ly - wy) / 0.95f) % 2 == 0) ? 1.1f : 2.3f); tx < fx + fw - 0.4f; tx += 2.4f)
+                    rect(cv, tx, ly - 0.82f, 0.13f, 0.82f, line);
+            }
+        } else {                  // sky: a soft shade band down the right side
+            rect(cv, fx + fw - 2.6f, wy, 2.6f, 12.35f, line);
+            rect(cv, fx, wy + 3.1f, fw, 0.16f, line);
+        }
+        // windows flanking the doorway, warm/cold glow per zone
+        for (int s = -1; s <= 1; s += 2) {
+            float wx = cx + s * 3.88f - 0.6f;
+            rect(cv, wx - 0.14f, y - 9.95f, 1.48f, 2.62f, winFrame);
+            rect(cv, wx, y - 9.8f, 1.2f, 2.32f, winGlow);
+            rect(cv, wx + 0.51f, y - 9.8f, 0.18f, 2.32f, winFrame);
+            rect(cv, wx, y - 8.72f, 1.2f, 0.16f, winFrame);
+        }
+        // the stoop the leaf's own step lands on
+        rect(cv, cx - 3.35f, y - 0.55f, 6.7f, 0.55f, step);
+        // roofs — one silhouette per zone
+        switch (z) {
+            case 0: {   // Pixel Plains: a mossy pitched roof, stepped gable
+                for (int i = 0; i < 3; i++)
+                    rect(cv, fx - 0.5f + i * 0.95f, wy - 0.6f * (i + 1), fw + 1.0f - i * 1.9f, 0.6f, i == 0 ? 0xFF3A7A2C : 0xFF4E9B3A);
+                rect(cv, cx - 1.15f, wy - 2.15f, 2.3f, 0.35f, 0xFF3A7A2C);
+                rect(cv, fx - 0.5f, wy, fw + 1.0f, 0.42f, 0xFF6B4226);   // the beam under the eaves
+                rect(cv, fx + 0.7f, wy, 0.34f, 0.5f, 0xFF4E9B3A);               // moss drips
+                rect(cv, fx + fw - 1.6f, wy, 0.34f, 0.65f, 0xFF4E9B3A);
+                break;
+            }
+            case 1: {   // Circuit Caverns: a flat slab, glowing trim, vent stack
+                rect(cv, fx - 0.35f, wy - 0.85f, fw + 0.7f, 0.85f, 0xFF2E3942);
+                rect(cv, fx, wy - 0.3f, fw, 0.3f, trim);
+                rect(cv, cx + 2.3f, wy - 2.0f, 1.1f, 1.15f, 0xFF37424C);
+                rect(cv, cx + 2.3f, wy - 1.72f, 1.1f, 0.14f, 0xFF10161C);
+                rect(cv, cx + 2.3f, wy - 1.32f, 1.1f, 0.14f, 0xFF10161C);
+                break;
+            }
+            case 2: {   // Sky Circuit: a stepped cloud-white cap + gold finial
+                rect(cv, fx - 0.3f, wy - 0.6f, fw + 0.6f, 0.6f, 0xFFF7FAFF);
+                rect(cv, fx + 0.6f, wy - 1.2f, fw - 1.2f, 0.6f, 0xFFF7FAFF);
+                rect(cv, cx - 1.5f, wy - 1.8f, 3.0f, 0.6f, 0xFFF7FAFF);
+                rect(cv, fx - 0.3f, wy - 0.18f, fw + 0.6f, 0.18f, 0xFFFFD23F);
+                rect(cv, cx - 0.17f, wy - 2.55f, 0.34f, 0.75f, 0xFFFFD23F);
+                circlePx(cv, cx * C, (wy - 2.85f) * C, C * 0.36f, 0xFFFFD23F);
+                break;
+            }
+            case 3: {   // Gearworks Depths: brass-banded parapet, chimney, gear badge
+                rect(cv, fx - 0.25f, wy - 0.95f, fw + 0.5f, 0.95f, 0xFF63382A);
+                rect(cv, fx, wy - 0.42f, fw, 0.42f, 0xFFC77B2E);
+                rect(cv, fx + fw - 2.0f, wy - 2.6f, 1.25f, 1.65f, wall);
+                rect(cv, fx + fw - 2.15f, wy - 2.88f, 1.55f, 0.28f, 0xFF2A1A12);
+                float gy = (wy - 0.48f) * C;
+                circlePx(cv, cx * C, gy, C * 0.34f, 0xFFC77B2E);
+                circlePx(cv, cx * C, gy, C * 0.16f, 0xFF63382A);
+                break;
+            }
+            default: {  // Star Nexus Castle: crenellations + the star emblem
+                rect(cv, fx, wy - 0.3f, fw, 0.3f, line);
+                for (float mx = fx + 0.25f; mx + 1.0f <= fx + fw; mx += 1.85f)
+                    rect(cv, mx, wy - 1.25f, 1.05f, 0.95f, wall);
+                drawStarShape(cv, cx * C, (wy - 0.75f) * C, C * 0.72f, 0xFFFFD23F);
+                break;
+            }
+        }
+    }
+    /** v2.3-beta17: the room EXIT door's treatment — no building inside
+     *  a room; instead a dressed portal: pilasters, a lintel with the
+     *  zone trim line, a shadow reveal and a wide threshold, so the way
+     *  home reads as a doorway built into the shell wall. Also pure
+     *  dressing, drawn before the (blue-grey) exit leaf. */
+    void drawDoorPortal(Canvas cv, float x, float y, int zone) {
+        int z = Math.max(0, Math.min(4, zone));
+        int frame, step;
+        switch (z) {
+            case 1: frame = 0xFF37424C; step = 0xFF596673; break;
+            case 2: frame = 0xFFC9D6E8; step = 0xFFD8E2F0; break;
+            case 3: frame = 0xFF63382A; step = 0xFF8A5A44; break;
+            case 4: frame = 0xFF39424F; step = 0xFF5D6878; break;
+            default: frame = 0xFF6E675C; step = 0xFF7C766A; break;
+        }
+        rect(cv, x - 0.55f, y - 12.2f, 6.1f, 12.2f, 0xFF0D0F14);          // the reveal
+        rect(cv, x - 1.3f, y - 12.3f, 0.95f, 12.3f, frame);                // pilasters
+        rect(cv, x + 5.35f, y - 12.3f, 0.95f, 12.3f, frame);
+        rect(cv, x - 1.3f, y - 13.3f, 7.6f, 1.05f, frame);                 // the lintel
+        rect(cv, x - 1.3f, y - 12.47f, 7.6f, 0.22f, ZONE_TRIM[z]);         // its trim line
+        rect(cv, x - 1.05f, y - 0.55f, 7.1f, 0.55f, step);                 // the threshold
+    }
     /** v1.6 (§5.1): a warp tube — a 3-wide, 4-high pipe with a flared rim
      *  and a dark mouth, tinted per zone (Plains green, Caverns copper,
      *  Sky white-gold, Depths iron, Castle star-silver). A FOUND world
@@ -18081,7 +18216,7 @@ public class GameView extends View {
         }
         for (Prop pr : props) { if (onCam(cam, pr.x, 2)) drawProp(cv, pr, zone); }
         // v1.3 Phase B: live doors, chests, shard pickups (§3/§4)
-        for (DoorR dr : doors) { if (onCam(cam, dr.x, 6)) drawDoorShape(cv, dr.x, dr.y, zone, dr.exit); }
+        for (DoorR dr : doors) { if (onCam(cam, dr.x, 6)) { drawDoorFacade(cv, dr.x, dr.y, zone, dr.exit); drawDoorShape(cv, dr.x, dr.y, zone, dr.exit); } }   // v2.3-beta17: the building first, the leaf in its doorway
         for (TubeR tr : tubes) { if (onCam(cam, tr.x, 6)) drawTubeShape(cv, tr, zone); }   // v1.6 (§5)
         for (ChestR ch : chests) { if (onCam(cam, ch.x, 4)) drawChestShape(cv, ch); }
         for (ShardR sh : shardRs) { if (!sh.got && onCam(cam, sh.x, 3)) drawShardPickup(cv, sh, edit); }
@@ -19591,7 +19726,7 @@ public class GameView extends View {
             case O_GEAR_GATE:   // v1.2: closed form in the editor (TEST renders it open, tagged)
                 drawGearGateShape(cv, o.x, o.y - 5f, o.x + o.w, o.y, Math.max(0, Math.min(7, o.variant)), false);
                 break;
-            case O_DOOR: drawDoorShape(cv, o.x, o.y, zone, false); break;   // v1.3: the real door everywhere
+            case O_DOOR: drawDoorFacade(cv, o.x, o.y, zone, false); drawDoorShape(cv, o.x, o.y, zone, false); break;   // v1.3: the real door everywhere; v2.3-beta17: in its building
             case O_TUBE: {   // v1.6: the editor glyph stays the pipe prop; play draws the real tube
                 Prop pr = new Prop(); pr.x = o.x; pr.y = o.y; pr.type = 11; pr.ph = o.x; drawProp(cv, pr, zone); break;
             }
@@ -20122,6 +20257,8 @@ public class GameView extends View {
         if (it.type == O_NEXUS || it.type == O_SOLID) temp.y = 3;
         if (it.type == O_COIN) { temp.x = 1; temp.y = 5; }
         float[] bb = bboxOf(temp);
+        if (it.type == O_DOOR)   // v2.3-beta17: fit the BUILDING (9.2 wide, up to ~15.7 tall), not just the leaf
+            bb = new float[]{temp.x - 2.1f, temp.y - 15.7f, 9.2f, 15.7f};
         float fit = Math.max(bb[2], bb[3]) + 1.2f;
         float s = (box * 0.92f) / (fit * C);
         cv.save();
