@@ -120,7 +120,7 @@ import java.util.Set;
 public class GameView extends View {
     // ---------- screens ----------
     static final int S_LOAD = 0, S_MAP = 1, S_LEVEL = 2, S_EDIT = 3;
-    static final String BUILD_VERSION = "2.3-beta12";   // v2.2: shown in Settings + HELP > ABOUT (build.sh stamps the same string)
+    static final String BUILD_VERSION = "2.3-beta13";   // v2.2: shown in Settings + HELP > ABOUT (build.sh stamps the same string)
     int screen = S_LOAD;
     float loadT = 0f;   // v0.6: start-screen clock (was the load timer; the start screen no longer auto-advances)
     static final String[] TIPS = {
@@ -1494,6 +1494,35 @@ public class GameView extends View {
     final RectF edBtnLib = new RectF(), edBtnWatch = new RectF(), edBtnDone = new RectF(),
             edBtnPanL = new RectF(), edBtnPanR = new RectF(), edMini = new RectF(),
             edBtnLibClose = new RectF();
+    // ---------- v2.3-beta13 BUILDER PRECISION PACK: the selection pop-up,
+    // the fine-movement pad, and magnetic snapping (Jeff, 2026-12-08
+    // 19:59: "beside drag to move objects I need a pop-up menu for items
+    // based on the type of object — shrink, grow, move pixel by pixel,
+    // movement pad... objects to snap together when placed on top or
+    // together, snap a toggle on and off, the fine movement pad able to
+    // open or close"). All three tools live in the VIEWPORT, never the
+    // deck (beta12 filled the deck's last row with AUTO ▶). Geometry is
+    // computed in layoutPrecision(), called at the end of layoutEditor()
+    // — the single-geometry-source discipline holds for the new chrome.
+    boolean popOpen = false;              // the selection pop-up is up
+    final RectF popBox = new RectF();     // the whole pop-up panel
+    final RectF[] popRowRects = new RectF[10];
+    final int[] popRowKinds = new int[10];
+    int popRowCount = 0;
+    final RectF popBtnGrow = new RectF(), popBtnShrink = new RectF();   // the PK_SIZE row's pair
+    static final int PK_NUDGE = 1, PK_SIZE = 2, PK_SNAP = 3, PK_VAR = 4, PK_FLIP = 5,
+            PK_ROOM = 6, PK_DUP = 7, PK_COPY = 8, PK_DEL = 9, PK_CLOSE = 10;
+    boolean padOpen = false;              // the fine-movement pad is up
+    final RectF padBox = new RectF(), padBtnU = new RectF(), padBtnD = new RectF(),
+            padBtnL = new RectF(), padBtnR = new RectF();
+    int padHoldDir = 0;                   // 0 none, 1 up, 2 down, 3 left, 4 right (press-and-hold repeat)
+    long padHoldNextMs = 0;
+    static final float PAD_STEP = 1f / 16f;   // one pad tap = 1/16 cell, never snapped
+    final RectF edChipSnap = new RectF(), edChipNudge = new RectF();   // viewport chips (top-left, under the top bar)
+    int edSnapCache = -1;                 // prefs ed_snap, lazy like edTipsCache; default ON
+    static final float SNAP_REACH = 0.35f;    // magnetic reach, in cells
+    float snapGuideX = Float.NaN, snapGuideY = Float.NaN;   // the engaged snap's guide lines (cell coords)
+    long snapGuideUntilMs = 0;
     boolean miniDrag = false;
 
     // ================= v1.9 BUILDER 2.0 P2 (§3.5/§3.7/§3.8/§3.9/§3.11/§3.12) =================
@@ -13882,7 +13911,13 @@ public class GameView extends View {
     /** v1.8 (§3.2): the ONLY way selection state is torn down. Every
      *  structural op (delete / duplicate / paste / undo / redo / load /
      *  room swap) routes through here or rebuilds the set explicitly. */
-    void clearEdSel() { edSel = -1; edSelSet.clear(); }
+    void clearEdSel() {
+        edSel = -1; edSelSet.clear();
+        // v2.3-beta13: the precision tools hang off the selection — when
+        // it goes, they close (the pop-up's "selection change dismisses"
+        // rule, enforced in the one place selection is torn down).
+        popOpen = false; padOpen = false; padHoldDir = 0;
+    }
     void clearUndoRedo() { undoStack.clear(); redoStack.clear(); }
     void markDirty() {
         edDirty = true;
@@ -14054,6 +14089,377 @@ public class GameView extends View {
                 o.variant = o.variant < 3 ? o.variant + 1 : o.variant == 3 ? 8 : o.variant < 10 ? o.variant + 1 : 0;
                 break;
         }
+    }
+
+    // ================= v2.3-beta13 BUILDER PRECISION PACK =================
+    // Screen mapping for editor chrome: the exact inverse of edCellX /
+    // edCellY (the zoom transform about the viewport centre, §3.6, plus
+    // the beta10 vertical pan). The pop-up anchors through these.
+    float edScreenX(float cellX) { float fx = W / 2f; return fx + ((cellX - edCamX) * C - fx) * edZoom; }
+    float edScreenY(float cellY) { float fy = viewH / 2f; return fy + ((cellY - edCamY) * C - fy) * edZoom; }
+    boolean hasSelection() { return edSelSet.size() >= 2 || (edSel >= 0 && edSel < edObjs.size()); }
+
+    /** The pop-up's header: the selected object's plain name. */
+    String edObjName(LObj o) {
+        switch (o.type) {
+            case O_PLAT: return o.variant == 6 ? "BRIDGE" : o.variant == 7 ? "ISLAND" : STYLE_NAMES[Math.max(0, Math.min(5, o.variant))] + " PLAT";
+            case O_GROUND: return "GROUND RUN";
+            case O_STAIRS: return "STAIRS";
+            case O_SLOPE: return "SLOPE";
+            case O_NEXUS: return "NEXUS BLOCK";
+            case O_SOLID: return "SOLID BLOCK";
+            case O_SPRING: return "SPRING PAD";
+            case O_MOVING: return o.variant == 1 ? "MOVER UP/DN" : "MOVER SIDE";
+            case O_CONVEYOR: return o.variant == 1 ? "BELT LEFT" : "BELT RIGHT";
+            case O_SPIKES: return "SPIKES";
+            case O_VENT: return "FIRE VENT";
+            case O_SAW: return o.variant == 1 ? "SAW LONG" : "SAW SHORT";
+            case O_LAVA: return "LAVA PIT";
+            case O_ENEMY: return EK_NAMES[Math.max(0, Math.min(6, o.variant))];
+            case O_DECOR: return "DECOR " + "ABCD".charAt(Math.max(0, Math.min(3, o.variant)));
+            case O_APP: return "APP ICON";
+            case O_FLAG: return "STAR FLAG";
+            case O_START: return "HERO START";
+            case O_COIN: return "COIN";
+            case O_STAR: return "STAR SPARK";
+            case O_HEART: return "HEART CAP";
+            case O_BERRY: return "POWER BERRY";
+            case O_BLOOM: return "EMBER BLOOM";
+            case O_CLIMB: return "CLIMB WALL";
+            case O_CRACK: return "CRACKED FLOOR";
+            case O_GEAR_GATE: return "GEAR GATE";
+            case O_DOOR: return "DOOR";
+            case O_TUBE: return "TUBE";
+            case O_SHARD: return "STAR SHARD";
+            case O_CHEST: return "CHEST";
+        }
+        return "OBJECT";
+    }
+
+    /** GROW/SHRINK eligibility for the pop-up: every type whose size is a
+     *  real, saveable number. The deck's resizable() set (w in cells,
+     *  written by objJson and clamped by the parser) + STAIRS (the
+     *  runtime divides o.w into its steps — w is live) + CLIMB (its size
+     *  is the variant height, 6..21 by 3s — the same steps VAR walks).
+     *  NOT offered: NEXUS/SOLID blocks (fixed 3x3 in the runtime — no
+     *  size field exists to write), SAW (its length IS its variant, so
+     *  VAR already owns it), and the point props (coin/pickups/enemies/
+     *  decor/flag/start/door/tube/shard/chest/app — no extent at all). */
+    boolean popResizable(LObj o) {
+        return resizable(o) || o.type == O_STAIRS || o.type == O_CLIMB;
+    }
+    int popMaxW(LObj o) { return o.type == O_STAIRS ? 14 : maxW(o); }   // 14 = the parser's own w cap
+    void popResizeAction(int dir) {
+        if (edSel < 0 || edSel >= edObjs.size()) return;
+        LObj o = edObjs.get(edSel);
+        if (!popResizable(o)) return;
+        pushUndo();
+        if (o.type == O_CLIMB) o.variant = Math.max(6, Math.min(21, o.variant + dir * 3));
+        else o.w = Math.max(1, Math.min(popMaxW(o), o.w + dir));
+        markDirty(); edTap(); editorRebuild();
+    }
+
+    // ---------- snapping ----------
+    boolean edSnapOn() {
+        if (edSnapCache < 0) edSnapCache = prefs.getBoolean("ed_snap", true) ? 1 : 0;
+        return edSnapCache == 1;
+    }
+    void setEdSnap(boolean on) {
+        edSnapCache = on ? 1 : 0;
+        prefs.edit().putBoolean("ed_snap", on).apply();
+    }
+    /** The magnetic heart: given a proposed bbox (L, T, w, h in cells),
+     *  find the smallest per-axis adjustment (each within SNAP_REACH) that
+     *  lands an edge exactly on a whole-cell grid line or on another
+     *  object's edge — left-to-left, right-to-right, edge-to-edge
+     *  (stacked side by side), top-to-top, bottom-to-bottom, or bottom
+     *  onto top (stacked). Objects in `excl` (the dragged set) never
+     *  attract. Engaged axes refresh the guide-line cue. Returns
+     *  {adjX, adjY}; an axis with nothing in reach returns 0 (free). */
+    float[] edgeSnapDelta(float L, float T, float bw, float bh, java.util.Set<Integer> excl, boolean gridOnly) {
+        float bdX = SNAP_REACH + 1f, bdY = SNAP_REACH + 1f, dX = 0f, dY = 0f;
+        float gX = Float.NaN, gY = Float.NaN;
+        float[] gdx = {Math.round(L) - L, Math.round(L + bw) - (L + bw)};
+        float[] ggx = {Math.round(L), Math.round(L + bw)};
+        for (int i = 0; i < 2; i++) {
+            float ad = Math.abs(gdx[i]);
+            if (ad < bdX) { bdX = ad; dX = gdx[i]; gX = ggx[i]; }
+        }
+        float[] gdy = {Math.round(T) - T, Math.round(T + bh) - (T + bh)};
+        float[] ggy = {Math.round(T), Math.round(T + bh)};
+        for (int i = 0; i < 2; i++) {
+            float ad = Math.abs(gdy[i]);
+            if (ad < bdY) { bdY = ad; dY = gdy[i]; gY = ggy[i]; }
+        }
+        if (!gridOnly) {
+            for (int i = 0; i < edObjs.size(); i++) {
+                if (excl != null && excl.contains(i)) continue;
+                float[] q = bboxOf(edObjs.get(i));
+                float[] dxs = {q[0] - L, q[0] + q[2] - (L + bw), q[0] + q[2] - L, q[0] - (L + bw)};
+                float[] gxs = {q[0], q[0] + q[2], q[0] + q[2], q[0]};
+                for (int k = 0; k < 4; k++) {
+                    float ad = Math.abs(dxs[k]);
+                    if (ad < bdX) { bdX = ad; dX = dxs[k]; gX = gxs[k]; }
+                }
+                float[] dys = {q[1] - T, q[1] + q[3] - (T + bh), q[1] - (T + bh), q[1] + q[3] - T};
+                float[] gys = {q[1], q[1] + q[3], q[1], q[1] + q[3]};
+                for (int k = 0; k < 4; k++) {
+                    float ad = Math.abs(dys[k]);
+                    if (ad < bdY) { bdY = ad; dY = dys[k]; gY = gys[k]; }
+                }
+            }
+        }
+        float adjX = 0f, adjY = 0f;
+        snapGuideX = Float.NaN; snapGuideY = Float.NaN;
+        if (bdX <= SNAP_REACH) { adjX = dX; snapGuideX = gX; }
+        if (bdY <= SNAP_REACH) { adjY = dY; snapGuideY = gY; }
+        if (bdX <= SNAP_REACH || bdY <= SNAP_REACH) snapGuideUntilMs = System.currentTimeMillis() + 220;
+        return new float[]{adjX, adjY};
+    }
+    /** Library-drag ghosts snap too (what you see is what you place —
+     *  the drop handler calls this on the same object it places). App
+     *  icons ride clouds, so they take the grid on X only; a ground run
+     *  never leaves the ground line, so it takes X only as well. */
+    void snapGhostObj(LObj g) {
+        if (!edSnapOn()) return;
+        float[] b = bboxOf(g);
+        if (g.type == O_APP) {
+            float d = Math.round(b[0]) - b[0];
+            if (Math.abs(d) <= SNAP_REACH) {
+                g.x += d;
+                snapGuideX = Math.round(b[0]); snapGuideY = Float.NaN;
+                snapGuideUntilMs = System.currentTimeMillis() + 220;
+            }
+            return;
+        }
+        float[] adj = edgeSnapDelta(b[0], b[1], b[2], b[3], null, false);
+        g.x += adj[0];
+        if (g.type != O_GROUND) g.y += adj[1];
+    }
+
+    // ---------- the fine-movement pad ----------
+    /** One pad press burst = one undo step (the DOWN pushes; the frame
+     *  loop's repeats just call applyPadNudge). */
+    void startPadHold(int dir) {
+        if (!hasSelection()) return;
+        pushUndo();
+        applyPadNudge(dir);
+        padHoldDir = dir;
+        padHoldNextMs = System.currentTimeMillis() + 280;
+        sfx(Snd.TAP);
+    }
+    /** The nudge itself: PAD_STEP (1/16 cell), raw float, NEVER snapped
+     *  and never edge-snapped — fine movement is the snap-free tool by
+     *  design. Clamps mirror the drag's; ground stays on the ground. */
+    void applyPadNudge(int dir) {
+        float dx = dir == 3 ? -PAD_STEP : dir == 4 ? PAD_STEP : 0f;
+        float dy = dir == 1 ? -PAD_STEP : dir == 2 ? PAD_STEP : 0f;
+        if (dx == 0f && dy == 0f) return;
+        if (edSelSet.size() >= 2) {
+            for (int mi : edSelSet) if (mi >= 0 && mi < edObjs.size()) nudgeOne(edObjs.get(mi), dx, dy);
+        } else if (edSel >= 0 && edSel < edObjs.size()) {
+            nudgeOne(edObjs.get(edSel), dx, dy);
+        } else return;
+        markDirty();
+        editorRebuild();
+    }
+    void nudgeOne(LObj o, float dx, float dy) {
+        o.x = Math.max(-2, Math.min(edWorldW - 1, o.x + dx));
+        o.y = o.type == O_GROUND ? groundY : Math.max(3, Math.min(rows, o.y + dy));
+    }
+
+    // ---------- pop-up / pad / chip geometry (from layoutEditor) ----------
+    void layoutPrecision() {
+        for (int i = 0; i < popRowRects.length; i++) if (popRowRects[i] == null) popRowRects[i] = new RectF();
+        // chips: SNAP always (its state must be visible at a glance,
+        // above all while dragging); NUDGE joins it while a selection lives
+        edChipSnap.set(C * 0.55f, C * 6.05f, C * 0.55f + C * 7.8f, C * 6.05f + C * 2.7f);
+        boolean hasSel = hasSelection();
+        if (hasSel) edChipNudge.set(C * 0.55f, C * 8.95f, C * 0.55f + C * 8.6f, C * 8.95f + C * 2.7f);
+        else edChipNudge.set(0, 0, 0, 0);
+        // the pad: a fixed home — the viewport's bottom-left corner,
+        // clear of the zoom cluster (bottom-right) and the deck (below
+        // viewH). Predictable beats clever: it is always in this corner.
+        if (padOpen && hasSel) {
+            float btn = C * 3.05f, gap = C * 0.3f, tot = btn * 3 + gap * 2;
+            float lx = C * 0.55f, ty2 = viewH - C * 0.55f - tot;
+            padBox.set(lx, ty2, lx + tot, ty2 + tot);
+            padBtnU.set(lx + btn + gap, ty2, lx + btn * 2 + gap, ty2 + btn);
+            padBtnL.set(lx, ty2 + btn + gap, lx + btn, ty2 + btn * 2 + gap);
+            padBtnR.set(lx + (btn + gap) * 2, ty2 + btn + gap, lx + tot, ty2 + btn * 2 + gap);
+            padBtnD.set(lx + btn + gap, ty2 + (btn + gap) * 2, lx + btn * 2 + gap, ty2 + tot);
+        } else {
+            padBox.set(0, 0, 0, 0); padBtnU.set(0, 0, 0, 0); padBtnD.set(0, 0, 0, 0);
+            padBtnL.set(0, 0, 0, 0); padBtnR.set(0, 0, 0, 0);
+        }
+        // the pop-up
+        popRowCount = 0;
+        popBtnGrow.set(0, 0, 0, 0); popBtnShrink.set(0, 0, 0, 0);
+        for (int i = 0; i < popRowRects.length; i++) popRowRects[i].set(0, 0, 0, 0);
+        if (!popOpen || !hasSel) { popBox.set(0, 0, 0, 0); return; }
+        boolean multi = edSelSet.size() >= 2;
+        int n = 0;
+        if (multi) {
+            popRowKinds[n++] = PK_NUDGE; popRowKinds[n++] = PK_SNAP;
+            popRowKinds[n++] = PK_DUP; popRowKinds[n++] = PK_COPY; popRowKinds[n++] = PK_FLIP;
+            popRowKinds[n++] = PK_DEL; popRowKinds[n++] = PK_CLOSE;
+        } else {
+            LObj sel = edObjs.get(edSel);
+            popRowKinds[n++] = PK_NUDGE;
+            if (popResizable(sel)) popRowKinds[n++] = PK_SIZE;
+            popRowKinds[n++] = PK_SNAP;
+            if (hasVariant(sel)) popRowKinds[n++] = PK_VAR;
+            popRowKinds[n++] = PK_FLIP;
+            if (edRoomMode || sel.type == O_DOOR) popRowKinds[n++] = PK_ROOM;
+            popRowKinds[n++] = PK_DUP; popRowKinds[n++] = PK_COPY;
+            popRowKinds[n++] = PK_DEL; popRowKinds[n++] = PK_CLOSE;
+        }
+        popRowCount = n;
+        // the selection's bbox in screen px (union for a group)
+        float cL = Float.MAX_VALUE, cT = Float.MAX_VALUE, cR = -Float.MAX_VALUE, cB = -Float.MAX_VALUE;
+        if (multi) {
+            for (int mi : edSelSet) {
+                if (mi < 0 || mi >= edObjs.size()) continue;
+                float[] b = bboxOf(edObjs.get(mi));
+                cL = Math.min(cL, b[0]); cT = Math.min(cT, b[1]);
+                cR = Math.max(cR, b[0] + b[2]); cB = Math.max(cB, b[1] + b[3]);
+            }
+        } else {
+            float[] b = bboxOf(edObjs.get(edSel));
+            cL = b[0]; cT = b[1]; cR = b[0] + b[2]; cB = b[1] + b[3];
+        }
+        float sL = edScreenX(cL), sR = edScreenX(cR), sT = edScreenY(cT), sB = edScreenY(cB);
+        float rowH = C * 2.85f, rowGap = C * 0.22f, headerH = C * 2.3f;
+        float popW = C * 12.6f;
+        float popH = C * 0.5f + headerH + popRowCount * rowH + (popRowCount - 1) * rowGap + C * 0.4f;
+        float px = Math.max(C * 0.4f, Math.min(W - popW - C * 0.4f, (sL + sR) / 2f - popW / 2f));
+        // above the object if it fits, below if not, clamped into the
+        // viewport either way — the panel never parks ON the object
+        // unless the object fills the whole view (nothing else to do).
+        float py = sT - popH - C * 0.6f;
+        if (py < C * 6.1f) py = sB + C * 0.6f;
+        if (py + popH > viewH - C * 0.3f) py = Math.max(C * 6.1f, viewH - popH - C * 0.3f);
+        popBox.set(px, py, px + popW, py + popH);
+        float cy = py + C * 0.5f + headerH;
+        for (int i = 0; i < popRowCount; i++) {
+            if (popRowKinds[i] == PK_SIZE) {
+                float half = (popW - C * 1.2f - C * 0.3f) / 2f;
+                popBtnShrink.set(px + C * 0.6f, cy, px + C * 0.6f + half, cy + rowH);
+                popBtnGrow.set(px + C * 0.9f + half, cy, px + popW - C * 0.6f, cy + rowH);
+            } else {
+                popRowRects[i].set(px + C * 0.6f, cy, px + popW - C * 0.6f, cy + rowH);
+            }
+            cy += rowH + rowGap;
+        }
+    }
+
+    /** Pop-up taps. Actions mirror the deck row's own handlers (same
+     *  undo discipline, same toasts) — the pop-up is a second door to
+     *  the same rooms, plus NUDGE and SNAP which are new. GROW/SHRINK,
+     *  VARIANT, FLIP and SNAP keep the menu open (you may tap them
+     *  repeatedly); the rest close it or hand off. */
+    void handlePopTap(float x, float y) {
+        boolean multi = edSelSet.size() >= 2;
+        LObj sel = !multi && edSel >= 0 && edSel < edObjs.size() ? edObjs.get(edSel) : null;
+        for (int i = 0; i < popRowCount; i++) {
+            int k = popRowKinds[i];
+            if (k == PK_SIZE) {
+                if (popBtnGrow.contains(x, y)) { popResizeAction(1); return; }
+                if (popBtnShrink.contains(x, y)) { popResizeAction(-1); return; }
+                continue;
+            }
+            if (popRowRects[i] == null || !popRowRects[i].contains(x, y)) continue;
+            switch (k) {
+                case PK_NUDGE: padOpen = true; popOpen = false; edTap(); return;
+                case PK_SNAP: setEdSnap(!edSnapOn()); edTap(); return;
+                case PK_VAR:
+                    if (sel != null && hasVariant(sel)) { pushUndo(); cycleVariant(sel); markDirty(); edTap(); editorRebuild(); }
+                    return;
+                case PK_FLIP:
+                    if (multi) groupFlip();
+                    else if (sel != null) { pushUndo(); sel.flip = !sel.flip; if (sel.type == O_GROUND) sel.y = groundY; markDirty(); edTap(); editorRebuild(); }
+                    return;
+                case PK_ROOM:
+                    if (edRoomMode) exitRoomEdit();
+                    else if (sel != null && sel.type == O_DOOR) enterRoomEdit(sel);
+                    popOpen = false;
+                    return;
+                case PK_DUP:
+                    if (multi) { groupDup(); popOpen = hasSelection(); }
+                    else if (sel != null) {
+                        pushUndo();
+                        LObj c = sel.copy(); c.x = snap(c.x + 3); c.y = snap(c.y);
+                        if (c.type == O_FLAG || c.type == O_START) { showToast("ONLY ONE PER LEVEL"); popOpen = true; }
+                        else { edObjs.add(c); clearEdSel(); edSel = edObjs.size() - 1; markDirty(); edTap(); editorRebuild(); popOpen = true; }
+                    }
+                    return;
+                case PK_COPY: copySelection(); popOpen = false; return;
+                case PK_DEL:
+                    if (multi) groupDelete();
+                    else if (sel != null) { pushUndo(); edObjs.remove(edSel); clearEdSel(); markDirty(); sfx(Snd.TAP); edBuzz(15); editorRebuild(); }
+                    return;
+                case PK_CLOSE: popOpen = false; edTap(); return;
+            }
+        }
+    }
+
+    // ---------- pop-up / pad / chip drawing (viewport chrome) ----------
+    void drawEdChips(Canvas cv) {
+        boolean on = edSnapOn();
+        roundRectPx(cv, edChipSnap.left, edChipSnap.top, edChipSnap.width(), edChipSnap.height(), C * 0.5f, on ? edAccent() : th().pill);
+        textPx(cv, on ? "SNAP: ON" : "SNAP: OFF", edChipSnap.centerX(), edChipSnap.top + edChipSnap.height() * 0.68f,
+                C * 1.0f, on ? th().inkOnAccent : 0xFFFFFFFF, Paint.Align.CENTER);
+        if (edChipNudge.width() > 0) {
+            roundRectPx(cv, edChipNudge.left, edChipNudge.top, edChipNudge.width(), edChipNudge.height(), C * 0.5f, padOpen ? th().accent2 : th().pill);
+            textPx(cv, padOpen ? "PAD: OPEN" : "NUDGE PAD", edChipNudge.centerX(), edChipNudge.top + edChipNudge.height() * 0.68f,
+                    C * 1.0f, padOpen ? th().inkOnAccent : 0xFFFFFFFF, Paint.Align.CENTER);
+        }
+    }
+    void drawEdPopup(Canvas cv) {
+        if (!popOpen || popBox.width() <= 0) return;
+        roundRectPx(cv, popBox.left, popBox.top, popBox.width(), popBox.height(), C * 0.6f, th().panel);
+        p.setColor(edAccent()); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(3f);
+        cv.drawRoundRect(popBox.left, popBox.top, popBox.right, popBox.bottom, C * 0.6f, C * 0.6f, p);
+        p.setStyle(Paint.Style.FILL);
+        String hd = edSelSet.size() >= 2 ? "×" + edSelSet.size() + " SELECTED"
+                : edSel >= 0 && edSel < edObjs.size() ? edObjName(edObjs.get(edSel)) : "OBJECT";
+        textPx(cv, hd, popBox.left + C * 0.85f, popBox.top + C * 0.5f + C * 1.55f, C * 1.05f, th().panelText, Paint.Align.LEFT);
+        for (int i = 0; i < popRowCount; i++) {
+            int k = popRowKinds[i];
+            if (k == PK_SIZE) {
+                pixelButtonAt(cv, popBtnShrink, "− SHRINK", th().pill, 0xFFFFFFFF);
+                pixelButtonAt(cv, popBtnGrow, "GROW +", th().pill, 0xFFFFFFFF);
+                continue;
+            }
+            RectF r = popRowRects[i];
+            if (r == null) continue;
+            switch (k) {
+                case PK_NUDGE: pixelButtonAt(cv, r, "NUDGE", th().btnB, 0xFFFFFFFF); break;
+                case PK_SNAP: {
+                    boolean on = edSnapOn();
+                    pixelButtonAt(cv, r, on ? "SNAP: ON" : "SNAP: OFF", on ? edAccent() : th().pill, on ? th().inkOnAccent : 0xFFFFFFFF);
+                    break;
+                }
+                case PK_VAR: pixelButtonAt(cv, r, "VARIANT", th().accent2, th().inkOnAccent); break;
+                case PK_FLIP: pixelButtonAt(cv, r, "FLIP", th().accent, th().inkOnAccent); break;
+                case PK_ROOM: pixelButtonAt(cv, r, edRoomMode ? "EXIT ROOM" : "ROOM", th().btnA, 0xFFFFFFFF); break;
+                case PK_DUP: pixelButtonAt(cv, r, "DUPLICATE", th().btnOk, 0xFFFFFFFF); break;
+                case PK_COPY: pixelButtonAt(cv, r, "COPY", th().btnB, 0xFFFFFFFF); break;
+                case PK_DEL: pixelButtonAt(cv, r, "DELETE", th().btnWarn, 0xFFFFFFFF); break;
+                case PK_CLOSE: pixelButtonAt(cv, r, "CLOSE", th().accent, th().inkOnAccent); break;
+            }
+        }
+    }
+    void drawEdPad(Canvas cv) {
+        if (!padOpen || padBox.width() <= 0) return;
+        roundRectPx(cv, padBox.left, padBox.top, padBox.width(), padBox.height(), C * 0.6f, th().panel);
+        p.setColor(edAccent()); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(2.5f);
+        cv.drawRoundRect(padBox.left, padBox.top, padBox.right, padBox.bottom, C * 0.6f, C * 0.6f, p);
+        p.setStyle(Paint.Style.FILL);
+        pixelButtonAt(cv, padBtnU, "▲", th().pill, 0xFFFFFFFF);
+        pixelButtonAt(cv, padBtnD, "▼", th().pill, 0xFFFFFFFF);
+        pixelButtonAt(cv, padBtnL, "◀", th().pill, 0xFFFFFFFF);
+        pixelButtonAt(cv, padBtnR, "▶", th().pill, 0xFFFFFFFF);
     }
 
     /** v1.8: the raw structural add — singleton rule + app cap + list add
@@ -14491,6 +14897,7 @@ public class GameView extends View {
         edBtnLibSearchX.set(W - C * 14.9f, edContentY, W - C * 9.7f, edContentY + C * 3.2f);
         float stripH = H - C * 0.5f - (edContentY + tabH() + C * 0.4f);
         edItemBox = Math.max(C * 3.4f, Math.min(C * 5.6f, stripH - C * 1.5f));
+        layoutPrecision();   // v2.3-beta13: pop-up / pad / chips — same single geometry source
     }
     float trayTop() { return edContentY; }
     float tabH() { return C * 3.2f; }
@@ -14561,6 +14968,28 @@ public class GameView extends View {
                     lastZoomTapMs = nowMs;
                     return true;
                 }
+                // v2.3-beta13 PRECISION PACK chrome (viewport, above the
+                // world): the pad's buttons first (a press starts a hold),
+                // then the pop-up's, then the two chips. Anything else is
+                // a tap-away: the pop-up dismisses and the tap lands
+                // wherever it was aimed, untouched.
+                if (padOpen) {
+                    if (padBtnU.contains(x, y)) { startPadHold(1); return true; }
+                    if (padBtnD.contains(x, y)) { startPadHold(2); return true; }
+                    if (padBtnL.contains(x, y)) { startPadHold(3); return true; }
+                    if (padBtnR.contains(x, y)) { startPadHold(4); return true; }
+                }
+                if (popOpen && popBox.contains(x, y)) { handlePopTap(x, y); return true; }
+                if (edChipSnap.contains(x, y)) {
+                    setEdSnap(!edSnapOn()); edTap();
+                    showToast(edSnapOn() ? "SNAP ON — EDGES CLICK TOGETHER AS YOU DRAG" : "SNAP OFF — FREE DRAG");
+                    return true;
+                }
+                if (edChipNudge.width() > 0 && edChipNudge.contains(x, y)) {
+                    padOpen = !padOpen; if (!padOpen) padHoldDir = 0; edTap(); return true;
+                }
+                padHoldDir = 0;
+                if (popOpen) popOpen = false;   // tap-away dismisses (the tap itself still lands)
                 // v1.8 (§2.1): the tool segmented control + paste DONE
                 if (edToolPlace.contains(x, y)) { edTool = ED_PLACE; pasteArmed = false; edTap(); return true; }
                 if (edToolMarquee.contains(x, y)) { edTool = ED_MARQUEE; pasteArmed = false; edTap(); return true; }
@@ -14658,7 +15087,7 @@ public class GameView extends View {
                 }
                 // deck: main buttons (always visible when the tray is closed)
                 if (edRoomMode && edSelSet.size() < 2 && (edSel < 0 || edSel >= edObjs.size()) && tbRoom.contains(x, y)) { exitRoomEdit(); return true; }   // v1.3
-                if (edBtnLib.contains(x, y)) { trayOpen = true; edTap(); return true; }
+                if (edBtnLib.contains(x, y)) { trayOpen = true; popOpen = false; edTap(); return true; }   // v2.3-beta13: the tray and the pop-up never share the screen
                 if (edBtnTest.contains(x, y)) { edTestHeld = true; edTestLpFired = false; edTestDownMs = System.currentTimeMillis(); return true; }   // v1.9 (§3.7): tap fires on release; a 600ms hold arms TEST FROM HERE (frame-checked in drawEditor)
                 if (edBtnWatch.contains(x, y)) { edTap(); startWatch(); return true; }
                 if (edBtnAuto.contains(x, y)) { edTap(); startAutoCourseFromBuilder(); return true; }   // v2.3-beta12: the real AUTO takes on the buffer — unsaved edits included
@@ -14761,20 +15190,66 @@ public class GameView extends View {
                     if (y < C * 2.2f) edCamY = clampEdCamY(edCamY - 0.9f);
                     else if (y > viewH - C * 2.2f) edCamY = clampEdCamY(edCamY + 0.9f);   // v2.3-beta10: vertical edge auto-pan
                     LObj o = edObjs.get(dragObjIdx);
-                    float txp = Math.max(-2, Math.min(edWorldW - 1, snap(edCellX(x) - dragOffX)));
-                    float typ = o.type == O_GROUND ? groundY : Math.max(3, Math.min(rows, snap(edCellY(y) - dragOffY)));
-                    float ddx = txp - o.x, ddy = typ - o.y;
-                    // v1.8 (§3.2): group move — every member takes the same
-                    // snapped delta; relative offsets are kept exactly.
-                    if (edSelSet.size() >= 2 && edSelSet.contains(dragObjIdx)) {
-                        for (int mi : edSelSet) {
-                            if (mi == dragObjIdx || mi < 0 || mi >= edObjs.size()) continue;
-                            LObj m = edObjs.get(mi);
-                            m.x = Math.max(-2, Math.min(edWorldW - 1, snap(m.x + ddx)));
-                            m.y = m.type == O_GROUND ? groundY : Math.max(3, Math.min(rows, snap(m.y + ddy)));
+                    boolean groupDrag = edSelSet.size() >= 2 && edSelSet.contains(dragObjIdx);
+                    if (edSnapOn()) {
+                        // v2.3-beta13: with SNAP on, the drag runs FREE
+                        // (float, no half-cell quantize) and the magnetic
+                        // edges do the aligning — the dragged bbox (the
+                        // group's union bbox on a group drag) is tested
+                        // against the grid and every other object's
+                        // edges, and the winning adjustment moves the
+                        // whole drag by the same delta.
+                        float rpX = Math.max(-2, Math.min(edWorldW - 1, edCellX(x) - dragOffX));
+                        float rpY = o.type == O_GROUND ? groundY : Math.max(3, Math.min(rows, edCellY(y) - dragOffY));
+                        float ddx = rpX - o.x, ddy = rpY - o.y;
+                        float sL, sT, sW2, sH2;
+                        if (groupDrag) {
+                            float uL = Float.MAX_VALUE, uT = Float.MAX_VALUE, uR = -Float.MAX_VALUE, uB = -Float.MAX_VALUE;
+                            for (int mi : edSelSet) {
+                                if (mi < 0 || mi >= edObjs.size()) continue;
+                                float[] b = bboxOf(edObjs.get(mi));
+                                uL = Math.min(uL, b[0]); uT = Math.min(uT, b[1]);
+                                uR = Math.max(uR, b[0] + b[2]); uB = Math.max(uB, b[1] + b[3]);
+                            }
+                            sL = uL + ddx; sT = uT + ddy; sW2 = uR - uL; sH2 = uB - uT;
+                        } else {
+                            float[] b = bboxOf(o);
+                            sL = b[0] + ddx; sT = b[1] + ddy; sW2 = b[2]; sH2 = b[3];
                         }
+                        java.util.HashSet<Integer> excl = new java.util.HashSet<>();
+                        if (groupDrag) excl.addAll(edSelSet); else excl.add(dragObjIdx);
+                        float[] adj = edgeSnapDelta(sL, sT, sW2, sH2, excl, false);
+                        ddx += adj[0];
+                        ddy += o.type == O_GROUND ? 0f : adj[1];   // a ground run anchors the drag's height
+                        if (groupDrag) {
+                            for (int mi : edSelSet) {
+                                if (mi == dragObjIdx || mi < 0 || mi >= edObjs.size()) continue;
+                                LObj m = edObjs.get(mi);
+                                m.x = Math.max(-2, Math.min(edWorldW - 1, m.x + ddx));
+                                m.y = m.type == O_GROUND ? groundY : Math.max(3, Math.min(rows, m.y + ddy));
+                            }
+                        }
+                        o.x = Math.max(-2, Math.min(edWorldW - 1, o.x + ddx));
+                        o.y = o.type == O_GROUND ? groundY : Math.max(3, Math.min(rows, o.y + ddy));
+                    } else {
+                        // SNAP off: the pre-beta13 drag, byte for byte —
+                        // half-cell quantize via snap(), group members
+                        // take the same snapped delta.
+                        float txp = Math.max(-2, Math.min(edWorldW - 1, snap(edCellX(x) - dragOffX)));
+                        float typ = o.type == O_GROUND ? groundY : Math.max(3, Math.min(rows, snap(edCellY(y) - dragOffY)));
+                        float ddx = txp - o.x, ddy = typ - o.y;
+                        // v1.8 (§3.2): group move — every member takes the same
+                        // snapped delta; relative offsets are kept exactly.
+                        if (groupDrag) {
+                            for (int mi : edSelSet) {
+                                if (mi == dragObjIdx || mi < 0 || mi >= edObjs.size()) continue;
+                                LObj m = edObjs.get(mi);
+                                m.x = Math.max(-2, Math.min(edWorldW - 1, snap(m.x + ddx)));
+                                m.y = m.type == O_GROUND ? groundY : Math.max(3, Math.min(rows, snap(m.y + ddy)));
+                            }
+                        }
+                        o.x = txp; o.y = typ;
                     }
-                    o.x = txp; o.y = typ;
                     dragPx = x; dragPy = y;
                     editorRebuild();
                 } else if (trayOpen && downY >= trayTop() + tabH() && Math.abs(y - downY) < C * 0.4f) {
@@ -14806,7 +15281,7 @@ public class GameView extends View {
                 return true;
             }
             case MotionEvent.ACTION_UP: case MotionEvent.ACTION_CANCEL: {
-                edPanDir = 0; miniDrag = false; pinchActive = false; edViewPan = false;
+                edPanDir = 0; miniDrag = false; pinchActive = false; edViewPan = false; padHoldDir = 0;   // v2.3-beta13: a lifted finger ends any pad hold
                 if (modal != null) { handleModalTap(x, y); return true; }
                 if (edSettingsOpen) return settingsTouch(act, x, y);   // v1.9 panels
                 if (pickerOpen) return pickerTouch(act, x, y);
@@ -14825,6 +15300,7 @@ public class GameView extends View {
                     } else {
                         selectInBox(Math.min(mqX0, mqX1), Math.min(mqY0, mqY1), Math.max(mqX0, mqX1), Math.max(mqY0, mqY1));
                     }
+                    popOpen = hasSelection();   // v2.3-beta13: a marquee-made selection gets its pop-up too
                     return true;
                 }
                 // v1.8 (§3.4): fill finish — one drag, one undo step
@@ -14837,6 +15313,7 @@ public class GameView extends View {
                     if (dragMoved && y < viewH - C * 0.3f) {
                         pushUndo();
                         LObj o = objFromLib(dragLib, edCellX(x), edCellY(y));
+                        snapGhostObj(o);   // v2.3-beta13: the drop lands where the (snapped) ghost showed it
                         lastPlacedLib = dragLib;
                         placeObject(o);
                     } else if (!dragMoved) {
@@ -14847,6 +15324,7 @@ public class GameView extends View {
                     if (dragMoved && y < viewH - C * 0.3f) {
                         pushUndo();
                         LObj o = new LObj(O_APP, snap(edCellX(x)), snap(edCellY(y)));
+                        snapGhostObj(o);   // v2.3-beta13: app icons take the grid on X (they ride clouds)
                         o.pkg = dragApp.pkg; o.cls = dragApp.cls;
                         lastPlacedLib = null;
                         placeObject(o);
@@ -14856,6 +15334,7 @@ public class GameView extends View {
                     }
                 } else if (dragMode == 2) {
                     if (dragMoved) markDirty();
+                    else popOpen = true;   // v2.3-beta13: a tap-select (grabbed, never dragged) opens the pop-up
                 }
                 dragMode = 0; dragLib = null; dragApp = null; dragObjIdx = -1; dragIdxs = null;
                 return true;
@@ -18438,6 +18917,15 @@ public class GameView extends View {
      *  the play HUD bar. */
     void drawEditor(Canvas cv) {
         layoutEditor();
+        // v2.3-beta13: the fine pad's press-and-hold repeat, checked on
+        // the frame like the TEST long-press below (first step at 280ms,
+        // then every 90ms until the finger lifts — touchEditor's UP
+        // clears padHoldDir). Repeats never push undo: the burst's DOWN
+        // already pushed the one step.
+        if (padHoldDir != 0 && System.currentTimeMillis() >= padHoldNextMs) {
+            applyPadNudge(padHoldDir);
+            padHoldNextMs = System.currentTimeMillis() + 90;
+        }
         // v1.9 (§3.7): the TEST long-press arms at 600ms, checked on the frame
         if (edTestHeld && !edTestLpFired && System.currentTimeMillis() - edTestDownMs >= 600) {
             edTestLpFired = true; edTap();
@@ -18562,6 +19050,14 @@ public class GameView extends View {
             cv.drawRect((b[0] - 0.5f) * C, (b[1] - 0.5f) * C, (b[0] + b[2] + 0.5f) * C, (b[1] + b[3] + 0.5f) * C, p);
             p.setStyle(Paint.Style.FILL);
         }
+        // v2.3-beta13: the snap guide lines — while a snap is engaged,
+        // the shared edge(s) light up in the zone accent (cell coords,
+        // same translated space as the selection outlines above).
+        if (System.currentTimeMillis() < snapGuideUntilMs) {
+            int ga = 0xCC000000 | (edAccent() & 0x00FFFFFF);
+            if (!Float.isNaN(snapGuideX)) rect(cv, snapGuideX - 0.07f, -24, 0.14f, rows + 48, ga);
+            if (!Float.isNaN(snapGuideY)) rect(cv, edCamX - 2, snapGuideY - 0.07f, edVisibleCells() + 4, 0.14f, ga);
+        }
         cv.restore();
         // drag ghost: snap highlight + the object itself at the snapped position
         if ((dragMode == 1 && dragLib != null && dragMoved) || (dragMode == 3 && dragApp != null && dragMoved)) {
@@ -18569,6 +19065,7 @@ public class GameView extends View {
                     ? new LObj(O_APP, snap(edCellX(dragPx)), snap(edCellY(dragPy)))
                     : objFromLib(dragLib, edCellX(dragPx), edCellY(dragPy));
             if (dragMode == 3) { ghost.pkg = dragApp.pkg; ghost.cls = dragApp.cls; }
+            snapGhostObj(ghost);   // v2.3-beta13: the ghost shows the snapped landing (the drop uses the same call)
             float[] gb = bboxOf(ghost);
             cv.save();
             cv.translate(-edCamX * C, 0);
@@ -18601,6 +19098,11 @@ public class GameView extends View {
         rectPx(cv, 0, viewH, W, H - viewH, th().deckBg);
         rectPx(cv, 0, viewH, W, Math.max(2f, C * 0.2f), th().accent);   // v0.99 size audit: seam was raw 4px
         drawEditorDeck(cv);
+        // v2.3-beta13: the precision pack's viewport chrome — chips,
+        // pop-up, pad — drawn over the level, under the panels/modals.
+        drawEdChips(cv);
+        drawEdPopup(cv);
+        drawEdPad(cv);
         if (trayOpen) drawTray(cv);
         if (edSettingsOpen) drawEdSettings(cv);   // v1.9 panels (§3.9/§3.11/§3.8)
         if (pickerOpen) drawPicker(cv);

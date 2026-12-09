@@ -2166,6 +2166,53 @@ read-only: its only state is view state, and it touches no gameplay
 code path. All nine harnesses pass (gen / ai / migration / enemy
 physics / gear / boot / editor / beatability / help).
 
+## v2.3-beta13 — BUILDER PRECISION PACK (2026-12-08)
+
+Jeff, mid-build: "Beside drag to move objects I need a pop-up menu
+for items based on the type of object — shrink, grow, move pixel by
+pixel, movement pad. I would like objects to snap together when
+placed on top or together — have snap a toggle on and off, with the
+fine movement pad able to open or close, so you can drag an object
+roughly where you like it, then open the movement pad or turn on
+snapping to have it snap to edges as you drag around." This build is
+exactly that toolkit. Everything lives in the viewport, over the
+level — the deck was already full.
+
+- **Tap an object, get its menu.** A tap that selects (press, no
+  drag) now opens a pop-up beside the object — never on top of it —
+  with the actions that make sense for *that* object: **NUDGE**
+  (opens the movement pad), **GROW / SHRINK** when the object has a
+  size, **VARIANT**, **FLIP**, **ROOM** on doors, **DUPLICATE**,
+  **COPY**, **DELETE**, and the **SNAP** toggle. Grow and shrink step
+  one cell at a time and stay open for repeat taps. A marquee group
+  gets the group menu: nudge, duplicate, copy, flip, delete — resize
+  stays single-object only. Tap anywhere else and the menu goes away;
+  change the selection and it closes.
+- **Grow/shrink covers what has a size.** Platforms, movers, belts,
+  ground runs, cracked floors, slopes, spikes, lava and gear gates
+  step their width (the same sizes the deck's W−/W+ already used);
+  stairs step their width too, and a climb wall grows by height.
+  Fixed-size blocks and the point props (coins, pickups, enemies,
+  doors…) don't offer it — they have no size to change.
+- **The movement pad nudges by a hair.** Open it from the menu or
+  the NUDGE PAD chip: a small D-pad parks in the bottom-left corner
+  of the view and steps the selection exactly **1/16 of a cell** per
+  tap — hold a direction and it keeps stepping. It moves objects,
+  never the camera, and its steps are never snapped: fine means fine.
+- **SNAP makes edges click together.** The SNAP chip (top-left of
+  the view) shows the state at a glance, and it remembers your
+  choice between visits. With SNAP on, dragging runs free and the
+  edges do the aligning: within about a third of a cell, the dragged
+  object clicks onto whole-cell grid lines or a neighbour's edges —
+  side to side, stacked exactly on top, corners lined up — and the
+  shared edge lights up in the zone colour while it's engaged.
+  Groups snap by their whole outline. Items dragged out of the
+  library snap too, so what you see hovering is what you place.
+  Turn SNAP off and dragging is exactly the drag you already know.
+- **The workflow is the one Jeff described:** drag a piece roughly
+  where it belongs, flip SNAP on and slide it until it clicks, or
+  open the pad and tap it the last few hairs into place.
+
 ## v2.3-beta12 — AUTO TAKES ON ANY COURSE (2026-12-08)
 
 Jeff, on where this game is really headed: "The real goal of the game

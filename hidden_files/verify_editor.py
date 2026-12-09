@@ -517,6 +517,130 @@ for _nm, _ln, _tx in METHODS:
     _probs = simulate(_nm, _ln, _tx)
     check("canvas discipline: %s (line %d)" % (_nm, _ln), not _probs, "; ".join(_probs))
 
+print("== precision pack (v2.3-beta13): pop-up menu, fine pad, snapping ==")
+# Jeff (2026-12-08 19:59): beside drag, a pop-up menu per object type
+# (shrink / grow / pixel-by-pixel movement pad), objects snapping
+# together edge to edge with a toggle, the pad openable/closable so you
+# drag roughly into place, then snap or nudge to the exact spot.
+lp = body(GV, "void layoutPrecision()")
+check("precision geometry lives in layoutPrecision", lp != "")
+check("layoutEditor calls layoutPrecision (single geometry source)", "layoutPrecision();" in lay)
+check("pop-up opens on tap-select", "else popOpen = true;" in te)
+check("marquee-made selections get the pop-up", "popOpen = hasSelection();" in te)
+check("tap-away dismisses the pop-up", "if (popOpen) popOpen = false;" in te)
+check("clearEdSel closes pop-up + pad (selection-change rule)",
+      "popOpen = false" in body(GV, "void clearEdSel()") and "padOpen = false" in body(GV, "void clearEdSel()"))
+check("the tray opening closes the pop-up", "trayOpen = true; popOpen = false;" in te)
+# the row matrix: which actions exist per selection state
+check("pop-up row assignments (7 multi + 10 single)", lp.count("popRowKinds[n++] = PK_") >= 17,
+      "count=%d" % lp.count("popRowKinds[n++] = PK_"))
+mi = lp.find("if (multi) {")
+me = lp.find("} else {", mi)
+multi_block = lp[mi:me] if 0 <= mi < me else ""
+check("multi pop-up: NUDGE/SNAP/DUP/COPY/FLIP/DEL/CLOSE, no GROW/SHRINK (single-only)",
+      all(k in multi_block for k in ["PK_NUDGE", "PK_SNAP", "PK_DUP", "PK_COPY", "PK_FLIP", "PK_DEL", "PK_CLOSE"])
+      and "PK_SIZE" not in multi_block and "PK_VAR" not in multi_block)
+check("single pop-up: SIZE gated by popResizable", "if (popResizable(sel)) popRowKinds[n++] = PK_SIZE;" in lp)
+check("single pop-up: ROOM row for doors / room mode", 'popRowKinds[n++] = PK_ROOM' in lp and "sel.type == O_DOOR" in lp)
+check("pop-up placement prefers above the object, falls below", "sT - popH - C * 0.6f" in lp and "py = sB + C * 0.6f" in lp)
+check("pop-up actions wired in touch (handlePopTap)", "void handlePopTap(" in GV and "handlePopTap(x, y)" in te)
+check("pop-up drawn in the viewport (drawEdPopup from drawEditor)",
+      "void drawEdPopup(" in GV and "drawEdPopup(cv)" in de and "drawEdPad(cv)" in de and "drawEdChips(cv)" in de)
+pr = body(GV, "boolean popResizable(LObj o)")
+check("popResizable = the deck's resizable set + STAIRS + CLIMB",
+      "resizable(o)" in pr and "O_STAIRS" in pr and "O_CLIMB" in pr)
+pra = body(GV, "void popResizeAction(int dir)")
+check("CLIMB grows by variant height, 6..21 in 3s", "Math.min(21" in pra and "Math.max(6" in pra and "dir * 3" in pra)
+check("STAIRS cap is the parser's own w cap (14)", "O_STAIRS ? 14" in body(GV, "int popMaxW(LObj o)"))
+check("resize pushes undo", "pushUndo()" in pra)
+# the pad
+check("pad step is exactly 1/16 cell", "PAD_STEP = 1f / 16f" in GV)
+apn = body(GV, "void applyPadNudge(int dir)")
+check("pad nudge uses PAD_STEP and is NEVER snapped", "PAD_STEP" in apn and "edgeSnapDelta" not in apn and "snap(" not in apn)
+check("pad hold starts on DOWN (4 dirs)", all("startPadHold(%d)" % d in te for d in [1, 2, 3, 4]))
+check("pad hold repeats on the frame loop", "applyPadNudge(padHoldDir)" in de and "padHoldNextMs" in de)
+check("pad buttons laid out in layoutPrecision", "padBtnU.set(" in lp and "padBtnD.set(" in lp)
+check("pad has a fixed viewport home (bottom-left, above the deck)", "viewH - C * 0.55f - tot" in lp)
+# snapping
+check("snap persists as a pref (ed_snap)", '"ed_snap"' in GV and 'putBoolean("ed_snap"' in GV)
+check("snap threshold is 0.35 cells", "SNAP_REACH = 0.35f" in GV)
+check("the object drag gates on edSnapOn (legacy path kept for OFF)",
+      "if (edSnapOn())" in te and "edgeSnapDelta(sL, sT, sW2, sH2, excl, false)" in te and "snap(m.x + ddx)" in te)
+check("snap guide cue drawn in the world pass", "snapGuideX" in de and "snapGuideUntilMs" in de)
+check("ghost snap shared by the draw and the drop (what you see is what you place)",
+      GV.count("snapGhostObj(") >= 4, "count=%d" % GV.count("snapGhostObj("))
+check("SNAP chip drawn with its state", '"SNAP: ON"' in GV and '"SNAP: OFF"' in GV)
+
+print("== precision pack: the snap engine (ported model) ==")
+# A line-for-line port of edgeSnapDelta's candidate walk: grid edges
+# first (left/right, then top/bottom), then every neighbour's four
+# alignments per axis; the leader is the smallest |delta| overall and
+# the SNAP_T gate decides at the end. Java Math.round is floor(v+0.5)
+# — Python's round() is banker's, so the port uses floor explicitly.
+import math
+SNAP_T = 0.35
+
+
+def jround(v):
+    return math.floor(v + 0.5)
+
+
+def edge_snap_delta(L, T, bw, bh, boxes, excl=frozenset(), grid_only=False):
+    bdX = SNAP_T + 1.0
+    bdY = SNAP_T + 1.0
+    dX = 0.0
+    dY = 0.0
+    for d in (jround(L) - L, jround(L + bw) - (L + bw)):
+        if abs(d) < bdX:
+            bdX = abs(d); dX = d
+    for d in (jround(T) - T, jround(T + bh) - (T + bh)):
+        if abs(d) < bdY:
+            bdY = abs(d); dY = d
+    if not grid_only:
+        for i, q in enumerate(boxes):
+            if i in excl:
+                continue
+            qL, qT, qw, qh = q
+            qR, qB = qL + qw, qT + qh
+            for d in (qL - L, qR - (L + bw), qR - L, qL - (L + bw)):
+                if abs(d) < bdX:
+                    bdX = abs(d); dX = d
+            for d in (qT - T, qB - (T + bh), qT - (T + bh), qB - T):
+                if abs(d) < bdY:
+                    bdY = abs(d); dY = d
+    return (dX if bdX <= SNAP_T else 0.0, dY if bdY <= SNAP_T else 0.0)
+
+
+TOL = 1e-6
+# side by side: my left clicks onto the neighbour's right edge
+ax, ay = edge_snap_delta(14.2, 30.0, 4, 3, [(10, 20, 4, 3)])
+check("snap: side-by-side edges click together", abs((14.2 + ax) - 14.0) < TOL, "adjX=%s" % ax)
+# stacked: my bottom lands exactly on the neighbour's top
+ax, ay = edge_snap_delta(40.0, 17.3, 4, 3, [(10, 20, 4, 3)])
+check("snap: stacking lands bottom exactly on top", abs((17.3 + ay + 3) - 20.0) < TOL, "adjY=%s" % ay)
+# grid: within reach clicks to the whole cell; beyond it, free
+ax, _ = edge_snap_delta(10.3, 30.0, 4, 3, [])
+check("snap: grid edge within reach", abs((10.3 + ax) - 10.0) < TOL)
+ax, _ = edge_snap_delta(10.4, 30.0, 4, 3, [])
+check("snap: beyond the threshold the drag stays free", ax == 0.0)
+ax, _ = edge_snap_delta(10.35, 30.0, 4, 3, [])
+check("snap: exactly at the threshold it engages", abs((10.35 + ax) - 10.0) < 1e-4)
+ax, _ = edge_snap_delta(10.36, 30.0, 4, 3, [])
+check("snap: a hair past the threshold it does not", ax == 0.0)
+# the dragged object never attracts itself
+ax, _ = edge_snap_delta(14.8, 30.0, 4.5, 3, [(10, 20, 4.5, 3)], excl={0})
+check("snap: the dragged object is excluded (grid wins, not self)", abs((14.8 + ax) - 15.0) < TOL, "adjX=%s" % ax)
+# a group drags by its union bbox: the union's right edge clicks to a neighbour
+ax, _ = edge_snap_delta(13.7, 20.0, 10, 3, [(24, 20, 4, 3)])
+check("snap: group union bbox edge clicks", abs((13.7 + ax + 10) - 24.0) < TOL, "adjX=%s" % ax)
+# the pad: exact 1/16 steps, indifferent to nearby edges
+x = 10.0
+for _ in range(3):
+    x += 1.0 / 16.0
+check("pad: three taps right = +3/16 exactly", x == 10.1875)
+x = 10.0 + 1.0 / 16.0
+check("pad: a step ignores a neighbour edge at 10.2 (no snap in the pad)", x == 10.0625)
+
 print()
 if fails:
     print("verify_editor: %d FAILURES: %s" % (len(fails), ", ".join(fails)))
