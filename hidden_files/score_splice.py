@@ -48,7 +48,7 @@ def build_section():
     // are a catchiness bar, never a source.
     //
     // Rendering keeps the proven architecture (render once into a
-    // looping MODE_STATIC buffer) and adds: a triangle HARMONY channel
+    // looping PCM buffer — streamed by the mixer since v2.3-beta20) and adds: a triangle HARMONY channel
     // (per-track ring length + gain), four bass styles (classic /
     // driving octave / half-time sustain / bounce), a FULL drum kit
     // (kick + noise-hats + a backbeat snare; SOFT for the caverns) and

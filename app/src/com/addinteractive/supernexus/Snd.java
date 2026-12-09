@@ -15,13 +15,14 @@ import java.util.Random;
  *  ORIGINAL 128-step (16-bar) compositions — five zone themes, a main
  *  theme for the title + map, and a boss theme — composed as note tables
  *  below (lead + harmony + styled bass + drums), rendered once into
- *  looping PCM buffers and played through a MODE_STATIC AudioTrack with
- *  loop points. Buffers are generated in a background thread at start()
- *  so switching tracks never hitches.
+ *  looping PCM buffers. Buffers are generated in a background thread at
+ *  start() so switching tracks never hitches. Since v2.3-beta20 the
+ *  mixer thread streams the current loop itself (see below) — there is
+ *  no separate music track.
  *
  *  SFX — short synthesized blips precomputed at construction (sweeps, arp
- *  jingles, noise thumps), mixed by a small streaming thread into one
- *  MODE_STREAM AudioTrack, so any number can overlap.
+ *  jingles, noise thumps), mixed by the same streaming thread into the
+ *  engine's one MODE_STREAM AudioTrack, so any number can overlap.
  *
  *  Lifecycle is owned by GameView: start() on host resume, stop() on host
  *  pause. Every call is guarded — if audio is unavailable the game just
@@ -39,7 +40,22 @@ import java.util.Random;
  *  track reaches STATE_INITIALIZED. The winning configuration is kept
  *  in sr/chMask/chCount and ALL synthesis reads those fields, so a
  *  fallback rate renders the same score at the same pitch and tempo —
- *  every step length, envelope and phase step is computed from sr. */
+ *  every step length, envelope and phase step is computed from sr.
+ *
+ *  v2.3-beta20 MUSIC GOES STREAMING — Jeff's beta19 verdict: "I have
+ *  some sound — the effects, jumping, coins — but no theme music", and
+ *  the footer named the stage: the music track never reached
+ *  STATE_INITIALIZED at the chosen configuration. The ladder had fixed
+ *  the STREAMING SFX track, but the music still lived on its own
+ *  static-buffer track holding the whole rendered loop (~1.3 MB at the
+ *  preferred rate), a shape his phone's audio HAL refuses — and the
+ *  music path only ever tried the one chosen configuration once. So
+ *  the static track is GONE: the mixer thread that already streams
+ *  the SFX now reads the current music loop too, sample-accurately
+ *  with wrap, music gain applied, SFX voices mixed on top exactly as
+ *  before. One audio track total; playMusic() only swaps a loop
+ *  pointer the mixer picks up at the next chunk boundary. There is
+ *  no music-side track left to fail initialization. */
 public class Snd {
     /** The PREFERRED sample rate — the rate the score was composed and
      *  proven at (hidden_files/render_score.py renders at this rate and
@@ -69,8 +85,15 @@ public class Snd {
 
     private final short[][] sfxBuf = new short[NSFX][];
     private final short[][] trackBuf = new short[NTRACKS][];
-    private final Object musicLock = new Object();
-    private AudioTrack musicTrack;
+    // v2.3-beta20: the music loop the MIXER is streaming (mono, at the
+    // chosen rate) and the pending swap it picks up at the next chunk
+    // boundary — playMusic() writes the pending pair, mixLoop() owns
+    // musicBuf + musicPos. A swap restarts the new loop at sample 0,
+    // exactly as the old track hand-off did.
+    private volatile short[] musicBuf;
+    private volatile short[] pendingMusicBuf;
+    private volatile boolean musicSwapPending = false;
+    private int musicPos = 0;   // mixer thread only
     private int musicZone = -1;
     private volatile float musicVol = 0.7f, sfxVol = 0.8f;
     private volatile boolean running = false;
@@ -91,9 +114,11 @@ public class Snd {
     // "SOUND:" line — a dead audio engine must be diagnosable from one
     // screenshot, not swallowed silently (that was Jeff's silent phone).
     // v2.3-beta19: the record is STAGE-tagged ("sfx-track: …",
-    // "music-track: …", "mixer-thread: …") with the exception class and
-    // its FULL message — never truncated at the source — and every
-    // failure is also Log.e'd under SNB-Snd.
+    // "mixer-thread: …") with the exception class and its FULL
+    // message — never truncated at the source — and every failure is
+    // also Log.e'd under SNB-Snd. (v2.3-beta20 retired the third
+    // stage: music is mixed into the stream now, so there is no
+    // music-side track left to fail.)
     private volatile String failReason = null;
     String failReason() { return failReason; }
 
@@ -118,9 +143,13 @@ public class Snd {
     }
 
     void setMusicVol(float v) {
+        // v2.3-beta20: the gain lives in the mixer — musicVol is read
+        // per chunk by mixLoop(); there is no music track to set it on.
+        // The semantics are unchanged (zone/menu gains, the ringer
+        // gate and the custom OFF meta all steer this one value, and
+        // at 0 the loop position still advances silently, exactly as
+        // the old zero-volume track did).
         musicVol = Math.max(0f, Math.min(1f, v));
-        AudioTrack t = musicTrack;
-        if (t != null) try { t.setVolume(musicVol); } catch (Exception ignored) {}
     }
 
     void setSfxVol(float v) { sfxVol = Math.max(0f, Math.min(1f, v)); }
@@ -133,9 +162,10 @@ public class Snd {
      *  device does not have, and the pre-beta19 code masked that value
      *  with Math.max and handed the constructor a size it refused.
      *  Returns null and appends the reason to errs when this
-     *  configuration is unusable here; bufBytes is a floor for stream
-     *  tracks and the exact size for static ones (the max() with the
-     *  device minimum covers both). */
+     *  configuration is unusable here; bufBytes is a floor (the max()
+     *  with the device minimum covers the rest). Since v2.3-beta20 the
+     *  only caller is start()'s stream ladder — the engine's one
+     *  track; nothing else in the engine constructs an AudioTrack. */
     private AudioTrack tryTrack(int rate, int ch, int mode, int bufBytes, String stage, StringBuilder errs) {
         int channels = ch == AudioFormat.CHANNEL_OUT_STEREO ? 2 : 1;
         int min = AudioTrack.getMinBufferSize(rate, ch, AudioFormat.ENCODING_PCM_16BIT);
@@ -226,8 +256,10 @@ public class Snd {
         if (pickRate != builtSr || pickCount != builtCh) {
             // the cached buffers were rendered for another rate: drop
             // them (zone() is synchronized on this monitor, so no
-            // render can be in flight) and rebuild SFX at the new rate
-            stopMusicLocked();
+            // render can be in flight) and rebuild SFX at the new rate.
+            // The mixer's loop pointer is cleared with them — it must
+            // never stream a buffer rendered for the old rate.
+            clearMusicLocked();
             java.util.Arrays.fill(trackBuf, null);
             buildSfx();
             builtSr = pickRate; builtCh = pickCount;
@@ -256,7 +288,7 @@ public class Snd {
             gen.start();
         } catch (Exception e) {
             // non-fatal: playMusic renders lazily on first use
-            android.util.Log.e("SNB-Snd", "audio music pre-render thread failed: " + describe("music-track", e), e);
+            android.util.Log.e("SNB-Snd", "audio music pre-render thread failed: " + describe("music-render", e), e);
         }
     }
 
@@ -270,71 +302,39 @@ public class Snd {
             try { sfxTrack.stop(); } catch (Exception ignored) {}
             sfxTrack.release(); sfxTrack = null;
         }
-        stopMusicLocked();
+        clearMusicLocked();
     }
 
-    private void stopMusicLocked() {
-        if (musicTrack != null) {
-            try { musicTrack.stop(); } catch (Exception ignored) {}
-            musicTrack.release(); musicTrack = null;
-        }
+    /** v2.3-beta20: forget the current loop — the mixer falls silent
+     *  (music-wise) at its next chunk and the next playMusic() selects
+     *  fresh. Called with the start()/stop() monitor held; the fields
+     *  are volatile, so the mixer sees the clear without one. */
+    private void clearMusicLocked() {
+        musicBuf = null;
+        pendingMusicBuf = null;
+        musicSwapPending = false;
+        musicPos = 0;
         musicZone = -1;
     }
 
-    // v2.3-beta19: a failed music track retries at most once per
-    // couple of seconds per track (musicTick asks every frame) and is
-    // recorded under its own stage — SFX keep playing either way.
-    private int musicFailZone = -1;
-    private long musicFailMs = 0;
-
     /** Play track z's loop (0..4 zone themes, MUSIC_MAIN, MUSIC_BOSS).
-     *  No-op if already playing it. */
+     *  No-op if already playing it.
+     *  v2.3-beta20: this only swaps the loop pointer — the rendered
+     *  buffer is handed to the mixer, which picks it up at the next
+     *  chunk boundary and streams it from sample 0. No track is
+     *  constructed here (or anywhere in the music path), so there is
+     *  nothing left to fail initialization. The gain is NOT touched
+     *  here: musicTick steers musicVol every frame (zone/menu gain,
+     *  boss override, ringer gate, custom OFF), and the mixer applies
+     *  it per chunk. */
     void playMusic(int z) {
         if (!running || z < 0 || z >= NTRACKS) return;
-        synchronized (musicLock) {
-            if (z == musicZone && musicTrack != null) return;
-            short[] buf = zone(z);
-            if (buf == null) return;
-            long now = System.currentTimeMillis();
-            if (z == musicFailZone && now - musicFailMs < 2000) return;
-            // the music track is built with the SAME ladder discipline
-            // (Builder API, error-checked minimum, STATE_INITIALIZED
-            // proof) at the configuration start() settled on; the
-            // static buffer is sized to the rendered loop at that rate
-            StringBuilder errs = new StringBuilder();
-            AudioTrack t = tryTrack(sr, chMask, AudioTrack.MODE_STATIC,
-                    buf.length * chCount * 2, "music-track", errs);
-            if (t == null) {
-                musicFailZone = z; musicFailMs = now;
-                failReason = errs.toString();
-                android.util.Log.e("SNB-Snd", "audio music-track failed: " + failReason);
-                return;
-            }
-            try {
-                if (chCount == 1) {
-                    t.write(buf, 0, buf.length);
-                } else {
-                    // stereo fallback: the rendered loop is mono —
-                    // duplicate it into both channels (L=R)
-                    short[] st = new short[buf.length * 2];
-                    for (int i = 0; i < buf.length; i++) st[2 * i] = st[2 * i + 1] = buf[i];
-                    t.write(st, 0, st.length);
-                }
-                t.setLoopPoints(0, buf.length, -1);
-                t.setVolume(musicVol);
-                t.play();
-            } catch (Exception e) {
-                musicFailZone = z; musicFailMs = now;
-                recordFail("music-track", e);
-                try { t.release(); } catch (Exception ignored) {}
-                return;
-            }
-            AudioTrack old = musicTrack;
-            musicTrack = t; musicZone = z;
-            musicFailZone = -1;
-            if (failReason != null && failReason.startsWith("music-track")) failReason = null;
-            if (old != null) { try { old.stop(); } catch (Exception ignored) {} old.release(); }
-        }
+        if (z == musicZone) return;
+        short[] buf = zone(z);
+        if (buf == null) return;
+        pendingMusicBuf = buf;
+        musicSwapPending = true;
+        musicZone = z;
     }
 
     void play(int id) {
@@ -353,7 +353,37 @@ public class Snd {
         int[] mix = new int[1024];
         short[] out = new short[1024 * 2];   // stereo rung: mono mix duplicated L=R
         while (running) {
+            // v2.3-beta20: a pending music swap lands on a chunk
+            // boundary — the new loop starts at its first sample,
+            // never mid-note
+            if (musicSwapPending) {
+                musicBuf = pendingMusicBuf;
+                pendingMusicBuf = null;
+                musicSwapPending = false;
+                musicPos = 0;
+            }
             for (int i = 0; i < mix.length; i++) mix[i] = 0;
+            // v2.3-beta20: the music itself — the current loop, read
+            // sample-accurately with wrap (the buffers were rendered
+            // wrap-clean in beta18, wrap-around note indexing and
+            // all), under the music gain, with the SFX voices mixed
+            // on top below exactly as before. At gain 0 the position
+            // still advances: the ringer gate and the custom OFF
+            // meta silence the music without parking it, as the old
+            // zero-volume track behaved. On a stereo rung the whole
+            // mono mix (music + SFX together) is duplicated L=R at
+            // write time below, as the SFX-only mix was in beta19.
+            short[] mb = musicBuf;
+            if (mb != null && mb.length > 0) {
+                float g = musicVol;
+                int pos = musicPos;
+                if (pos >= mb.length) pos = 0;
+                for (int i = 0; i < chunk.length; i++) {
+                    mix[i] += (int) (mb[pos] * g);
+                    if (++pos >= mb.length) pos = 0;
+                }
+                musicPos = pos;
+            }
             synchronized (voices) {
                 for (int vi = voices.size() - 1; vi >= 0; vi--) {
                     Voice v = voices.get(vi);
@@ -495,7 +525,8 @@ public class Snd {
     // are a catchiness bar, never a source.
     //
     // Rendering keeps the proven architecture (render once into a
-    // looping MODE_STATIC buffer) and adds: a triangle HARMONY channel
+    // looping PCM buffer — streamed by the mixer since v2.3-beta20)
+    // and adds: a triangle HARMONY channel
     // (per-track ring length + gain), four bass styles (classic /
     // driving octave / half-time sustain / bounce), a FULL drum kit
     // (kick + noise-hats + a backbeat snare; SOFT for the caverns) and

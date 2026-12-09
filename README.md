@@ -2166,6 +2166,26 @@ read-only: its only state is view state, and it touches no gameplay
 code path. All nine harnesses pass (gen / ai / migration / enemy
 physics / gear / boot / editor / beatability / help).
 
+## v2.3-beta20 — MUSIC GOES STREAMING (2026-12-08)
+
+Beta19 fixed the sound effects on phones that had been silent —
+but on some of those same phones the music still wouldn't play.
+The effects and the music were travelling through two different
+kinds of audio track, and the kind the music used is one those
+phones simply refuse to switch on. So the music changed trains:
+
+- **Music now plays through the same proven path as the effects.**
+  One audio track total — the one beta19's ladder already proved
+  your phone accepts — and the game's mixer streams the current
+  theme through it, with the sound effects mixed in on top, exactly
+  as they always were.
+- **Nothing else about the music changes.** Same score, same loops,
+  same volume sliders, same boss-theme swap, same silence when a
+  course's music is set to OFF or RINGER RESPECT mutes the phone.
+  The Settings line goes back to reporting one honest state:
+  SOUND: OK means the whole engine — music and effects together —
+  is up.
+
 ## v2.3-beta19 — SOUND, FIXED FOR REAL (2026-12-08)
 
 The Settings line did its job: on some phones the sound engine was
