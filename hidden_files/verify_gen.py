@@ -283,11 +283,17 @@ GATE_PIT_END = {8: 132, 14: 123, 16: 132}   # from PLANS + GATE_W above (v2.3-be
 for idx, end in GATE_PIT_END.items():
     check(VAULTS[idx][0] > end, f'v1.3: L{idx+1} vault spring at {VAULTS[idx][0]} does not clear its gate pit (ends {end})')
 
-# room strips (§3.2): 54-cell rooms at worldW + 8 + roomId*62, camera
-# pinned, hero clamped, par pinned to courseW, flag sealed in rooms.
+# room strips (§3.2): 54-cell rooms at worldW + 8 + roomId*62, hero
+# clamped, par pinned to courseW, flag sealed in rooms.
 check(COLS == 54, 'v1.3: a room is exactly one screen wide (COLS must be 54)')
 check('roomX0 = worldW + 8f + roomId * 62f;' in SRC, 'v1.3: room strip origin formula drifted')
-check('float camTarget = inRoom ? roomX0 :' in SRC, 'v1.3: camera must pin to the strip in a room')
+# v2.3-beta16 RETIRES the v1.3 camera pin below: at PLAY_SCALE 1.5 the
+# window is 36 of the strip's 54 cells, so pinning camX to roomX0 left
+# the strip's last third off-screen. The camera now follows the hero
+# inside the strip, clamped to [roomX0, roomX0 + 54 - visCols()].
+check('float camTarget = inRoom ? Math.max(roomX0, Math.min(roomX0 + Math.max(0, 54 - visCols()), hx - visCols() * 0.40f))' in SRC,
+      'v2.3-beta16: the in-room camera must follow within the strip (the v1.3 pin to roomX0 is retired)')
+check('float camTarget = inRoom ? roomX0 :' not in SRC, 'v2.3-beta16: the bare in-room pin must not return')
 check('roomX0 + 51.5f' in SRC, 'v1.3: hero clamp must use the strip bounds in a room')
 check('!inRoom && flagCrossed' in SRC, 'v1.3: the flag must be sealed while inRoom (v2.3-beta6: the crossing gate keeps the seal — the contact window it replaced is gone)')
 check('parTime(courseW > 0 ? courseW : worldW)' in SRC, 'v1.3: par must be pinned to courseW')

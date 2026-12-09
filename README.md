@@ -2166,6 +2166,28 @@ read-only: its only state is view state, and it touches no gameplay
 code path. All nine harnesses pass (gen / ai / migration / enemy
 physics / gear / boot / editor / beatability / help).
 
+## v2.3-beta16 — THE ROOMS SCROLL AGAIN (2026-12-08)
+
+Jeff: "The room you enter in Level 1-2 through the door doesn't
+side scroll." He was right — and it was every room, not just that
+one.
+
+- **Door rooms scroll again.** A door room is a 54-cell strip, but
+  since the game went 1.5x the screen only shows 36 cells at a
+  time — and the camera still pinned itself to the room's left
+  edge, the way it did back when a room fit on one screen. The
+  last third of every room was off-screen: you walked it blind.
+  The camera now follows you inside the room, clamped to the
+  strip, and at the far end the room's end wall lands exactly on
+  the edge of the screen.
+- **Every room's prize is back on screen.** All five door rooms
+  were checked: the Spring Soles chest at the top of 1-2's
+  staircase, the Heart Tank at the end of 2-3's dark gauntlet,
+  the coin chest in 3-2, both reward chests in 4-2's arena (and
+  the waves that spawn beside them), and 5-2's Anchor chest plus
+  its warp tube. Entering, leaving and the course camera outside
+  the rooms are exactly as before — only the in-room camera moved.
+
 ## v2.3-beta15 — THE IMPOSSIBILITY GUARD + THE SOUND FIX (2026-12-08)
 
 Jeff: "As the user builds, if they make an obstacle that makes it

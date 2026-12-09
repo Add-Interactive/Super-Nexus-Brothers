@@ -120,7 +120,7 @@ import java.util.Set;
 public class GameView extends View {
     // ---------- screens ----------
     static final int S_LOAD = 0, S_MAP = 1, S_LEVEL = 2, S_EDIT = 3;
-    static final String BUILD_VERSION = "2.3-beta15";   // v2.2: shown in Settings + HELP > ABOUT (build.sh stamps the same string)
+    static final String BUILD_VERSION = "2.3-beta16";   // v2.2: shown in Settings + HELP > ABOUT (build.sh stamps the same string)
     int screen = S_LOAD;
     float loadT = 0f;   // v0.6: start-screen clock (was the load timer; the start screen no longer auto-advances)
     static final String[] TIPS = {
@@ -8608,9 +8608,12 @@ public class GameView extends View {
         } else safeClock = 0f;
         if (hy > rows + 2) { pitFall(); return; }
         // ----- camera follows the hero (snaps instantly after a respawn) -----
-        // v1.3: in a room the camera pins to the strip (a room is exactly
-        // one screen wide, §3.2); on the course it follows as before.
-        float camTarget = inRoom ? roomX0 : Math.max(0, Math.min(Math.max(0, worldW - visCols()), hx - visCols() * 0.40f));
+        // v1.3: in a room the camera used to pin to the strip's left edge
+        // (a room was exactly one screen wide, §3.2). v2.3-beta16: at
+        // PLAY_SCALE 1.5 the window is only visCols() (36) of the strip's
+        // 54 cells, so the camera now follows the hero INSIDE the strip,
+        // clamped to it — the strip treated as a 54-wide course.
+        float camTarget = inRoom ? Math.max(roomX0, Math.min(roomX0 + Math.max(0, 54 - visCols()), hx - visCols() * 0.40f)) : Math.max(0, Math.min(Math.max(0, worldW - visCols()), hx - visCols() * 0.40f));
         // v1.1 (BOSS_DESIGN §1.2): while the fight is live the camera is
         // clamped to the pit — gate entrance at the left edge to the flag at
         // the right — so no phase of the fight ever scrolls away.
@@ -8982,7 +8985,7 @@ public class GameView extends View {
     float visCols() { return COLS / PLAY_SCALE; }          // v2.3-beta10: world columns visible at 1.5x
     float visRows() { return rows / PLAY_SCALE; }          // v2.3-beta10: world rows visible at 1.5x
     float camYMax() { return Math.max(0f, rows - visRows()); }
-    float snapCamX() { return inRoom ? roomX0 : Math.max(0, Math.min(Math.max(0, worldW - visCols()), hx - visCols() * 0.40f)); }
+    float snapCamX() { return inRoom ? Math.max(roomX0, Math.min(roomX0 + Math.max(0, 54 - visCols()), hx - visCols() * 0.40f)) : Math.max(0, Math.min(Math.max(0, worldW - visCols()), hx - visCols() * 0.40f)); }   // v2.3-beta16: in-room snap follows within the strip (was a bare pin to roomX0 — the strip's last 18 cells sat off-screen at 1.5x)
     /** v2.3-beta10: the vertical camera's rest position for the hero's
      *  current height — hero centre framed at 55% of the window,
      *  clamped so the window never leaves the band (camY max puts the

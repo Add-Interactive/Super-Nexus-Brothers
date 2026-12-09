@@ -13,7 +13,7 @@ SHOULDs, asserted by source inspection in the house style:
   MUST-3  level-code import inflation is capped at 2 MB.
   MUST-4  exit instructions exist (HELP > GAME SYSTEMS + onboarding).
   MUST-5  build.sh fails loudly on a missing keystore (SNB_ALLOW_KEYGEN
-          is the only way back), the version stamp is 2.3-beta15/49, and
+          is the only way back), the version stamp is 2.3-beta16/50, and
           the backed-up keystore matches the live one byte for byte.
   MUST-6  the notification disclosure is on the onboarding card and in
           HELP > GAME SYSTEMS.
@@ -113,9 +113,9 @@ check("MUST-5: build.sh fails loudly on a missing keystore",
       "SNB_ALLOW_KEYGEN" in BSH and "exit 1" in BSH and "Refusing to generate a new key" in BSH)
 check("MUST-5: keygen survives ONLY behind the override",
       BSH.find("keytool -genkeypair") > BSH.find('SNB_ALLOW_KEYGEN'))
-check("BETA: build.sh stamps 2.3-beta15 / code 49",
-      "--version-code 49" in BSH and "--version-name 2.3-beta15" in BSH)
-check("BETA: GameView BUILD_VERSION matches", 'BUILD_VERSION = "2.3-beta15"' in GV)
+check("BETA: build.sh stamps 2.3-beta16 / code 50",
+      "--version-code 50" in BSH and "--version-name 2.3-beta16" in BSH)
+check("BETA: GameView BUILD_VERSION matches", 'BUILD_VERSION = "2.3-beta16"' in GV)
 check("BETA10: play renders at 1.5x behind a vertical camera (render-only)",
       "PLAY_SCALE = 1.5f" in GV and "float camY = 0f;" in GV and "snapCamY()" in GV
       and "cv.scale(PLAY_SCALE, PLAY_SCALE)" in body(GV, "void drawLevel(Canvas cv)")
@@ -124,6 +124,61 @@ check("BETA10: play renders at 1.5x behind a vertical camera (render-only)",
 check("BETA10: editor vertical pan — clamp, touch inversion, view drag, edge pan",
       "float clampEdCamY(float v)" in GV and "+ edCamY" in body(GV, "float edCellY(float py)")
       and "edViewPan" in GV and "clampEdCamY(edCamY" in GV)
+
+# ---------- BETA16: door rooms scroll — the in-room camera follows ----------
+# v1.3 pinned the play camera to a room strip's left edge (a room was one
+# screen wide). At PLAY_SCALE 1.5 the window is visCols() = COLS/1.5 = 36
+# of the strip's 54 cells, so the pin left local columns 36-54 off-screen
+# in EVERY door room. Beta16 treats the strip as a 54-wide course: both
+# the per-frame follow target and snapCamX clamp hx - visCols()*0.40 to
+# [roomX0, roomX0 + 54 - visCols()].
+import re
+check("BETA16: the bare in-room camera pin is gone (follow + snap)",
+      "inRoom ? roomX0 :" not in GV)
+check("BETA16: the follow target clamps inside the strip",
+      "float camTarget = inRoom ? Math.max(roomX0, Math.min(roomX0 + Math.max(0, 54 - visCols()), hx - visCols() * 0.40f))" in GV)
+check("BETA16: snapCamX clamps inside the strip",
+      "roomX0 + Math.max(0, 54 - visCols())" in body(GV, "float snapCamX()"))
+COLS_N = int(re.search(r"static final int COLS = (\d+);", GV).group(1))
+PS_N = float(re.search(r"static final float PLAY_SCALE = ([\d.]+)f;", GV).group(1))
+VIS = COLS_N / PS_N
+ROOM_W = 54   # rShell: rGround(0, 54), ceiling w=54, right wall at 51 (+3)
+
+def room_cam_new(hx, rx0):
+    return max(rx0, min(rx0 + max(0, ROOM_W - VIS), hx - VIS * 0.40))
+
+def room_cam_old(hx, rx0):
+    return rx0   # the v1.3 pin
+
+# Derive each seeded room's prize positions from the authoring/arena code:
+# rChest(x, ...) inside authorRoom's per-level cases, the arena reward
+# chests in updateRooms (roomX0 + N), and L18's W2 tube in its room case.
+ar = body(GV, "List<LObj> authorRoom(int idx, int roomId)")
+case_chunks = {}
+for m in re.finditer(r"case (\d+): \{(.*?)(?=\n            case \d+: \{|\n            default:)", ar, re.S):
+    case_chunks[int(m.group(1))] = m.group(2)
+room_prizes = {}
+for idx in (1, 6, 9):
+    room_prizes[idx] = [int(v) for v in re.findall(r"rChest\((\d+),", case_chunks.get(idx, ""))]
+m14 = re.search(r"if \(curLevel == 13\) \{ addChestR\(roomX0 \+ (\d+)f[^}]*addChestR\(roomX0 \+ (\d+)f", GV)
+room_prizes[13] = [int(m14.group(1)), int(m14.group(2))] if m14 else []
+m18 = re.search(r"else if \(curLevel == 17\) \{ addChestR\(roomX0 \+ (\d+)f", GV)
+tube18 = re.search(r"new LObj\(O_TUBE, (\d+),", case_chunks.get(17, ""))
+room_prizes[17] = ([int(m18.group(1))] if m18 else []) + ([int(tube18.group(1))] if tube18 else [])
+FAR_PRIZE = {1: 41, 6: 47, 9: 47, 13: 45, 17: 46}   # each room's far-end prize (diagnosis table)
+for idx in (1, 6, 9, 13, 17):
+    check("BETA16: L%d room prizes derived from source" % (idx + 1),
+          len(room_prizes.get(idx, [])) > 0 and max(room_prizes[idx]) == FAR_PRIZE[idx],
+          "derived %s" % (room_prizes.get(idx),))
+    for p in room_prizes[idx]:
+        rx0 = 300.0   # a realistic strip offset — the clamp math is offset-free
+        hx = rx0 + p
+        cam = room_cam_new(hx, rx0)
+        check("BETA16: L%d prize at local %d is inside the in-room window" % (idx + 1, p),
+              cam <= hx <= cam + VIS,
+              "window [%.1f, %.1f], hero %.1f" % (cam, cam + VIS, hx))
+check("BETA16: port sanity — the old pin leaves L2's Soles chest off-screen",
+      not (room_cam_old(300.0 + 41, 300.0) <= 300.0 + 41 <= room_cam_old(300.0 + 41, 300.0) + VIS))
 check("BETA9: the editor world clip closes before the deck draws",
       "int edSave = cv.save();" in GV and "cv.restoreToCount(edSave);" in GV
       and GV.find("cv.restoreToCount(edSave);") < GV.find("drawEditorDeck(cv);"))
@@ -278,4 +333,4 @@ print()
 if fails:
     print("verify_beta: FAIL — " + ", ".join(fails))
     sys.exit(1)
-print("verify_beta v2.3-beta15: PASS — keep-awake scoped to play, init cannot die silently, import capped, exit + disclosure words in place, keystore guarded + backed up, cheap SHOULDs done, wheel icons 2x, usage order surfaced + unstuck, AUTO fights bosses + collects, a background per level with the zone art as fallback, wall-side perches slid inward off the boss stuns, fireballs burn the four sub-bosses (King Gear immune), AUTO starts FROM START or CONTINUEs at its furthest-level record and a touch-interruption can be resumed, the flag is a full-height crossing gate, Galehawk is fought with the legacy generic boss plays (measured 10/16 sim kills on identical arrivals vs the beta5 per-boss plays' 0/16), the builder's LIBRARY/TEST/WATCH buttons live in door rooms too (beta7's room layout zeroed them), with the library opening fresh on every builder entry, and the builder's deck paints again — drawEditor's world clip is closed with restoreToCount before the deck draws (beta8 left it open and clipped the whole deck away), guarded by verify_editor's canvas-discipline lint, and the game is BIGGER — play renders the world at 1.5x behind a smooth vertical camera (render-only: physics, AI and level data untouched; the painted backdrop is drawn 1.5x tall and slides with the camera, bottom-anchored at ground level), and the builder's zoom can finally scroll to the bottom rows (an editor vertical camera with a zoom-aware clamp, empty-canvas drag pan, and vertical edge auto-pan), and builder edits are THE level — buildSeededRun runs the one shared loader (loadCustomOrSeeded), so the AUTO campaign, ATTRACT and the teaser play a saved override exactly as campaign play does (the v2.0 seeded-only AUTO rule retired by Jeff's directive; verify_ai proves the campaign path returns the override), wide overrides arm the current gates/boss spec and re-deal their app clouds from the live distribution, and the builder header marks an edited level · EDITED while RESET's confirm spells out that the original comes back everywhere, and AUTO takes on ANY course — a single-course run of the real AUTO (same brain, same 5-attempt wall, same coin snapshot, same CONTINUE contract) from a course's launch card, from an import's landing, or from the builder's deck on the unsaved buffer itself, with a per-course verdict (fewest attempts, fingerprint-keyed so an edit retires it) shown on the map, the picker, the builder and the results card, and the campaign's books (auto_best / auto_furthest) never opened by a course run (verify_ai q1-q6), and the builder gains the PRECISION PACK — a type-aware pop-up menu on tap-select (NUDGE, GROW/SHRINK where the type carries a saveable size, VARIANT, FLIP, ROOM, DUPLICATE, COPY, DELETE), a fine-movement pad that steps exactly 1/16 cell with press-and-hold repeat and never snaps, and magnetic snapping at 0.35-cell reach (whole-cell grid plus neighbour edges, group drags by their union bbox, an accent guide line when a snap engages, persisted as a pref and shown on a viewport chip; SNAP OFF restores the pre-beta13 half-cell drag untouched), all of it pinned by verify_editor's precision-pack section and its ported snap model, and AUTO THE EXPLORER — a goal layer over the route brain (campaign and single-course AUTO alike) that ducks through doors and loots their rooms, rides in-level tube pairs as route edges (world links never taken: they leave the course), hunts gear chests, vault chests and sub-boss drops as explicit goals under budgets and blacklists, mounts spring towers the player's way (stand over the pad, hop, drop onto it), walks back with mirrored survival, never selects loot with nothing provable under it, and banks what it earns as RUN gear only — gearOn reads aiRunGear under AI_AUTO, the player's save is never written (verify_ai's explorer fixtures + campaign sweep), and THE IMPOSSIBILITY GUARD — every traversal-changing builder op is re-proven with the full model (VERIFY's engine extended with door rooms, tube pairs, gear gates and an in-course gear fixed point): an edit is refused and reverted ONLY on proof no route exists (uncertainty always allows), an already-impossible course is never trapped (SAVE reports the verdict as information), VERIFY answers CAN AUTO BEAT IT? — YES / NO / CAN'T TELL, and THE SOUND FIX — RINGER RESPECT defaults OFF with a one-time migration flipping the stranded persisted value, the gate explains itself with a once-per-session toast when it does engage, Snd.start records and logs failures and retries on every resume, Settings shows SOUND: OK / FAILED, and the volume rocker drives media volume (verify_beatability's guard fixtures + all-20 stock sweep)")
+print("verify_beta v2.3-beta16: PASS — keep-awake scoped to play, init cannot die silently, import capped, exit + disclosure words in place, keystore guarded + backed up, cheap SHOULDs done, wheel icons 2x, usage order surfaced + unstuck, AUTO fights bosses + collects, a background per level with the zone art as fallback, wall-side perches slid inward off the boss stuns, fireballs burn the four sub-bosses (King Gear immune), AUTO starts FROM START or CONTINUEs at its furthest-level record and a touch-interruption can be resumed, the flag is a full-height crossing gate, Galehawk is fought with the legacy generic boss plays (measured 10/16 sim kills on identical arrivals vs the beta5 per-boss plays' 0/16), the builder's LIBRARY/TEST/WATCH buttons live in door rooms too (beta7's room layout zeroed them), with the library opening fresh on every builder entry, and the builder's deck paints again — drawEditor's world clip is closed with restoreToCount before the deck draws (beta8 left it open and clipped the whole deck away), guarded by verify_editor's canvas-discipline lint, and the game is BIGGER — play renders the world at 1.5x behind a smooth vertical camera (render-only: physics, AI and level data untouched; the painted backdrop is drawn 1.5x tall and slides with the camera, bottom-anchored at ground level), and the builder's zoom can finally scroll to the bottom rows (an editor vertical camera with a zoom-aware clamp, empty-canvas drag pan, and vertical edge auto-pan), and builder edits are THE level — buildSeededRun runs the one shared loader (loadCustomOrSeeded), so the AUTO campaign, ATTRACT and the teaser play a saved override exactly as campaign play does (the v2.0 seeded-only AUTO rule retired by Jeff's directive; verify_ai proves the campaign path returns the override), wide overrides arm the current gates/boss spec and re-deal their app clouds from the live distribution, and the builder header marks an edited level · EDITED while RESET's confirm spells out that the original comes back everywhere, and AUTO takes on ANY course — a single-course run of the real AUTO (same brain, same 5-attempt wall, same coin snapshot, same CONTINUE contract) from a course's launch card, from an import's landing, or from the builder's deck on the unsaved buffer itself, with a per-course verdict (fewest attempts, fingerprint-keyed so an edit retires it) shown on the map, the picker, the builder and the results card, and the campaign's books (auto_best / auto_furthest) never opened by a course run (verify_ai q1-q6), and the builder gains the PRECISION PACK — a type-aware pop-up menu on tap-select (NUDGE, GROW/SHRINK where the type carries a saveable size, VARIANT, FLIP, ROOM, DUPLICATE, COPY, DELETE), a fine-movement pad that steps exactly 1/16 cell with press-and-hold repeat and never snaps, and magnetic snapping at 0.35-cell reach (whole-cell grid plus neighbour edges, group drags by their union bbox, an accent guide line when a snap engages, persisted as a pref and shown on a viewport chip; SNAP OFF restores the pre-beta13 half-cell drag untouched), all of it pinned by verify_editor's precision-pack section and its ported snap model, and AUTO THE EXPLORER — a goal layer over the route brain (campaign and single-course AUTO alike) that ducks through doors and loots their rooms, rides in-level tube pairs as route edges (world links never taken: they leave the course), hunts gear chests, vault chests and sub-boss drops as explicit goals under budgets and blacklists, mounts spring towers the player's way (stand over the pad, hop, drop onto it), walks back with mirrored survival, never selects loot with nothing provable under it, and banks what it earns as RUN gear only — gearOn reads aiRunGear under AI_AUTO, the player's save is never written (verify_ai's explorer fixtures + campaign sweep), and THE IMPOSSIBILITY GUARD — every traversal-changing builder op is re-proven with the full model (VERIFY's engine extended with door rooms, tube pairs, gear gates and an in-course gear fixed point): an edit is refused and reverted ONLY on proof no route exists (uncertainty always allows), an already-impossible course is never trapped (SAVE reports the verdict as information), VERIFY answers CAN AUTO BEAT IT? — YES / NO / CAN'T TELL, and THE SOUND FIX — RINGER RESPECT defaults OFF with a one-time migration flipping the stranded persisted value, the gate explains itself with a once-per-session toast when it does engage, Snd.start records and logs failures and retries on every resume, Settings shows SOUND: OK / FAILED, and the volume rocker drives media volume (verify_beatability's guard fixtures + all-20 stock sweep), and THE ROOMS SCROLL AGAIN — the play camera follows the hero inside every door room, clamped to the 54-cell strip (the v1.3 pin to the strip's left edge left local columns 36-54 off-screen at 1.5x: L2's Soles chest, L7's Heart Tank, L10's coin chest, L14's arena reward chests and L18's Anchor chest + W2 tube all sat in the blind third), with verify_beta's ported per-room assertions proving every room's prize lands inside the camera window when the hero stands at it")
