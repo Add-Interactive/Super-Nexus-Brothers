@@ -344,8 +344,9 @@ def author_level(b, idx):
         b.steps(6, 5, 9, 3, 11, 5); b.plat(41, 15, 8)
         b.steps(62, 5, 9, 2, 11, 5)
         b.crack(P0(1), 14)                             # v2.3 gate fix: crack 16 -> 14 (open span 18 beats the raised jump)
-        b.plat_abs_h(P0(1), -3.5, 14)                  # the lower route, exactly under the crack
-        b.spring(P0(1) + 12.5, -3.5)                   # bounce out the far side
+        b.plat_abs_h(P0(1), -3.5, 23)                  # v2.3-beta23: the lower route — under the crack AND past its end, so a plain drop off the crack lands on it
+        b.spring(P0(1) + 12.5, -3.5)                   # the pound route's exit spring (unchanged)
+        b.spring(P0(1) + 20.5, -3.5)                   # v2.3-beta23: the fall-in route's exit spring, at the plat's end
         b.gate(P0(1) - 2, P1(1) + 2)
         b.spring(146, 0.0); b.plat(157, 12, 13); b.plat(172, 17, 9); b.plat(183, 17, 8)
         a0 = S(3)   # Galehawk arena (genBossesD)

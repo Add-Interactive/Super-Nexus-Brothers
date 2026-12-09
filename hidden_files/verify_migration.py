@@ -277,5 +277,29 @@ _blk = GV[GV.index('isV23SeededEquivalent(idx, raw)') - 400: GV.index('isV23Seed
 check2("N retirement block writes no prefs (progress survives)", ('prefs.edit' not in _blk) and ('.putInt(' not in _blk) and ('.putBoolean(' not in _blk), True)
 check2("N retirement is meta/rooms guarded like the seeded path", ('customVersion(idx) >= 2' in _blk) and ('!customHasRooms(idx)' in _blk) and ('metaDefault' in _blk), True)
 
+# Fixture O (v2.3-beta23): the pre-beta23 seeded-copy retirement. A
+# builder file saved under beta22 or earlier that is still just the
+# pre-beta23 seeded layout (L12's pound-gate lower route in its
+# original shape) must retire against the frozen reproduction
+# (preBeta23SeededObjs), so the fall-in spring fix takes over; a
+# genuinely edited file must survive. Same structural guarantees as N.
+def pre_beta23_seeded_fixture():
+    # stands in for the frozen pre-beta23 reproduction of one level
+    out = [obj(O_GROUND, 0.0, 84.0, w=54), obj(O_GROUND, 62.0, 84.0, w=44),
+           obj(O_GROUND, 118.0, 84.0, w=152)]
+    out.append(obj(O_START, 5.0, 84.0, w=3))
+    out.append(obj(O_FLAG, 264.5, 84.0, w=3))
+    out.append(obj(O_PLAT, 108.0, 87.5, w=14))   # the old lower plat, exactly under the crack
+    return out
+check2("O pre-beta23 seeded copy retires", is_seeded_equivalent(pre_beta23_seeded_fixture(), rounded(pre_beta23_seeded_fixture())), True)
+moved_o = rounded(pre_beta23_seeded_fixture())
+moved_o[5] = obj(O_PLAT, 108.0, 87.5, w=23)   # the beta23 plat width: a different generation, not this fixture's
+check2("O beta23-generation file does not retire against the old reproduction", is_seeded_equivalent(pre_beta23_seeded_fixture(), moved_o), False)
+check2("O Java carries isPreBeta23SeededEquivalent", 'isPreBeta23SeededEquivalent' in GV, True)
+check2("O Java genBeta23 defaults to the fixed gate", 'boolean genBeta23 = true;' in GV, True)
+_blk_o = GV[GV.index('isPreBeta23SeededEquivalent(idx, raw)') - 400: GV.index('isPreBeta23SeededEquivalent(idx, raw)') + 400]
+check2("O retirement block writes no prefs (progress survives)", ('prefs.edit' not in _blk_o) and ('.putInt(' not in _blk_o) and ('.putBoolean(' not in _blk_o), True)
+check2("O retirement is meta/rooms guarded like the seeded path", ('customVersion(idx) >= 2' in _blk_o) and ('!customHasRooms(idx)' in _blk_o) and ('metaDefault' in _blk_o), True)
+
 print("RESULT:", "ALL MIGRATION CHECKS PASS" if fails == 0 else f"{fails} FAILURES")
 sys.exit(1 if fails else 0)

@@ -398,8 +398,9 @@ def build_level(idx, blocks='new'):
     elif idx == 11:
         steps(6, 5, 9, 3, 11, 5); plat(41, GY - 15, 8); steps(62, 5, 9, 2, 11, 5)
         plat(PX0(1), GY, 14, cracked=True)   # v2.3 gate fix: crack 16 -> 14 (open span 18)
-        plat(PX0(1), GY + 3.5, 14)
-        spring(PX0(1) + 12.5, GY + 3.5)
+        plat(PX0(1), GY + 3.5, 23)           # v2.3-beta23: plat extends past the crack's end so a drop off the crack lands on it
+        spring(PX0(1) + 12.5, GY + 3.5)      # the pound route's exit spring (unchanged — the drop lands on it)
+        spring(PX0(1) + 20.5, GY + 3.5)      # v2.3-beta23: the fall-in route's exit spring, at the plat's end
         gate(GK_POUND, PX0(1) - 2, PX1(1) + 2)
         spring(146, GY); plat(157, GY - 12, 13); plat(172, GY - 17, 9); plat(183, GY - 17, 8)
         haz(9, SX0(2) + 22, GY, 2)

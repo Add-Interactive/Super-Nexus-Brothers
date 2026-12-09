@@ -1112,6 +1112,7 @@ public class GameView extends View {
     boolean genBossesD = true;         // v1.6: false only while reproducing the v1.5 seeded layout (Phase D arenas off)
     boolean genTubes = true;           // v1.6: false only while reproducing the v1.5 seeded layout (warp tubes off)
     boolean genVert = true;            // v2.3-beta2: false only while reproducing the beta1 seeded layout (pre-vertical redesign)
+    boolean genBeta23 = true;          // v2.3-beta23: false only while reproducing the pre-beta23 seeded L12 (migration) — the fall-in spring fix off
     boolean genClearBlocks = true;     // v2.3-beta4: false only while reproducing any pre-beta4 seeded layout (migration) — the old unchecked block pass
     float courseW = 0f;                // the course's own width — par is pinned to it (§3.2)
     final List<LObj> structs = new ArrayList<>();   // stairs/slopes kept for drawing
@@ -4875,6 +4876,24 @@ public class GameView extends View {
         return objsMatch(v23SeededObjs(idx), objs);
     }
 
+    /** v2.3-beta23: the pre-beta23 seeded layout (the vertical design
+     *  with L12's pound-gate lower route in its original, fall-in-proof
+     *  shape), frozen so a seeded custom copy saved under beta22 or
+     *  earlier still retires against its own generation and the fixed
+     *  gate takes over. Only L12's authoring differs; every other level
+     *  reproduces identically. Progress is prefs, untouched. */
+    List<LObj> preBeta23SeededObjs(int idx) {
+        boolean sv = genBeta23;
+        genBeta23 = false;
+        List<LObj> out = wideSeededObjs(idx);
+        genBeta23 = sv;
+        return out;
+    }
+    boolean isPreBeta23SeededEquivalent(int idx, List<LObj> objs) {
+        if (objs == null) return false;
+        return objsMatch(preBeta23SeededObjs(idx), objs);
+    }
+
     /** Stored JSON version of a custom file (0 = no file / unreadable). */
     int customVersion(int idx) {
         try {
@@ -4956,6 +4975,17 @@ public class GameView extends View {
         if (customVersion(idx) >= 2 && !customHasRooms(idx) && metaDefault && isV23SeededEquivalent(idx, raw)) {
             Log.i("SNB", "migration: level " + (idx + 1)
                     + " custom file matches the beta1 seeded layout - deleting stale file, vertical layout will be used");
+            deleteCustom(idx);
+            return null;
+        }
+        // v2.3-beta23 migration: a pre-beta23 file that is just the
+        // pre-beta23 seeded layout (an unedited builder save from before
+        // the L12 fall-in spring fix) is retired the same way, so the
+        // fixed gate takes over. Genuinely edited files never match and
+        // survive; only L12's layout actually changed.
+        if (customVersion(idx) >= 2 && !customHasRooms(idx) && metaDefault && isPreBeta23SeededEquivalent(idx, raw)) {
+            Log.i("SNB", "migration: level " + (idx + 1)
+                    + " custom file matches the pre-beta23 seeded layout - deleting stale file, fixed layout will be used");
             deleteCustom(idx);
             return null;
         }
@@ -5978,9 +6008,33 @@ public class GameView extends View {
                     // narrows 16 -> 14 so the open span is 18, past every
                     // challenger's range; the lower route stays UNDER the
                     // crack only, its spring at the same effective reach.
+                    // v2.3-beta23 JEFF'S CATCH: that geometry stranded every
+                    // non-Gearbeard runner — you run across the crack, the
+                    // pit opens, and you fall at +14 with the lower plat
+                    // already BEHIND you and its spring under the crack
+                    // where a falling runner can never reach it (his AUTO
+                    // Nova died there every attempt; the sim reproduced it,
+                    // 3 pit deaths at x≈133). Fix: the lower plat extends
+                    // past the crack's end (14 -> 23) so the plain drop
+                    // LANDS on it, and a SECOND spring rides at the plat's
+                    // end (+20.5) to bounce the faller out the far side.
+                    // The original spring stays at +12.5 — the pound drop
+                    // lands at ≈+13.8 and that bounce is tuned; moving it
+                    // (the first beta23 cut) made Gearbeard fumble the
+                    // landing, arrive at Galehawk a heart down and stall
+                    // the fight fixtures. Two springs, two landings, each
+                    // where its runner actually comes down. The top route
+                    // still can't be jumped (open span 18 > range).
                     LObj crack = new LObj(O_CRACK, pitX0(1), groundY); crack.w = 14; dAdd(crack);
-                    dPlatAbs(pitX0(1), groundY + 3.5f, 14, dStyle());        // the lower route, exactly UNDER the crack (14) — never a cell past it, or the lip would catch a plain drop and bypass the pound
-                    dSpring(pitX0(1) + 12.5f, groundY + 3.5f);               // bounce out the far side (kept at the beta5 offset: the bounce margin is spoken for)
+                    int gateSty = dStyle();   // drawn ONCE, before the branch: the draw replay counts textual dStyle() per case (ai_sim._gen_tables), so a per-branch dStyle() would shift every later draw on this level
+                    if (genBeta23) {
+                        dPlatAbs(pitX0(1), groundY + 3.5f, 23, gateSty);        // the lower route: under the crack AND past its end, so a drop off the crack lands on it
+                        dSpring(pitX0(1) + 12.5f, groundY + 3.5f);               // the pound route's exit spring (unchanged — the drop lands on it)
+                        dSpring(pitX0(1) + 20.5f, groundY + 3.5f);               // v2.3-beta23: the fall-in route's exit spring, at the plat's end
+                    } else {   // pre-beta23 reproduction (migration only): plat exactly under the crack, the one spring at +12.5
+                        dPlatAbs(pitX0(1), groundY + 3.5f, 14, gateSty);
+                        dSpring(pitX0(1) + 12.5f, groundY + 3.5f);
+                    }
                     dCoinsAbs(pitX0(1) + 7, groundY + 2f, 3);
                     dGate(GK_POUND, pitX0(1) - 2, pitX1(1) + 2);
                 }
