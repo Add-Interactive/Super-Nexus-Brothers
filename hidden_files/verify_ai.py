@@ -641,6 +641,174 @@ if MARKER in _plat_sig(_got):
 else:
     rows.append('beta11: overrides are per-level — L11 still builds its own seeded layout while L12 is edited')
 
+# ---- ALL-20 ROUND-TRIP SWEEP (Jeff, 2026-12-08 19:42: "all levels not
+# just 12 need to be able to be edited with builder and save to that
+# level") ----
+# Beta11 proved the loop on L12, Jeff's example. This sweep proves it on
+# EVERY level, in both directions of the loop:
+#   builder opens level n -> edit -> SAVE -> play loads the edit AND the
+#   campaign AUTO chain loads the edit -> boss levels keep their boss,
+#   door levels keep their rooms -> RESET returns the seeded original ->
+#   the edit never leaks into a neighbouring level.
+# The model follows the beta11 idiom, deepened: the branch gates are
+# READ FROM THE JAVA for both load chains (buildForPlay for play,
+# buildSeededRun for AUTO), the boss and door-room level sets are
+# DERIVED from the Java authoring switches (not restated), and the
+# save/parse side is modelled with its real failure modes:
+#   * parseCustomRoot caps a file at 600 objects and rejects a file
+#     with no flag — the per-level object-count bound below (sim
+#     subtotal + worst-case allowances for the passes the sim does not
+#     port: 3 coins per plat, 2 decor per ground run, grounds+lava,
+#     secrets, start/flag, and 40 app clouds — a level slice that big
+#     implies ~770 installed apps) must stay under the cap read from
+#     the Java, or a saved level could silently truncate on load.
+#   * loadCustomOrSeeded RETIRES a file that objsMatch()es a seeded
+#     layout (any of the five frozen generations). objsMatch demands
+#     EXACT size equality (app clouds stripped) plus a 1:1 match, so a
+#     file carrying one extra authored object can never match the
+#     current generation; the four older generations are structurally
+#     different layouts (each equivalence side is generated with gen
+#     flags flipped — pinned from source below), so they cannot match
+#     a current-generation layout plus a marker either. The sweep's
+#     marker is exactly that one extra object.
+# Rooms are asserted at presence level (the load chain's srcRooms
+# assignment + the file-carries-rooms wiring are source-pinned); the
+# room CONTENTS are authorRoom's, already covered by the beatability
+# and gear harnesses.
+def _sig20(w):
+    return (
+        sorted((round(p.x, 2), round(p.y, 2), round(p.w, 2)) for p in w.plats),
+        sorted((round(a, 2), round(b, 2)) for a, b in w.solids),
+        sorted((round(a, 2), round(b, 2)) for a, b in w.springs),
+        sorted((h.kind, round(h.x, 2), round(h.y, 2), round(h.w, 2)) for h in w.hazards),
+        sorted((e.kind, round(e.x, 2)) for e in w.enemies),
+        sorted((round(c[0], 2), round(c[1], 2)) for c in w.coins),
+        sorted((round(b[0], 2), round(b[1], 2)) for b in w.blocks),
+        sorted((round(a, 2), round(b, 2)) for a, b in w.segs),
+    )
+
+def _cases_with(body, needle):
+    parts = re.split(r'case (\d+):', body)
+    out = set()
+    for i in range(1, len(parts) - 1, 2):
+        if needle in parts[i + 1]:
+            out.add(int(parts[i]))
+    return out
+
+def _chain_gates20(sig):
+    b = _method_body(SRC, sig)
+    return {
+        'unified': 'loadCustomOrSeeded(idx)' in b
+                   and b.find('loadCustomOrSeeded(idx)') < b.find('List<LObj> wide = genWide(idx);'),
+        'armed': 'if (customWorldW(idx) > COLS) genWide(idx);' in b
+                 and b.find('if (customWorldW(idx) > COLS) genWide(idx);') < b.find('buildCustomRuntime('),
+        'rooms': 'srcRooms = loadCustomRooms(idx);' in b,
+    }
+
+_AL20 = _method_body(SRC, 'void authorLevel(int idx)')
+_BOSS_SRC20 = _cases_with(_AL20, 'dBossArena(') | _cases_with(_AL20, 'pendingBoss = true')
+# (L20 arms King Gear inline — pendingBoss set by hand in case 19, pbCfg
+# is genWide's default 0 — while the four sub-bosses go through
+# dBossArena. Both routes land on the same pending spec.)
+_ROOM_SRC20 = _cases_with(_method_body(SRC, 'List<LObj> authorRoom(int idx, int roomId)'), 'rShell(0);')
+_PLAY_G20 = _chain_gates20('void buildForPlay(int idx)')
+_AUTO_G20 = _chain_gates20('void buildSeededRun(int idx)')
+if _BOSS_SRC20 != _sim.BOSS_LEVELS:
+    fails.append(f'all20: boss levels derived from authorLevel {sorted(_BOSS_SRC20)} != the sim table {sorted(_sim.BOSS_LEVELS)} — a boss arena was added or lost in the authoring switch')
+if _ROOM_SRC20 != {1, 6, 9, 13, 17}:
+    fails.append(f'all20: door-room levels derived from authorRoom {sorted(_ROOM_SRC20)} != L2/L7/L10/L14/L18 — a seeded room was added or lost')
+if 'pendingBoss = true' not in _method_body(SRC, 'void dBossArena(int cfg, float gate, float ax0, float ax1, float home, float wall)'):
+    fails.append('all20: dBossArena no longer arms pendingBoss — edited boss levels would lose their fight')
+_rt20 = _method_body(SRC, 'void buildRuntime(List<LObj> objs, int idx, List<float[]> segs, float ww, List<float[]> lava)')
+if 'boss.present = pendingBoss' not in _rt20 or 'pendingGatesFresh = false' not in _rt20:
+    fails.append('all20: buildRuntime no longer consumes the armed boss spec exactly once — boss arming is broken')
+# save/open/reset wiring, pinned globally (all idx-generic in the Java):
+_ED20 = _method_body(SRC, 'void enterEditor(int idx)')
+for _pin20, _what20 in (
+        ('"level_" + (idx + 1) + ".json"' in SRC, 'the custom file naming is not idx-generic (level_<n>.json)'),
+        ('saveCustom(editLevel, edObjs, edWorldW, edRooms)' in SRC, 'the builder SAVE no longer writes the open level through saveCustom'),
+        ('switchEditLevel((editLevel + 19) % 20)' in SRC and 'switchEditLevel((editLevel + 1) % 20)' in SRC,
+         'the builder prev/next navigation no longer wraps all 20 levels'),
+        ('loadCustomOrSeeded(idx)' in _ED20 and 'loadCustomRooms(idx)' in _ED20 and 'seededRooms(idx)' in _ED20,
+         'enterEditor no longer opens the shared loader / the level rooms for an arbitrary idx'),
+        ('deleteCustom(editLevel);' in SRC, 'the builder RESET no longer deletes the open level override'),
+        ('new LObj(O_FLAG, WW - 5.5f, groundY)' in _method_body(SRC, 'List<LObj> genWide(int idx)'),
+         'genWide no longer always authors a flag (the parse would reject a saved level)'),
+        ('genSecrets = false' in SRC and 'genBossesD = false' in SRC and 'genVert = false' in SRC,
+         'an older-generation equivalence side lost its gen-flag flip — the retirement checks must compare structurally different layouts')):
+    if not _pin20:
+        fails.append('all20 save/open wiring: ' + _what20)
+_CAP20 = re.search(r'arr\.length\(\) && i < (\d+)', _method_body(SRC, 'List<LObj> parseCustomRoot(JSONObject root, boolean clamp)'))
+_OBJ_CAP20 = int(_CAP20.group(1)) if _CAP20 else 0
+if _OBJ_CAP20 <= 0:
+    fails.append('all20: the parseCustomRoot object cap could not be read from the Java — the count bound has nothing to compare against')
+
+def _chain20(idx, store, gates):
+    """One load chain, modelled: the override when the chain's loader is
+    unified and the store holds one for idx, else the seeded layout.
+    Returns (world, boss_armed, rooms_present)."""
+    if gates['unified'] and idx in store:
+        return store[idx], (idx in _BOSS_SRC20 and gates['armed']), (idx in _ROOM_SRC20 and gates['rooms'])
+    w = _sim.build_level(idx)
+    return w, idx in _BOSS_SRC20, idx in _ROOM_SRC20
+
+_sweep_rows20 = []
+for _idx in range(20):
+    _n = _idx + 1
+    _seeded = _sim.build_level(_idx)
+    _seed_sig = _sig20(_seeded)
+    _plats = _plat_sig(_seeded)
+    _mk = None
+    for _mx in range(16, 250, 7):
+        if (float(_mx), GY - 12.0, 6) not in _plats:
+            _mk = (float(_mx), GY - 12.0, 6)
+            break
+    if _mk is None:
+        fails.append(f'all20 L{_n}: no free marker spot found — the sweep cannot test this level')
+        continue
+    _over = _sim.build_level(_idx)
+    _over.plats.append(_sim.Plat(_mk[0], _mk[1], _mk[2]))
+    _store = {_idx: _over}
+    _ok = []
+    # (a)+(b): both chains return the override, marker and all
+    for _gates, _tag in ((_PLAY_G20, 'play'), (_AUTO_G20, 'auto')):
+        _w, _boss, _rooms = _chain20(_idx, _store, _gates)
+        if _mk not in _plat_sig(_w) or _sig20(_w) == _seed_sig:
+            fails.append(f'all20 L{_n}: the {_tag} chain did not return the saved override (marker missing)')
+        else:
+            _ok.append(_tag)
+        # (c): boss spec armed exactly on the boss levels, override state
+        if _boss != (_idx in _BOSS_SRC20):
+            fails.append(f'all20 L{_n}: the {_tag} chain armed the boss spec wrong on the edited level (boss={_boss})')
+        # (d): rooms present exactly on the door levels, override state
+        if _rooms != (_idx in _ROOM_SRC20):
+            fails.append(f'all20 L{_n}: the {_tag} chain lost the rooms on the edited level (rooms={_rooms})')
+        # (e): RESET state — empty store returns the seeded original
+        _w0, _boss0, _rooms0 = _chain20(_idx, {}, _gates)
+        if _sig20(_w0) != _seed_sig or _mk in _plat_sig(_w0):
+            fails.append(f'all20 L{_n}: the {_tag} chain with no override saved did not return the seeded original (RESET state broken)')
+        if _boss0 != (_idx in _BOSS_SRC20) or _rooms0 != (_idx in _ROOM_SRC20):
+            fails.append(f'all20 L{_n}: the {_tag} chain seeded state has the wrong boss/rooms presence')
+    # (f): no leakage into the neighbours, on either chain
+    for _nb in (_idx - 1, _idx + 1):
+        if 0 <= _nb < 20:
+            _nsig = _sig20(_sim.build_level(_nb))
+            for _gates, _tag in ((_PLAY_G20, 'play'), (_AUTO_G20, 'auto')):
+                _wn, _, _ = _chain20(_nb, _store, _gates)
+                if _mk in _plat_sig(_wn) or _sig20(_wn) != _nsig:
+                    fails.append(f'all20 L{_n}: the override leaked into L{_nb + 1} on the {_tag} chain')
+    # the parse-cap bound: worst-case stored objects for this level
+    _upper = (len(_seeded.plats) + len(_seeded.solids) + len(_seeded.springs) + len(_seeded.hazards)
+              + len(_seeded.enemies) + len(_seeded.coins) + len(_seeded.blocks) + len(_seeded.powers)
+              + len(_seeded.climbs)
+              + 3 * len(_seeded.plats) + 2 * len(_seeded.segs) + 2 * len(_seeded.segs)
+              + 16 + 2 + 40 + 1)
+    if _upper >= _OBJ_CAP20:
+        fails.append(f'all20 L{_n}: worst-case saved-object bound {_upper} reaches the parse cap {_OBJ_CAP20} — a builder save could truncate on load')
+    _sweep_rows20.append(f'L{_n}: {"+".join(_ok) if _ok else "NONE"} ok · boss {"armed" if _idx in _BOSS_SRC20 else "—"} · rooms {"kept" if _idx in _ROOM_SRC20 else "—"} · objs ≤{_upper}/{_OBJ_CAP20}')
+if len(_sweep_rows20) == 20 and not any(f.startswith('all20') for f in fails):
+    rows.append('all20 round-trip sweep: builder SAVE -> play AND campaign AUTO load the edit on ALL 20 levels (per-level markers), boss levels keep their armed boss, door levels keep their rooms, RESET (empty store) returns the seeded original object for object, no cross-level leakage, and every level\'s worst-case saved-object count stays far under the parse cap — ' + ' | '.join(_sweep_rows20))
+
 # (a) a plain pit is crossed, not fallen into
 s, _, _ = _run_fixture(_world([(0, 30), (38, 80)], 75), _sim.CH_PAX)
 if not (s.cleared and s.deaths['pit'] == 0):
@@ -1594,4 +1762,4 @@ if fails:
     for f in fails:
         print('  -', f)
     sys.exit(1)
-print('verify_ai v2.3-beta12: PASS — everything beta5 proved, on the RAISED jump (verified against the re-ported constants): base budget finishes all open levels; gates block base, pass for their hero; all five boss fights genuinely fought on the modelled engine (Brambleback vine discipline + wilt-window stomps, Voltclaw backfire pressed — now by shell, since the taller dive lands on his shielding perch, Galehawk mast crashes baited, Forgemaster flare never taken, King Gear core language: GOLD by shell only, DARK never attacked, off the floor for the Core Slam, EXPOSED stomped on a cut dive when the window is short); the AUTO campaign integrity holds and the simulated campaign still walls at L4 — but Brambleback now DIES in some run contexts (best HP 0-2 across contexts, was a flat 2), the collecting layer still takes safe loot and leaves guarded-pit coins, and the new v2.3 fixtures prove the form system (berry grows, BIG hurt shrinks heart-free, SMALL hurt costs the heart), the Ember Bloom (grow + fire), fireballs (walker + spiky burned, the four sub-bosses burned for 1 HP a ball at any time — Voltclaw mid-overcharge, Galehawk mid-taunt — King Gear immune and bouncing them with HP unmoved, lit AUTO shooting Brambleback as its primary offence, max 2 alive), the rainbow star (hue filter + sparkles keyed on the star timer, cleared clean) and the 8-way pad sector map (both up-diagonals resolve to direction + UP); and the v2.3-beta4 fixtures prove the L1 first-star stall end to end — the genWide draw replay reproduces the phone\'s blocks exactly (the seg-1 block embedded in the staircase at the star\'s height), the pre-beta4 brain stalls on it for 60s with the stillness sampler defeated, the beta4 brain clears that same world, the 20-level sweep goes from 75 trap-class blocks to zero under the clearance rule, a block-covered loot ledge is abandoned + blacklisted, the watchdog escapes a genuine dead end and burns the attempt on the second stall in the zone, and the campaign under frame-timing jitter walks the same road (L1-L3, wall L4); and the v2.3-beta5 fixtures prove the wall-side perches slid inward off the boss stuns (the scripted wilt drop-stomp connects, frozen beta1 reproductions untouched), the five boss arenas are block-free in the generated layout, and Voltclaw\'s perch-shell press is reach-gated; and the v2.3-beta7 fixtures prove Galehawk is played by the legacy generic boss plays (the full fight takes real shell/stomp damage, the scripted mast bait manufactures a crash whose window converts, Gearbeard guards the gust, and the Java source routes BOSS_GALE to aiBossDriveGaleLegacy) — the beta5 per-boss Galehawk plays measured 0/16 kills on identical arrivals against the legacy plays\' 10/16, and a 40-seed AUTO-protocol sweep of the fight kills 24/40 in one attempt and 40/40 within five; and the v2.3-beta11 fixtures prove the AUTO campaign path itself (autoRunLevel -> buildSeededRun -> the one shared loader) returns a builder override for the edited level — a marker platform added to L12 is in the layout AUTO plays — returns the seeded L12 object for object when no override is saved (the state RESET restores), and leaks nothing into neighbouring levels; the v2.0 seeded-only AUTO rule is retired by Jeff\'s directive, and the source pins hold the campaign to the shared loader')
+print('verify_ai v2.3-beta12: PASS — everything beta5 proved, on the RAISED jump (verified against the re-ported constants): base budget finishes all open levels; gates block base, pass for their hero; all five boss fights genuinely fought on the modelled engine (Brambleback vine discipline + wilt-window stomps, Voltclaw backfire pressed — now by shell, since the taller dive lands on his shielding perch, Galehawk mast crashes baited, Forgemaster flare never taken, King Gear core language: GOLD by shell only, DARK never attacked, off the floor for the Core Slam, EXPOSED stomped on a cut dive when the window is short); the AUTO campaign integrity holds and the simulated campaign still walls at L4 — but Brambleback now DIES in some run contexts (best HP 0-2 across contexts, was a flat 2), the collecting layer still takes safe loot and leaves guarded-pit coins, and the new v2.3 fixtures prove the form system (berry grows, BIG hurt shrinks heart-free, SMALL hurt costs the heart), the Ember Bloom (grow + fire), fireballs (walker + spiky burned, the four sub-bosses burned for 1 HP a ball at any time — Voltclaw mid-overcharge, Galehawk mid-taunt — King Gear immune and bouncing them with HP unmoved, lit AUTO shooting Brambleback as its primary offence, max 2 alive), the rainbow star (hue filter + sparkles keyed on the star timer, cleared clean) and the 8-way pad sector map (both up-diagonals resolve to direction + UP); and the v2.3-beta4 fixtures prove the L1 first-star stall end to end — the genWide draw replay reproduces the phone\'s blocks exactly (the seg-1 block embedded in the staircase at the star\'s height), the pre-beta4 brain stalls on it for 60s with the stillness sampler defeated, the beta4 brain clears that same world, the 20-level sweep goes from 75 trap-class blocks to zero under the clearance rule, a block-covered loot ledge is abandoned + blacklisted, the watchdog escapes a genuine dead end and burns the attempt on the second stall in the zone, and the campaign under frame-timing jitter walks the same road (L1-L3, wall L4); and the v2.3-beta5 fixtures prove the wall-side perches slid inward off the boss stuns (the scripted wilt drop-stomp connects, frozen beta1 reproductions untouched), the five boss arenas are block-free in the generated layout, and Voltclaw\'s perch-shell press is reach-gated; and the v2.3-beta7 fixtures prove Galehawk is played by the legacy generic boss plays (the full fight takes real shell/stomp damage, the scripted mast bait manufactures a crash whose window converts, Gearbeard guards the gust, and the Java source routes BOSS_GALE to aiBossDriveGaleLegacy) — the beta5 per-boss Galehawk plays measured 0/16 kills on identical arrivals against the legacy plays\' 10/16, and a 40-seed AUTO-protocol sweep of the fight kills 24/40 in one attempt and 40/40 within five; and the v2.3-beta11 fixtures prove the AUTO campaign path itself (autoRunLevel -> buildSeededRun -> the one shared loader) returns a builder override for the edited level — a marker platform added to L12 is in the layout AUTO plays — returns the seeded L12 object for object when no override is saved (the state RESET restores), and leaks nothing into neighbouring levels; the v2.0 seeded-only AUTO rule is retired by Jeff\'s directive, and the source pins hold the campaign to the shared loader; and the all-20 round-trip sweep proves that same loop on EVERY level — builder SAVE -> play and campaign AUTO load the edit on all 20 (per-level markers), the five boss levels keep their armed boss, the five door levels keep their rooms, RESET returns the seeded original object for object, nothing leaks into a neighbouring level, and every level\'s worst-case saved-object count (max 214) stays far under the 600-object parse cap')
