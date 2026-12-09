@@ -2166,6 +2166,33 @@ read-only: its only state is view state, and it touches no gameplay
 code path. All nine harnesses pass (gen / ai / migration / enemy
 physics / gear / boot / editor / beatability / help).
 
+## v2.3-beta18 — THE SCORE (2026-12-08)
+
+The game has a real soundtrack now — a whole original score,
+composed as one musical world. Hum responsibly.
+
+- **A main theme — the Mata Bros theme.** One strong, singable
+  melody with a hook you'll catch yourself humming: it plays on
+  the title screen and the world map (the old Zone-1 stand-in is
+  retired). The whole score grows out of its motif — a rising
+  leap figure that comes back reworked in the plains, floats up
+  as arpeggios in the sky, turns dark and stately in the castle,
+  and gets hammered flat in the boss theme. One family of tunes,
+  the way the great scores do it — and every note is ours.
+- **Five new zone themes**, each 16 bars (the old loops were 8):
+  bright meadows, echoing caverns, a light fast sky, heavy
+  driving depths, and a grand, tense castle. There's a harmony
+  line under the melody now, proper bass movement, and a full
+  drum kit — kick, hats and a backbeat snare.
+- **A boss theme.** Cross a boss's gate and the music swaps to
+  the fight theme — sub-bosses and King Gear alike; kill the
+  boss and your zone theme takes back over.
+- **Loops that don't grate:** every theme is twice the old
+  length and wraps seamlessly — a note ringing at the end lands
+  at the start, so there's never a jarring restart.
+- Custom courses keep their music settings: OFF still means
+  silence, and a zone pick now plays that zone's new theme.
+
 ## v2.3-beta17 — DOORS GET BUILDINGS (2026-12-08)
 
 Jeff: "Make a building around the doors that fit the scene, so

@@ -120,7 +120,7 @@ import java.util.Set;
 public class GameView extends View {
     // ---------- screens ----------
     static final int S_LOAD = 0, S_MAP = 1, S_LEVEL = 2, S_EDIT = 3;
-    static final String BUILD_VERSION = "2.3-beta17";   // v2.2: shown in Settings + HELP > ABOUT (build.sh stamps the same string)
+    static final String BUILD_VERSION = "2.3-beta18";   // v2.2: shown in Settings + HELP > ABOUT (build.sh stamps the same string)
     int screen = S_LOAD;
     float loadT = 0f;   // v0.6: start-screen clock (was the load timer; the start screen no longer auto-advances)
     static final String[] TIPS = {
@@ -3415,8 +3415,10 @@ public class GameView extends View {
 
     // ================= v0.7 HELPERS =================
     /** Pick the music for the current screen and keep its gain current.
-     *  Levels/editor play their zone theme at full setting gain; map and
-     *  start screen play the calm Zone 1 theme at 55% gain. */
+     *  Levels/editor play their zone theme at full setting gain — except
+     *  a live boss fight, which takes the BOSS theme. The title screen
+     *  and the world map play the MAIN THEME at 80% gain (v2.3-beta18:
+     *  the score's title tune, replacing the Zone-1-at-55% stand-in). */
     void musicTick() {
         if (snd == null || !snd.running()) return;
         if (ringerMuted) { snd.setMusicVol(0f); return; }   // v0.95: ringer respect — the loop stays loaded but silent
@@ -3427,6 +3429,10 @@ public class GameView extends View {
             if (levelIsCustom && runMeta != null && runMeta.music == 5) { snd.setMusicVol(0f); return; }
             zone = levelIsCustom && runMeta != null && runMeta.music >= 0 ? runMeta.music
                     : runZone >= 0 ? runZone : curLevel / 4;
+            // v2.3-beta18: the gate slam (boss.active) swaps the BOSS
+            // theme in; the kill (active=false) swaps back. The custom
+            // OFF case already returned above and still wins.
+            if (boss.active) zone = Snd.MUSIC_BOSS;
             g = 1f;
         }
         else if (screen == S_EDIT) {
@@ -3435,7 +3441,7 @@ public class GameView extends View {
                     : edMeta != null && edMeta.zone >= 0 ? edMeta.zone : editLevel / 4;
             g = 1f;
         }
-        else { zone = 0; g = 0.55f; }
+        else { zone = Snd.MUSIC_MAIN; g = 0.8f; }
         snd.setMusicVol(setMusic / 100f * g);
         snd.playMusic(zone);
     }

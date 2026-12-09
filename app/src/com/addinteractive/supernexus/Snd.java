@@ -11,12 +11,13 @@ import java.util.Random;
 /** v0.7 SOUND — everything is synthesized PCM in code (the Nexus Gearworks
  *  pattern): no audio files, no assets. Two halves:
  *
- *  MUSIC — a chiptune sequencer. Each of the 5 zones has an ORIGINAL 64-step
- *  (8-bar) lead melody + bass line composed as note tables below, rendered
- *  once into a looping PCM buffer (square lead, triangle-ish bass, noise
- *  hats, a soft kick; the caverns get a wrap-around echo). Played through a
- *  MODE_STATIC AudioTrack with loop points. Zone buffers are generated
- *  lazily in a background thread at start() so switching zones never hitches.
+ *  MUSIC — a chiptune sequencer playing THE SCORE (v2.3-beta18): seven
+ *  ORIGINAL 128-step (16-bar) compositions — five zone themes, a main
+ *  theme for the title + map, and a boss theme — composed as note tables
+ *  below (lead + harmony + styled bass + drums), rendered once into
+ *  looping PCM buffers and played through a MODE_STATIC AudioTrack with
+ *  loop points. Buffers are generated in a background thread at start()
+ *  so switching tracks never hitches.
  *
  *  SFX — short synthesized blips precomputed at construction (sweeps, arp
  *  jingles, noise thumps), mixed by a small streaming thread into one
@@ -28,6 +29,11 @@ import java.util.Random;
 public class Snd {
     static final int SR = 22050;
 
+    /** v2.3-beta18: music track ids — 0..4 are the zone themes;
+     *  playMusic() also takes these two specials. */
+    public static final int MUSIC_MAIN = 5, MUSIC_BOSS = 6;
+    static final int NTRACKS = 7;
+
     // ---- SFX ids ----
     public static final int JUMP = 0, COIN = 1, STOMP = 2, KICK = 3, BUMP = 4,
             SPRING = 5, POWER = 6, HEART = 7, HURT = 8, PIT = 9, FANFARE = 10,
@@ -37,7 +43,7 @@ public class Snd {
     private static final int NSFX = 32;
 
     private final short[][] sfxBuf = new short[NSFX][];
-    private final short[][] zoneBuf = new short[5][];
+    private final short[][] trackBuf = new short[NTRACKS][];
     private final Object musicLock = new Object();
     private AudioTrack musicTrack;
     private int musicZone = -1;
@@ -86,9 +92,11 @@ public class Snd {
             mixThread = new Thread(this::mixLoop, "snb-sfx");
             mixThread.setPriority(Thread.MIN_PRIORITY + 1);
             mixThread.start();
-            // pre-render the five zone loops off the UI thread
+            // pre-render the score off the UI thread — the main theme
+            // first: the title screen is already asking for it
             Thread gen = new Thread(() -> {
-                for (int z = 0; z < 5; z++) zone(z);
+                int[] order = {MUSIC_MAIN, 0, 1, 2, 3, 4, MUSIC_BOSS};
+                for (int t : order) zone(t);
             }, "snb-music-gen");
             gen.setPriority(Thread.MIN_PRIORITY);
             gen.start();
@@ -125,9 +133,10 @@ public class Snd {
         musicZone = -1;
     }
 
-    /** Play zone z's loop (0..4). No-op if already playing it. */
+    /** Play track z's loop (0..4 zone themes, MUSIC_MAIN, MUSIC_BOSS).
+     *  No-op if already playing it. */
     void playMusic(int z) {
-        if (!running || z < 0 || z > 4) return;
+        if (!running || z < 0 || z >= NTRACKS) return;
         synchronized (musicLock) {
             if (z == musicZone && musicTrack != null) return;
             short[] buf = zone(z);
@@ -276,93 +285,407 @@ public class Snd {
     }
 
     // ================= MUSIC COMPOSITION =================
-    // 64 steps of 8th notes (8 bars). Lead: MIDI notes, -1 = rest.
-    // Bass: one root (MIDI) per bar; the groove pattern is shared.
-    private static final int[] TEMPO = {116, 104, 122, 120, 100};       // BPM per zone
-    private static final int[][] BASS_ROOT = {
-        {48, 43, 45, 41, 48, 43, 41, 43},   // plains:  C G Am F C G F G
-        {45, 41, 48, 43, 45, 41, 43, 45},   // caverns: Am F C G Am F G Am
-        {41, 46, 38, 48, 41, 46, 48, 41},   // sky:     F Bb Dm C F Bb C F
-        {38, 34, 38, 36, 38, 34, 36, 38},   // depths:  D Bb D C D Bb C D
-        {38, 34, 36, 33, 38, 34, 36, 38},   // castle:  D Bb C A D Bb C D
+    // v2.3-beta18 THE SCORE — an original soundtrack composed as ONE
+    // musical world (authoring source + motif map:
+    // hidden_files/score_compose.py; offline renders + proofs:
+    // hidden_files/render_score.py). Seven tracks: the five zone
+    // themes, the MAIN THEME (track 5 — title screen + world map) and
+    // the BOSS theme (track 6 — sub-bosses and King Gear alike). Every
+    // track is 128 eighth-note steps (16 bars) of lead + harmony over
+    // a per-bar bass root, built around one motif family: a rising
+    // third-leap figure stated by the main theme, reworked in the
+    // plains, arpeggiated in the sky, darkened in the castle and
+    // hammered in the boss theme. Melodies are ORIGINAL — the classics
+    // are a catchiness bar, never a source.
+    //
+    // Rendering keeps the proven architecture (render once into a
+    // looping MODE_STATIC buffer) and adds: a triangle HARMONY channel
+    // (per-track ring length + gain), four bass styles (classic /
+    // driving octave / half-time sustain / bounce), a FULL drum kit
+    // (kick + noise-hats + a backbeat snare; SOFT for the caverns) and
+    // a per-track wrap-around echo. Melodic notes render with
+    // wrap-around indexing, so a note ringing past the last step lands
+    // at the first: every loop is seamless by construction.
+    private static final int[] T_TEMPO = {116, 100, 134, 122, 104, 126, 140};
+    private static final int BASS_CLASSIC = 0, BASS_DRIVE = 1, BASS_HALF = 2, BASS_BOUNCE = 3;
+    private static final int[] T_BASS_STYLE = {BASS_CLASSIC, BASS_HALF, BASS_BOUNCE, BASS_DRIVE, BASS_CLASSIC, BASS_BOUNCE, BASS_DRIVE};
+    private static final int DRUM_FULL = 2, DRUM_SOFT = 3;
+    private static final int[] T_DRUM = {DRUM_FULL, DRUM_SOFT, DRUM_FULL, DRUM_FULL, DRUM_FULL, DRUM_FULL, DRUM_FULL};
+    private static final float[] T_ECHO = {0f, 0.25f, 0.12f, 0f, 0.15f, 0f, 0f};
+    private static final int[] T_ECHO_STEPS = {3, 3, 2, 3, 3, 3, 3};
+    private static final int[] T_LEAD_WAVE = {0, 0, 0, 0, 1, 0, 0};   // 0 soft square, 1 saw (the castle)
+    private static final float[] T_LEAD_GAIN = {0.34f, 0.32f, 0.34f, 0.34f, 0.26f, 0.34f, 0.33f};
+    private static final float[] T_HARM_LEN = {1.9f, 7.5f, 1.9f, 3.9f, 1.9f, 1.9f, 0.9f};   // ring length, in steps
+    private static final float[] T_HARM_GAIN = {0.15f, 0.12f, 0.15f, 0.14f, 0.15f, 0.15f, 0.13f};
+    private static final int[][] T_BASS = {
+        {48,43,45,41,48,43,41,43,48,43,45,41,41,43,48,43},   // ZONE 1 - PIXEL PLAINS
+        {45,45,41,43,45,45,41,40,45,41,43,45,45,41,40,45},   // ZONE 2 - CIRCUIT CAVERNS
+        {41,48,38,46,41,48,46,48,41,48,38,46,46,48,41,48},   // ZONE 3 - SKY CIRCUIT
+        {38,38,34,36,38,38,34,33,38,43,38,33,38,34,36,38},   // ZONE 4 - GEARWORKS DEPTHS
+        {38,34,43,33,38,34,41,33,38,43,34,33,38,34,33,38},   // ZONE 5 - STAR NEXUS CASTLE
+        {48,48,41,43,48,48,41,43,45,41,48,43,48,41,48,43},   // MAIN THEME
+        {38,38,39,38,38,38,39,33,38,41,39,38,38,39,33,38},   // BOSS - THE TYRANT'S GEARS
     };
-    private static final int[][] LEAD = {
-        {72,-1,76,-1,79,-1,76,-1, 81,-1,79,76,74,-1,-1,-1, 77,-1,81,-1,84,-1,81,-1, 79,-1,76,74,72,-1,-1,-1,
-         72,-1,76,-1,79,-1,84,-1, 81,-1,79,76,79,-1,-1,-1, 77,76,74,72,74,-1,76,-1, 79,-1,-1,-1,76,-1,-1,-1},
-        {69,-1,-1,72,-1,-1,69,-1, 65,-1,-1,69,-1,-1,-1,-1, 64,-1,-1,67,-1,-1,64,-1, 69,-1,-1,-1,-1,-1,-1,-1,
-         69,-1,-1,72,-1,74,-1,-1, 76,-1,74,72,69,-1,-1,-1, 67,-1,-1,64,-1,-1,-1,-1, 69,-1,-1,-1,-1,-1,-1,-1},
-        {77,-1,81,-1,84,81,77,-1, 79,-1,84,-1,86,-1,-1,-1, 81,-1,84,-1,89,-1,84,-1, 86,84,81,79,77,-1,-1,-1,
-         77,-1,81,-1,84,-1,88,-1, 89,-1,86,84,81,-1,-1,-1, 84,-1,81,-1,79,-1,77,-1, 81,-1,-1,-1,-1,-1,-1,-1},
-        {62,-1,62,-1,65,-1,62,-1, 60,-1,60,-1,62,-1,-1,-1, 58,-1,58,-1,62,-1,58,-1, 60,-1,-1,-1,62,-1,-1,-1,
-         62,-1,62,-1,69,-1,65,-1, 67,-1,65,62,60,-1,-1,-1, 58,-1,60,-1,62,-1,-1,-1, 62,-1,-1,-1,-1,-1,-1,-1},
-        {74,-1,-1,69,-1,-1,74,-1, 77,-1,-1,76,74,-1,-1,-1, 72,-1,-1,69,-1,-1,67,-1, 69,-1,-1,-1,-1,-1,-1,-1,
-         74,-1,-1,81,-1,-1,79,-1, 77,-1,76,74,72,-1,74,-1, 76,-1,-1,-1,77,-1,79,-1, 74,-1,-1,-1,-1,-1,-1,-1},
+    private static final int[][] T_LEAD = {
+        {   // 0: ZONE 1 - PIXEL PLAINS
+            72,-1,76,79,-1,76,-1,-1,
+            74,-1,79,-1,81,79,76,-1,
+            81,-1,79,76,-1,74,-1,-1,
+            77,-1,81,-1,84,-1,81,-1,
+            84,-1,79,-1,76,-1,79,-1,
+            81,-1,79,-1,74,-1,79,-1,
+            77,-1,76,-1,74,-1,76,-1,
+            74,-1,-1,-1,71,-1,-1,-1,
+            76,-1,79,-1,84,-1,88,-1,
+            86,-1,84,-1,79,-1,84,-1,
+            81,-1,84,-1,81,-1,79,-1,
+            77,-1,81,-1,84,-1,81,-1,
+            89,-1,84,-1,81,-1,77,-1,
+            79,-1,76,-1,74,-1,71,-1,
+            72,-1,76,-1,79,-1,76,-1,
+            74,-1,71,-1,74,-1,-1,-1,
+        },
+        {   // 1: ZONE 2 - CIRCUIT CAVERNS
+            69,-1,-1,-1,72,-1,-1,-1,
+            76,-1,-1,74,-1,-1,-1,-1,
+            77,-1,-1,-1,76,-1,-1,-1,
+            74,-1,-1,-1,-1,-1,-1,-1,
+            69,-1,-1,-1,72,-1,-1,-1,
+            76,-1,79,-1,76,-1,-1,-1,
+            81,-1,-1,-1,77,-1,-1,-1,
+            76,-1,-1,75,-1,-1,-1,-1,
+            81,-1,-1,-1,84,-1,-1,-1,
+            81,-1,-1,-1,77,-1,-1,-1,
+            79,-1,-1,-1,74,-1,-1,-1,
+            76,-1,-1,-1,-1,-1,-1,-1,
+            69,-1,-1,72,-1,-1,76,-1,
+            77,-1,-1,76,-1,-1,74,-1,
+            75,-1,-1,-1,76,-1,-1,-1,
+            69,-1,-1,-1,-1,-1,-1,-1,
+        },
+        {   // 2: ZONE 3 - SKY CIRCUIT
+            77,-1,81,-1,84,-1,81,-1,
+            79,-1,84,-1,88,-1,84,-1,
+            86,-1,84,-1,81,-1,77,-1,
+            82,-1,81,-1,79,-1,-1,-1,
+            77,-1,81,-1,84,-1,89,-1,
+            88,-1,84,-1,81,-1,84,-1,
+            86,-1,82,-1,81,-1,79,-1,
+            76,-1,79,-1,81,-1,-1,-1,
+            81,-1,84,-1,89,-1,84,-1,
+            88,-1,-1,84,-1,81,-1,-1,
+            86,-1,89,-1,86,-1,84,-1,
+            82,-1,86,-1,89,-1,86,-1,
+            89,-1,86,-1,82,-1,81,-1,
+            79,-1,81,-1,84,-1,81,-1,
+            77,-1,81,-1,84,-1,81,-1,
+            79,-1,76,-1,79,-1,-1,-1,
+        },
+        {   // 3: ZONE 4 - GEARWORKS DEPTHS
+            74,74,-1,74,-1,74,-1,-1,
+            77,-1,74,-1,81,-1,77,-1,
+            74,-1,70,-1,74,-1,-1,-1,
+            72,-1,76,-1,79,-1,-1,-1,
+            74,74,-1,74,-1,77,-1,-1,
+            81,-1,79,-1,77,-1,74,-1,
+            82,-1,81,-1,77,-1,74,-1,
+            81,-1,-1,80,-1,-1,-1,-1,
+            86,-1,81,-1,86,-1,-1,-1,
+            86,-1,82,-1,79,-1,-1,-1,
+            81,-1,77,-1,74,-1,77,-1,
+            76,-1,80,-1,81,-1,-1,-1,
+            74,74,-1,77,-1,81,-1,-1,
+            82,-1,81,-1,79,-1,77,-1,
+            76,-1,79,-1,81,-1,79,-1,
+            74,-1,-1,-1,-1,-1,-1,-1,
+        },
+        {   // 4: ZONE 5 - STAR NEXUS CASTLE
+            74,-1,-1,-1,77,-1,-1,-1,
+            82,-1,-1,81,-1,-1,-1,-1,
+            79,-1,-1,-1,74,-1,-1,-1,
+            76,-1,-1,-1,80,-1,-1,-1,
+            81,-1,-1,-1,77,-1,-1,-1,
+            86,-1,-1,84,-1,-1,-1,-1,
+            84,-1,-1,81,-1,-1,-1,-1,
+            80,-1,-1,-1,76,-1,-1,-1,
+            74,-1,77,-1,81,-1,-1,-1,
+            82,-1,-1,79,-1,-1,-1,-1,
+            86,-1,-1,82,-1,-1,81,-1,
+            81,-1,-1,80,-1,-1,-1,-1,
+            89,-1,-1,-1,86,-1,-1,-1,
+            84,-1,-1,82,-1,-1,-1,-1,
+            81,-1,-1,80,-1,-1,76,-1,
+            74,-1,-1,-1,-1,-1,-1,-1,
+        },
+        {   // 5: MAIN THEME
+            76,-1,79,-1,84,-1,79,-1,
+            81,-1,79,-1,76,-1,74,-1,
+            72,-1,76,-1,79,-1,76,-1,
+            74,-1,76,-1,74,-1,-1,-1,
+            76,-1,79,-1,84,-1,79,-1,
+            81,-1,84,-1,88,-1,84,-1,
+            86,-1,84,-1,81,-1,79,-1,
+            79,-1,76,-1,74,-1,-1,-1,
+            81,-1,84,-1,88,-1,84,-1,
+            89,-1,88,-1,84,-1,81,-1,
+            84,-1,81,-1,79,-1,76,-1,
+            74,-1,79,-1,83,-1,79,-1,
+            76,-1,79,-1,84,-1,79,-1,
+            81,-1,79,-1,77,-1,76,-1,
+            76,-1,74,-1,72,-1,74,-1,
+            74,-1,-1,-1,71,-1,-1,-1,
+        },
+        {   // 6: BOSS - THE TYRANT'S GEARS
+            74,-1,74,77,-1,74,-1,-1,
+            74,-1,74,81,-1,77,-1,-1,
+            75,-1,79,-1,82,-1,79,-1,
+            81,-1,77,-1,74,-1,-1,-1,
+            86,-1,81,-1,86,-1,89,-1,
+            88,-1,86,-1,81,-1,77,-1,
+            87,-1,86,-1,82,-1,79,-1,
+            81,-1,80,-1,76,-1,-1,-1,
+            74,74,-1,77,-1,81,-1,-1,
+            84,-1,81,-1,77,-1,81,-1,
+            82,-1,79,-1,75,-1,79,-1,
+            77,-1,74,-1,81,-1,-1,-1,
+            86,-1,89,-1,91,-1,89,-1,
+            89,-1,86,-1,82,-1,79,-1,
+            81,-1,85,-1,88,-1,80,-1,
+            74,-1,-1,77,-1,-1,-1,-1,
+        },
+    };
+    private static final int[][] T_HARM = {
+        {   // 0 harmony
+            64,-1,-1,-1,67,-1,-1,-1,
+            71,-1,-1,-1,67,-1,-1,-1,
+            69,-1,-1,-1,64,-1,-1,-1,
+            65,-1,-1,-1,69,-1,-1,-1,
+            67,-1,-1,-1,64,-1,-1,-1,
+            71,-1,-1,-1,67,-1,-1,-1,
+            69,-1,-1,-1,65,-1,-1,-1,
+            67,-1,-1,-1,62,-1,-1,-1,
+            64,-1,-1,-1,67,-1,-1,-1,
+            71,-1,-1,-1,67,-1,-1,-1,
+            69,-1,-1,-1,72,-1,-1,-1,
+            65,-1,-1,-1,69,-1,-1,-1,
+            69,-1,-1,-1,65,-1,-1,-1,
+            67,-1,-1,-1,71,-1,-1,-1,
+            64,-1,-1,-1,67,-1,-1,-1,
+            62,-1,-1,-1,67,-1,-1,-1,
+        },
+        {   // 1 harmony
+            57,-1,-1,-1,-1,-1,-1,-1,
+            57,-1,-1,-1,-1,-1,-1,-1,
+            53,-1,-1,-1,-1,-1,-1,-1,
+            55,-1,-1,-1,-1,-1,-1,-1,
+            57,-1,-1,-1,-1,-1,-1,-1,
+            57,-1,-1,-1,-1,-1,-1,-1,
+            53,-1,-1,-1,-1,-1,-1,-1,
+            52,-1,-1,-1,-1,-1,-1,-1,
+            57,-1,-1,-1,-1,-1,-1,-1,
+            53,-1,-1,-1,-1,-1,-1,-1,
+            55,-1,-1,-1,-1,-1,-1,-1,
+            57,-1,-1,-1,-1,-1,-1,-1,
+            57,-1,-1,-1,-1,-1,-1,-1,
+            53,-1,-1,-1,-1,-1,-1,-1,
+            52,-1,-1,-1,-1,-1,-1,-1,
+            57,-1,-1,-1,-1,-1,-1,-1,
+        },
+        {   // 2 harmony
+            65,-1,-1,-1,69,-1,-1,-1,
+            64,-1,-1,-1,67,-1,-1,-1,
+            65,-1,-1,-1,69,-1,-1,-1,
+            70,-1,-1,-1,65,-1,-1,-1,
+            65,-1,-1,-1,69,-1,-1,-1,
+            67,-1,-1,-1,64,-1,-1,-1,
+            70,-1,-1,-1,65,-1,-1,-1,
+            64,-1,-1,-1,67,-1,-1,-1,
+            69,-1,-1,-1,65,-1,-1,-1,
+            64,-1,-1,-1,67,-1,-1,-1,
+            65,-1,-1,-1,69,-1,-1,-1,
+            65,-1,-1,-1,70,-1,-1,-1,
+            70,-1,-1,-1,65,-1,-1,-1,
+            67,-1,-1,-1,64,-1,-1,-1,
+            65,-1,-1,-1,69,-1,-1,-1,
+            67,-1,-1,-1,64,-1,-1,-1,
+        },
+        {   // 3 harmony
+            69,-1,-1,-1,-1,-1,-1,-1,
+            69,-1,-1,-1,-1,-1,-1,-1,
+            65,-1,-1,-1,-1,-1,-1,-1,
+            67,-1,-1,-1,-1,-1,-1,-1,
+            69,-1,-1,-1,-1,-1,-1,-1,
+            69,-1,-1,-1,-1,-1,-1,-1,
+            65,-1,-1,-1,-1,-1,-1,-1,
+            64,-1,-1,-1,-1,-1,-1,-1,
+            69,-1,-1,-1,-1,-1,-1,-1,
+            62,-1,-1,-1,-1,-1,-1,-1,
+            69,-1,-1,-1,-1,-1,-1,-1,
+            64,-1,-1,-1,-1,-1,-1,-1,
+            69,-1,-1,-1,-1,-1,-1,-1,
+            65,-1,-1,-1,-1,-1,-1,-1,
+            67,-1,-1,-1,-1,-1,-1,-1,
+            69,-1,-1,-1,-1,-1,-1,-1,
+        },
+        {   // 4 harmony
+            65,-1,-1,-1,69,-1,-1,-1,
+            62,-1,-1,-1,65,-1,-1,-1,
+            62,-1,-1,-1,67,-1,-1,-1,
+            64,-1,-1,-1,68,-1,-1,-1,
+            69,-1,-1,-1,65,-1,-1,-1,
+            62,-1,-1,-1,65,-1,-1,-1,
+            65,-1,-1,-1,69,-1,-1,-1,
+            68,-1,-1,-1,64,-1,-1,-1,
+            65,-1,-1,-1,69,-1,-1,-1,
+            67,-1,-1,-1,62,-1,-1,-1,
+            62,-1,-1,-1,65,-1,-1,-1,
+            64,-1,-1,-1,68,-1,-1,-1,
+            69,-1,-1,-1,65,-1,-1,-1,
+            65,-1,-1,-1,62,-1,-1,-1,
+            68,-1,-1,-1,64,-1,-1,-1,
+            65,-1,-1,-1,69,-1,-1,-1,
+        },
+        {   // 5 harmony
+            64,-1,-1,-1,67,-1,-1,-1,
+            67,-1,-1,-1,64,-1,-1,-1,
+            65,-1,-1,-1,69,-1,-1,-1,
+            67,-1,-1,-1,71,-1,-1,-1,
+            64,-1,-1,-1,67,-1,-1,-1,
+            67,-1,-1,-1,64,-1,-1,-1,
+            69,-1,-1,-1,65,-1,-1,-1,
+            71,-1,-1,-1,67,-1,-1,-1,
+            69,-1,-1,-1,72,-1,-1,-1,
+            69,-1,-1,-1,65,-1,-1,-1,
+            67,-1,-1,-1,64,-1,-1,-1,
+            67,-1,-1,-1,71,-1,-1,-1,
+            64,-1,-1,-1,67,-1,-1,-1,
+            65,-1,-1,-1,69,-1,-1,-1,
+            64,-1,-1,-1,67,-1,-1,-1,
+            67,-1,-1,-1,62,-1,-1,-1,
+        },
+        {   // 6 harmony
+            69,-1,-1,-1,68,-1,-1,-1,
+            69,-1,-1,-1,68,-1,-1,-1,
+            70,-1,-1,-1,67,-1,-1,-1,
+            68,-1,-1,-1,69,-1,-1,-1,
+            69,-1,-1,-1,68,-1,-1,-1,
+            68,-1,-1,-1,69,-1,-1,-1,
+            70,-1,-1,-1,67,-1,-1,-1,
+            64,-1,-1,-1,68,-1,-1,-1,
+            69,-1,-1,-1,68,-1,-1,-1,
+            65,-1,-1,-1,69,-1,-1,-1,
+            70,-1,-1,-1,67,-1,-1,-1,
+            68,-1,-1,-1,69,-1,-1,-1,
+            69,-1,-1,-1,68,-1,-1,-1,
+            70,-1,-1,-1,67,-1,-1,-1,
+            68,-1,-1,-1,64,-1,-1,-1,
+            69,-1,-1,-1,68,-1,-1,-1,
+        },
     };
 
     // v2.2 (CODE_REVIEW SHOULD-4): synchronized — the snb-music-gen thread
     // and playMusic can both reach zone() for the same buffer; without the
     // guard they could double-render it concurrently. The loser now just
-    // finds zoneBuf[z] already filled.
-    private synchronized short[] zone(int z) {
-        if (zoneBuf[z] != null) return zoneBuf[z];
-        double stepDur = 60.0 / TEMPO[z] / 2.0;
+    // finds trackBuf[t] already filled. (The name stays zone() — the
+    // render entry for every track, zones and the two specials alike.)
+    private synchronized short[] zone(int t) {
+        if (trackBuf[t] != null) return trackBuf[t];
+        int steps = T_LEAD[t].length;
+        int bars = steps / 8;
+        double stepDur = 60.0 / T_TEMPO[t] / 2.0;
         int per = (int) (SR * stepDur);
-        int total = per * 64;
+        int total = per * steps;
         double[] mix = new double[total];
-        Random rnd = new Random(4242 + z);
-        // lead: soft square with per-note envelope
-        for (int s = 0; s < 64; s++) {
-            int m = LEAD[z][s];
+        // lead: soft square (saw for the castle) with a per-note envelope
+        for (int s = 0; s < steps; s++) {
+            int m = T_LEAD[t][s];
             if (m < 0) continue;
             double f = mf(m);
             int len = (int) (per * 0.92);
             for (int i = 0; i < len; i++) {
                 double ph = (i * f / SR) % 1.0;
-                double v = Math.tanh(2.0 * Math.sin(2 * Math.PI * ph));
+                double v = T_LEAD_WAVE[t] == 1
+                        ? Math.tanh(1.6 * (ph * 2 - 1))
+                        : Math.tanh(2.0 * Math.sin(2 * Math.PI * ph));
                 double env = Math.min(1, i / (SR * 0.01)) * (1 - 0.45 * (i / (double) len));
-                mix[s * per + i] += v * env * 0.34;
+                mix[(s * per + i) % total] += v * env * T_LEAD_GAIN[t];
             }
         }
-        // bass: root pattern per bar — steps 0,2,4 root, step 6 root, step 7 fifth
-        for (int bar = 0; bar < 8; bar++) {
-            int root = BASS_ROOT[z][bar] - 12;
-            int[] steps = {0, 2, 4, 6, 7};
-            for (int si = 0; si < steps.length; si++) {
-                int m = root + (steps[si] == 7 ? 7 : 0);
-                double f = mf(m);
-                int s = bar * 8 + steps[si];
-                int len = (int) (per * 0.9);
+        // harmony: triangle counterline; rings for T_HARM_LEN steps with
+        // a soft release, so pads never chop at their own end
+        for (int s = 0; s < steps; s++) {
+            int m = T_HARM[t][s];
+            if (m < 0) continue;
+            double f = mf(m);
+            int len = (int) (per * T_HARM_LEN[t]);
+            for (int i = 0; i < len; i++) {
+                double ph = (i * f / SR) % 1.0;
+                double tri = ph < 0.5 ? (ph * 4 - 1) : (3 - ph * 4);
+                double env = Math.min(1, i / (SR * 0.02)) * Math.min(1, (len - i) / (SR * 0.05));
+                mix[(s * per + i) % total] += tri * env * T_HARM_GAIN[t];
+            }
+        }
+        // bass: per-bar roots in the track's style
+        for (int bar = 0; bar < bars; bar++) {
+            int root = T_BASS[t][bar] - 12;
+            int[] at, offs;
+            float bLen;
+            switch (T_BASS_STYLE[t]) {
+                case BASS_DRIVE:  at = new int[]{0, 1, 2, 3, 4, 5, 6, 7}; offs = new int[]{0, 0, 12, 0, 0, 0, 12, 7}; bLen = 0.85f; break;
+                case BASS_HALF:   at = new int[]{0, 4}; offs = new int[]{0, 7}; bLen = 3.6f; break;
+                case BASS_BOUNCE: at = new int[]{0, 2, 4, 6, 7}; offs = new int[]{0, 12, 0, 12, 7}; bLen = 0.8f; break;
+                default:          at = new int[]{0, 2, 4, 6, 7}; offs = new int[]{0, 0, 0, 0, 7}; bLen = 0.9f; break;
+            }
+            for (int k = 0; k < at.length; k++) {
+                double f = mf(root + offs[k]);
+                int s = bar * 8 + at[k];
+                int len = (int) (per * bLen);
                 for (int i = 0; i < len; i++) {
                     double ph = (i * f / SR) % 1.0;
                     double tri = ph < 0.5 ? (ph * 4 - 1) : (3 - ph * 4);
                     double sq = Math.tanh(2.0 * Math.sin(2 * Math.PI * ph));
                     double env = Math.min(1, i / (SR * 0.008)) * (1 - 0.3 * (i / (double) len));
-                    mix[s * per + i] += (tri * 0.7 + sq * 0.3) * env * 0.30;
+                    mix[(s * per + i) % total] += (tri * 0.7 + sq * 0.3) * env * 0.30;
                 }
             }
         }
-        // kick on steps 0 and 4 of each bar + noise hats on odd steps
-        for (int s = 0; s < 64; s++) {
-            if (s % 8 == 0 || s % 8 == 4) {
+        // drums: kick, hats, and (FULL kits) a backbeat snare. This is
+        // the ONLY consumer of rnd, in step order, so the offline port
+        // in render_score.py reproduces the noise sample-for-sample.
+        Random rnd = new Random(4242 + t);
+        for (int s = 0; s < steps; s++) {
+            int kit = T_DRUM[t];
+            int inBar = s % 8;
+            if (inBar == 0 || (kit != DRUM_SOFT && inBar == 4)) {
                 int len = (int) (SR * 0.09);
                 double ph = 0;
-                for (int i = 0; i < len && s * per + i < total; i++) {
+                for (int i = 0; i < len; i++) {
                     double f = 120 - 70 * (i / (double) len);
                     ph += f / SR;
-                    mix[s * per + i] += Math.sin(2 * Math.PI * ph) * (1 - i / (double) len) * 0.32;
+                    mix[(s * per + i) % total] += Math.sin(2 * Math.PI * ph) * (1 - i / (double) len) * (kit == DRUM_SOFT ? 0.28 : 0.32);
+                }
+            }
+            if (kit == DRUM_FULL && (inBar == 2 || inBar == 6)) {
+                int len = (int) (SR * 0.07);
+                double ph = 0;
+                for (int i = 0; i < len; i++) {
+                    double d = 1 - i / (double) len;
+                    ph += 190.0 / SR;
+                    mix[(s * per + i) % total] += (rnd.nextDouble() * 2 - 1) * d * d * 0.16
+                            + Math.sin(2 * Math.PI * ph) * d * 0.10;
                 }
             }
             if (s % 2 == 1) {
                 int len = (int) (SR * 0.03);
-                for (int i = 0; i < len && s * per + i < total; i++)
-                    mix[s * per + i] += (rnd.nextDouble() * 2 - 1) * (1 - i / (double) len) * 0.10;
+                for (int i = 0; i < len; i++)
+                    mix[(s * per + i) % total] += (rnd.nextDouble() * 2 - 1) * (1 - i / (double) len) * (kit == DRUM_SOFT ? 0.05 : 0.10);
             }
         }
-        // caverns echo: wrap-around copy delayed 3 steps
-        if (z == 1) {
+        // wrap-around echo where the arrangement asks for space
+        if (T_ECHO[t] > 0) {
             double[] echo = mix.clone();
-            int dly = per * 3;
-            for (int i = 0; i < total; i++) mix[i] += echo[(i - dly + total) % total] * 0.25;
+            int dly = per * T_ECHO_STEPS[t];
+            for (int i = 0; i < total; i++) mix[i] += echo[(i - dly + total) % total] * T_ECHO[t];
         }
         short[] out = new short[total];
         for (int i = 0; i < total; i++) {
@@ -370,7 +693,8 @@ public class Snd {
             if (v > 0.85) v = 0.85; else if (v < -0.85) v = -0.85;
             out[i] = (short) (v * 30000);
         }
-        zoneBuf[z] = out;
+        trackBuf[t] = out;
         return out;
     }
+
 }
