@@ -123,8 +123,8 @@ public class Snd {
 
     /** v2.3-beta18: music track ids — 0..4 are the zone themes;
      *  playMusic() also takes these two specials. */
-    public static final int MUSIC_MAIN = 5, MUSIC_BOSS = 6;
-    static final int NTRACKS = 7;
+    public static final int MUSIC_MAIN = 5, MUSIC_BATTLE0 = 6, MUSIC_KING = 10;   // v2.3-beta25: tracks 6-9 are the sub-bosses' own battle themes (cfg order), 10 is King Gear's — the shared beta18 boss theme is retired
+    static final int NTRACKS = 11;   // v2.3-beta25: + the five battle themes (6-10)
 
     /** v2.3-beta24 THE CLIMB: zone themes render in NTIERS intensity
      *  tiers (index 0..3 = the level's position 1..4 in its zone).
@@ -364,7 +364,7 @@ public class Snd {
         // in the tier LRU, so startup never pays for the whole climb
         try {
             Thread gen = new Thread(() -> {
-                int[] order = {MUSIC_MAIN, MUSIC_BOSS};
+                int[] order = {MUSIC_MAIN};   // v2.3-beta25: the battle themes are NOT warmed — each renders lazily on its gate, like the tiers (five boss buffers ≈ 5 × ~1.3 MB would otherwise sit resident all session)
                 for (int tr : order) zone(tr);
             }, "snb-music-gen");
             gen.setPriority(Thread.MIN_PRIORITY);
@@ -400,7 +400,7 @@ public class Snd {
         musicZone = -1;
     }
 
-    /** Play track z's loop (0..4 zone themes, MUSIC_MAIN, MUSIC_BOSS).
+    /** Play track z's loop (0..4 zone themes, MUSIC_MAIN, 6..10 the battle themes).
      *  No-op if already playing it.
      *  v2.3-beta20: this only swaps the loop pointer — the rendered
      *  buffer is handed to the mixer, which picks it up at the next
@@ -635,17 +635,17 @@ public class Snd {
     // a per-track wrap-around echo. Melodic notes render with
     // wrap-around indexing, so a note ringing past the last step lands
     // at the first: every loop is seamless by construction.
-    private static final int[] T_TEMPO = {116, 100, 134, 122, 104, 126, 140};
+    private static final int[] T_TEMPO = {116, 100, 134, 122, 104, 126, 148, 138, 156, 142, 132};
     private static final int BASS_CLASSIC = 0, BASS_DRIVE = 1, BASS_HALF = 2, BASS_BOUNCE = 3;
-    private static final int[] T_BASS_STYLE = {BASS_CLASSIC, BASS_HALF, BASS_BOUNCE, BASS_DRIVE, BASS_CLASSIC, BASS_BOUNCE, BASS_DRIVE};
+    private static final int[] T_BASS_STYLE = {BASS_CLASSIC, BASS_HALF, BASS_BOUNCE, BASS_DRIVE, BASS_CLASSIC, BASS_BOUNCE, BASS_DRIVE, BASS_DRIVE, BASS_DRIVE, BASS_DRIVE, BASS_DRIVE};
     private static final int DRUM_FULL = 2, DRUM_SOFT = 3;
-    private static final int[] T_DRUM = {DRUM_FULL, DRUM_SOFT, DRUM_FULL, DRUM_FULL, DRUM_FULL, DRUM_FULL, DRUM_FULL};
-    private static final float[] T_ECHO = {0f, 0.25f, 0.12f, 0f, 0.15f, 0.18f, 0f};   // index 5 (main theme) gained its space in beta22
-    private static final int[] T_ECHO_STEPS = {3, 3, 2, 3, 3, 3, 3};
-    private static final int[] T_LEAD_WAVE = {0, 0, 0, 0, 1, 0, 0};   // 0 soft square, 1 saw (the castle)
-    private static final float[] T_LEAD_GAIN = {0.34f, 0.32f, 0.34f, 0.34f, 0.26f, 0.34f, 0.33f};
-    private static final float[] T_HARM_LEN = {1.9f, 7.5f, 1.9f, 3.9f, 1.9f, 1.9f, 0.9f};   // ring length, in steps
-    private static final float[] T_HARM_GAIN = {0.15f, 0.12f, 0.15f, 0.14f, 0.15f, 0.15f, 0.13f};
+    private static final int[] T_DRUM = {DRUM_FULL, DRUM_SOFT, DRUM_FULL, DRUM_FULL, DRUM_FULL, DRUM_FULL, DRUM_FULL, DRUM_FULL, DRUM_FULL, DRUM_FULL, DRUM_FULL};
+    private static final float[] T_ECHO = {0f, 0.25f, 0.12f, 0f, 0.15f, 0.18f, 0.10f, 0.22f, 0.12f, 0f, 0.15f};   // index 5 (main theme) gained its space in beta22; v2.3-beta25: 6-10 the battle themes (Voltclaw keeps the caverns' space)
+    private static final int[] T_ECHO_STEPS = {3, 3, 2, 3, 3, 3, 3, 2, 2, 3, 3};
+    private static final int[] T_LEAD_WAVE = {0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1};   // 0 soft square, 1 saw (the castle — and the King)
+    private static final float[] T_LEAD_GAIN = {0.34f, 0.32f, 0.34f, 0.34f, 0.26f, 0.34f, 0.34f, 0.33f, 0.34f, 0.34f, 0.30f};
+    private static final float[] T_HARM_LEN = {1.9f, 7.5f, 1.9f, 3.9f, 1.9f, 1.9f, 1.9f, 3.9f, 1.9f, 0.9f, 1.9f};   // ring length, in steps
+    private static final float[] T_HARM_GAIN = {0.15f, 0.12f, 0.15f, 0.14f, 0.15f, 0.15f, 0.14f, 0.12f, 0.14f, 0.15f, 0.13f};
     // v2.3-beta24 THE CLIMB: per-tier layer gains for the zone themes
     // (index = tier 0..3). The composition tables are untouched
     // inputs — this is arrangement only. Tier 3's row (index 2) is
@@ -666,7 +666,11 @@ public class Snd {
         {38,38,34,36,38,38,34,33,38,43,38,33,38,34,36,38},   // ZONE 4 - GEARWORKS DEPTHS
         {38,34,43,33,38,34,41,33,38,43,34,33,38,34,33,38},   // ZONE 5 - STAR NEXUS CASTLE
         {48,48,41,43,48,48,41,43,45,41,48,43,48,41,48,43},   // MAIN THEME
-        {38,38,39,38,38,38,39,33,38,41,39,38,38,39,33,38},   // BOSS - THE TYRANT'S GEARS
+        {48,48,43,43,48,48,41,43,48,48,43,45,41,43,45,43},   // BRAMBLEBACK - THORN BACK CHARGE
+        {45,45,41,43,45,45,40,41,45,45,41,43,40,41,43,45},   // VOLTCLAW - CAPACITOR PANIC
+        {41,41,48,46,41,41,38,46,41,41,48,46,38,46,48,41},   // GALEHAWK - TEMPEST DIVE
+        {38,38,34,36,38,38,33,36,38,38,34,36,33,34,36,38},   // FORGEMASTER - FLYWHEEL WARDEN
+        {36,36,39,38,36,36,34,36,41,39,38,36,34,36,38,39},   // KING GEAR - THE TYRANT'S CROWN
     };
     private static final int[][] T_LEAD = {
         {   // 0: ZONE 1 - PIXEL PLAINS
@@ -777,23 +781,95 @@ public class Snd {
             76,-1,74,-1,72,-1,74,-1,
             74,-1,-1,-1,71,-1,-1,-1,
         },
-        {   // 6: BOSS - THE TYRANT'S GEARS
-            74,-1,74,77,-1,74,-1,-1,
-            74,-1,74,81,-1,77,-1,-1,
-            75,-1,79,-1,82,-1,79,-1,
-            81,-1,77,-1,74,-1,-1,-1,
-            86,-1,81,-1,86,-1,89,-1,
-            88,-1,86,-1,81,-1,77,-1,
-            87,-1,86,-1,82,-1,79,-1,
-            81,-1,80,-1,76,-1,-1,-1,
-            74,74,-1,77,-1,81,-1,-1,
-            84,-1,81,-1,77,-1,81,-1,
-            82,-1,79,-1,75,-1,79,-1,
-            77,-1,74,-1,81,-1,-1,-1,
-            86,-1,89,-1,91,-1,89,-1,
-            89,-1,86,-1,82,-1,79,-1,
-            81,-1,85,-1,88,-1,80,-1,
-            74,-1,-1,77,-1,-1,-1,-1,
+        {   // 6: BRAMBLEBACK - THORN BACK CHARGE
+            72,72,76,79,79,-1,76,-1,
+            81,81,79,76,74,-1,76,-1,
+            77,77,81,84,84,-1,81,-1,
+            79,79,76,74,72,-1,-1,-1,
+            84,84,79,-1,88,-1,86,-1,
+            84,84,81,-1,79,-1,76,-1,
+            77,77,81,84,86,-1,84,-1,
+            81,79,76,74,72,-1,71,-1,
+            72,72,76,79,79,-1,88,-1,
+            86,86,84,81,79,-1,76,-1,
+            81,81,84,88,89,-1,88,-1,
+            86,84,81,79,76,-1,74,-1,
+            72,76,79,84,88,-1,86,-1,
+            84,81,79,76,74,-1,71,-1,
+            72,72,76,79,81,-1,79,-1,
+            84,-1,-1,-1,79,-1,76,-1,
+        },
+        {   // 7: VOLTCLAW - CAPACITOR PANIC
+            69,69,-1,72,76,-1,74,-1,
+            76,76,-1,77,76,-1,72,-1,
+            69,69,-1,72,76,-1,79,-1,
+            81,-1,79,76,74,-1,-1,-1,
+            81,81,-1,84,81,-1,77,-1,
+            76,76,-1,79,76,-1,72,-1,
+            74,74,-1,76,77,-1,76,-1,
+            74,-1,71,-1,69,-1,-1,-1,
+            69,69,-1,72,76,-1,74,-1,
+            77,77,-1,81,79,-1,76,-1,
+            81,81,-1,84,86,-1,84,-1,
+            81,79,76,74,72,-1,69,-1,
+            88,-1,84,-1,81,-1,77,-1,
+            81,-1,79,-1,76,-1,74,-1,
+            69,69,-1,72,76,-1,79,-1,
+            81,-1,-1,-1,76,-1,74,-1,
+        },
+        {   // 8: GALEHAWK - TEMPEST DIVE
+            77,81,84,81,77,81,84,88,
+            86,84,81,84,77,-1,76,-1,
+            77,81,84,81,77,81,84,88,
+            89,88,84,81,79,-1,76,-1,
+            81,84,88,84,81,84,88,91,
+            89,88,84,88,84,-1,81,-1,
+            79,81,84,81,79,81,84,86,
+            84,81,79,76,77,-1,-1,-1,
+            77,81,84,81,77,81,84,88,
+            86,84,81,84,88,-1,86,-1,
+            89,89,88,84,86,84,81,79,
+            81,79,77,76,74,-1,72,-1,
+            77,81,84,88,91,-1,89,-1,
+            88,86,84,81,79,-1,76,-1,
+            77,81,84,81,77,-1,76,-1,
+            77,-1,-1,-1,81,-1,84,-1,
+        },
+        {   // 9: FORGEMASTER - FLYWHEEL WARDEN
+            74,74,77,76,74,74,72,74,
+            77,77,81,79,77,-1,76,-1,
+            74,74,77,76,74,74,72,74,
+            76,-1,74,-1,72,-1,69,-1,
+            81,81,84,82,81,81,79,81,
+            84,84,88,86,84,-1,82,-1,
+            81,81,84,82,81,-1,79,-1,
+            77,76,74,72,74,-1,-1,-1,
+            74,74,77,76,74,77,79,81,
+            82,81,79,77,76,-1,74,-1,
+            77,77,81,84,82,-1,81,-1,
+            79,77,76,74,72,-1,74,-1,
+            86,-1,84,-1,82,-1,81,-1,
+            79,-1,77,-1,76,-1,74,-1,
+            74,74,77,76,74,-1,72,-1,
+            74,-1,-1,-1,69,-1,72,-1,
+        },
+        {   // 10: KING GEAR - THE TYRANT'S CROWN
+            75,-1,79,-1,84,-1,79,-1,
+            80,-1,79,-1,75,-1,74,-1,
+            72,-1,75,-1,79,-1,75,-1,
+            74,-1,75,-1,74,-1,-1,-1,
+            75,75,79,-1,84,-1,79,-1,
+            80,80,84,-1,87,-1,84,-1,
+            86,-1,84,-1,80,-1,79,-1,
+            79,-1,75,-1,74,-1,-1,-1,
+            75,-1,79,-1,84,-1,88,-1,
+            87,-1,84,-1,80,-1,79,-1,
+            84,-1,80,-1,79,-1,75,-1,
+            74,-1,79,-1,82,-1,79,-1,
+            75,75,79,84,87,-1,84,-1,
+            80,80,79,75,74,-1,71,-1,
+            72,72,75,79,84,-1,79,-1,
+            75,-1,-1,-1,79,-1,84,-1,
         },
     };
     private static final int[][] T_HARM = {
@@ -905,23 +981,95 @@ public class Snd {
             64,-1,-1,-1,67,-1,-1,-1,
             67,-1,-1,-1,62,-1,-1,-1,
         },
-        {   // 6 harmony
-            69,-1,-1,-1,68,-1,-1,-1,
-            69,-1,-1,-1,68,-1,-1,-1,
-            70,-1,-1,-1,67,-1,-1,-1,
-            68,-1,-1,-1,69,-1,-1,-1,
-            69,-1,-1,-1,68,-1,-1,-1,
-            68,-1,-1,-1,69,-1,-1,-1,
-            70,-1,-1,-1,67,-1,-1,-1,
-            64,-1,-1,-1,68,-1,-1,-1,
-            69,-1,-1,-1,68,-1,-1,-1,
+        {   // 6: BRAMBLEBACK - THORN BACK CHARGE (harmony: root-derived third/fifth stabs)
+            76,-1,-1,-1,79,-1,-1,-1,
+            76,-1,-1,-1,79,-1,-1,-1,
+            71,-1,-1,-1,74,-1,-1,-1,
+            71,-1,-1,-1,74,-1,-1,-1,
+            76,-1,-1,-1,79,-1,-1,-1,
+            76,-1,-1,-1,79,-1,-1,-1,
+            69,-1,-1,-1,72,-1,-1,-1,
+            71,-1,-1,-1,74,-1,-1,-1,
+            76,-1,-1,-1,79,-1,-1,-1,
+            76,-1,-1,-1,79,-1,-1,-1,
+            71,-1,-1,-1,74,-1,-1,-1,
+            73,-1,-1,-1,76,-1,-1,-1,
+            69,-1,72,-1,72,-1,69,-1,
+            71,-1,74,-1,74,-1,71,-1,
+            73,-1,76,-1,76,-1,73,-1,
+            71,-1,74,-1,74,-1,71,-1,
+        },
+        {   // 7: VOLTCLAW - CAPACITOR PANIC (harmony: root-derived third/fifth stabs)
+            72,-1,-1,-1,76,-1,-1,-1,
+            72,-1,-1,-1,76,-1,-1,-1,
+            68,-1,-1,-1,72,-1,-1,-1,
+            70,-1,-1,-1,74,-1,-1,-1,
+            72,-1,-1,-1,76,-1,-1,-1,
+            72,-1,-1,-1,76,-1,-1,-1,
+            67,-1,-1,-1,71,-1,-1,-1,
+            68,-1,-1,-1,72,-1,-1,-1,
+            72,-1,-1,-1,76,-1,-1,-1,
+            72,-1,-1,-1,76,-1,-1,-1,
+            68,-1,-1,-1,72,-1,-1,-1,
+            70,-1,-1,-1,74,-1,-1,-1,
+            67,-1,-1,-1,71,-1,-1,-1,
+            68,-1,-1,-1,72,-1,-1,-1,
+            70,-1,-1,-1,74,-1,-1,-1,
+            72,-1,-1,-1,76,-1,-1,-1,
+        },
+        {   // 8: GALEHAWK - TEMPEST DIVE (harmony: root-derived third/fifth stabs)
+            69,-1,-1,-1,72,-1,-1,-1,
+            69,-1,-1,-1,72,-1,-1,-1,
+            76,-1,-1,-1,79,-1,-1,-1,
+            74,-1,-1,-1,77,-1,-1,-1,
+            69,-1,-1,-1,72,-1,-1,-1,
+            69,-1,-1,-1,72,-1,-1,-1,
+            66,-1,-1,-1,69,-1,-1,-1,
+            74,-1,-1,-1,77,-1,-1,-1,
+            69,-1,-1,-1,72,-1,-1,-1,
+            69,-1,-1,-1,72,-1,-1,-1,
+            76,-1,-1,-1,79,-1,-1,-1,
+            74,-1,-1,-1,77,-1,-1,-1,
+            66,-1,69,-1,69,-1,66,-1,
+            74,-1,77,-1,77,-1,74,-1,
+            76,-1,79,-1,79,-1,76,-1,
+            69,-1,72,-1,72,-1,69,-1,
+        },
+        {   // 9: FORGEMASTER - FLYWHEEL WARDEN (harmony: root-derived third/fifth stabs)
             65,-1,-1,-1,69,-1,-1,-1,
-            70,-1,-1,-1,67,-1,-1,-1,
-            68,-1,-1,-1,69,-1,-1,-1,
-            69,-1,-1,-1,68,-1,-1,-1,
-            70,-1,-1,-1,67,-1,-1,-1,
-            68,-1,-1,-1,64,-1,-1,-1,
-            69,-1,-1,-1,68,-1,-1,-1,
+            65,-1,-1,-1,69,-1,-1,-1,
+            61,-1,-1,-1,65,-1,-1,-1,
+            63,-1,-1,-1,67,-1,-1,-1,
+            65,-1,-1,-1,69,-1,-1,-1,
+            65,-1,-1,-1,69,-1,-1,-1,
+            60,-1,-1,-1,64,-1,-1,-1,
+            63,-1,-1,-1,67,-1,-1,-1,
+            65,-1,-1,-1,69,-1,-1,-1,
+            65,-1,-1,-1,69,-1,-1,-1,
+            61,-1,-1,-1,65,-1,-1,-1,
+            63,-1,-1,-1,67,-1,-1,-1,
+            60,-1,64,-1,64,-1,60,-1,
+            61,-1,65,-1,65,-1,61,-1,
+            63,-1,67,-1,67,-1,63,-1,
+            65,-1,69,-1,69,-1,65,-1,
+        },
+        {   // 10: KING GEAR - THE TYRANT'S CROWN (harmony: root-derived third/fifth stabs)
+            63,-1,-1,-1,67,-1,-1,-1,
+            63,-1,-1,-1,67,-1,-1,-1,
+            66,-1,-1,-1,70,-1,-1,-1,
+            65,-1,-1,-1,69,-1,-1,-1,
+            63,-1,-1,-1,67,-1,-1,-1,
+            63,-1,-1,-1,67,-1,-1,-1,
+            61,-1,-1,-1,65,-1,-1,-1,
+            63,-1,-1,-1,67,-1,-1,-1,
+            68,-1,-1,-1,72,-1,-1,-1,
+            66,-1,-1,-1,70,-1,-1,-1,
+            65,-1,-1,-1,69,-1,-1,-1,
+            63,-1,-1,-1,67,-1,-1,-1,
+            61,-1,-1,-1,65,-1,-1,-1,
+            63,-1,-1,-1,67,-1,-1,-1,
+            65,-1,-1,-1,69,-1,-1,-1,
+            66,-1,-1,-1,70,-1,-1,-1,
         },
     };
 
@@ -932,12 +1080,12 @@ public class Snd {
     // tier 1 hears only the opening phrase, steps 0-31; tier 2
     // hears three phrases of four, steps 0-95; tiers 3-4 the whole
     // line; the harmony at tier 1 visits only even bars). The main
-    // theme keeps its beta22 staging verbatim, the boss theme (and
+    // theme keeps its beta22 staging verbatim, the sub-boss battle themes (and
     // any tier -1 render) gets a flat 1 — so the specials render
     // byte-identically to before, and a zone at tier 3 (index 2)
     // renders with the exact staging values beta18 shipped.
     private static float envLead(int t, int tier, int s) {
-        if (t == MUSIC_MAIN) {
+        if (t == MUSIC_MAIN || t == MUSIC_KING) {   // v2.3-beta25: the King's theme builds across its loop on the main theme's staging (a free-running build — deliberately NOT coupled to his phases; if loop and fight drift, the music is still whole)
             if (s < 16) return 0f;        // harp + violins alone
             if (s < 32) return 0.55f;     // the theme, stated softly
             if (s < 64) return 0.8f;
@@ -949,7 +1097,7 @@ public class Snd {
         return 1f;
     }
     private static float envHarm(int t, int tier, int s) {
-        if (t == MUSIC_MAIN) {
+        if (t == MUSIC_MAIN || t == MUSIC_KING) {   // v2.3-beta25: the King's build (see envLead)
             if (s < 16) return 0f;
             if (s < 32) return 0.5f;
             return 1f;
@@ -959,7 +1107,7 @@ public class Snd {
         return 1f;
     }
     private static float envBass(int t, int tier, int bar) {
-        if (t == MUSIC_MAIN) {
+        if (t == MUSIC_MAIN || t == MUSIC_KING) {   // v2.3-beta25: the King's build (see envLead)
             if (bar < 2) return 0f;
             if (bar < 4) return 0.5f;
             if (bar < 8) return 0.75f;
@@ -1043,7 +1191,8 @@ public class Snd {
     /** Render track t's loop. tier is the CLIMB tier (0..3) for a
      *  zone track, or -1 for the specials (no tier staging — the
      *  main theme's beta22 build-up lives in the env functions, the
-     *  boss theme renders flat). Callers own the caching: zone()
+     *  the sub-boss battle themes render flat; the King's builds
+     *  like the main theme's). Callers own the caching: zone()
      *  stores the specials into trackBuf, zoneTier() stores zone
      *  buffers into the tier LRU. Only called with the Snd monitor
      *  held (from the two synchronized entries above). */

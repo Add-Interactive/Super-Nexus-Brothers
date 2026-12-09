@@ -13,7 +13,7 @@ SHOULDs, asserted by source inspection in the house style:
   MUST-3  level-code import inflation is capped at 2 MB.
   MUST-4  exit instructions exist (HELP > GAME SYSTEMS + onboarding).
   MUST-5  build.sh fails loudly on a missing keystore (SNB_ALLOW_KEYGEN
-          is the only way back), the version stamp is 2.3-beta24/58, and
+          is the only way back), the version stamp is 2.3-beta25/59, and
           the backed-up keystore matches the live one byte for byte.
   MUST-6  the notification disclosure is on the onboarding card and in
           HELP > GAME SYSTEMS.
@@ -113,12 +113,12 @@ check("MUST-5: build.sh fails loudly on a missing keystore",
       "SNB_ALLOW_KEYGEN" in BSH and "exit 1" in BSH and "Refusing to generate a new key" in BSH)
 check("MUST-5: keygen survives ONLY behind the override",
       BSH.find("keytool -genkeypair") > BSH.find('SNB_ALLOW_KEYGEN'))
-check("BETA: build.sh stamps 2.3-beta24 / code 58",
-      "--version-code 58" in BSH and "--version-name 2.3-beta24" in BSH)
-check("BETA: GameView BUILD_VERSION matches", 'BUILD_VERSION = "2.3-beta24"' in GV)
+check("BETA: build.sh stamps 2.3-beta25 / code 59",
+      "--version-code 59" in BSH and "--version-name 2.3-beta25" in BSH)
+check("BETA: GameView BUILD_VERSION matches", 'BUILD_VERSION = "2.3-beta25"' in GV)
 check("BETA10: play renders at 1.5x behind a vertical camera (render-only)",
       "PLAY_SCALE = 1.5f" in GV and "float camY = 0f;" in GV and "snapCamY()" in GV
-      and "cv.scale(PLAY_SCALE, PLAY_SCALE)" in body(GV, "void drawLevel(Canvas cv)")
+      and "cv.scale(camScale(), camScale())" in body(GV, "void drawLevel(Canvas cv)")   # beta25: the live scale — PLAY_SCALE x the fight-frame zoom
       and "drawSceneBack(cv, false)" in body(GV, "void drawLevel(Canvas cv)")
       and "drawSceneWorld(cv, false)" in body(GV, "void drawLevel(Canvas cv)"))
 check("BETA10: editor vertical pan — clamp, touch inversion, view drag, edge pan",
@@ -182,8 +182,8 @@ check("BETA16: port sanity — the old pin leaves L2's Soles chest off-screen",
 check("BETA9: the editor world clip closes before the deck draws",
       "int edSave = cv.save();" in GV and "cv.restoreToCount(edSave);" in GV
       and GV.find("cv.restoreToCount(edSave);") < GV.find("drawEditorDeck(cv);"))
-check("BETA7: Galehawk routed to the legacy boss plays",
-      "aiBossDriveGaleLegacy" in GV and "boss.cfg == BOSS_GALE) { aiBossDriveGaleLegacy(); return; }" in GV)
+check("BETA25: Galehawk routed to the rebuilt fight's own drive (the beta7 legacy routing is retired with the old fight)",
+      "aiBossDriveGaleLegacy" not in GV and "boss.cfg == BOSS_GALE) { aiBossDriveGale(); return; }" in GV)
 kp = os.path.join(ROOT, "keys", "debug.keystore")
 live = os.path.expanduser("~/android-dev/debug.keystore")
 if os.path.exists(kp) and os.path.exists(live):
@@ -380,25 +380,26 @@ check("BETA18-SCORE: the track tables exist (lead + harmony + bass)",
       "private static final int[][] T_LEAD" in SND
       and "private static final int[][] T_HARM" in SND
       and "private static final int[][] T_BASS" in SND)
-check("BETA18-SCORE: seven tracks of 128 steps, 16 bass roots each",
-      len(_table_ints("T_LEAD", SND)) == 7 * 128
-      and len(_table_ints("T_HARM", SND)) == 7 * 128
-      and len(_table_ints("T_BASS", SND)) == 7 * 16)
+check("BETA25-SCORE: eleven tracks of 128 steps, 16 bass roots each (5 zones + main + 5 battle themes)",
+      len(_table_ints("T_LEAD", SND)) == 11 * 128
+      and len(_table_ints("T_HARM", SND)) == 11 * 128
+      and len(_table_ints("T_BASS", SND)) == 11 * 16)
 check("BETA18-SCORE: the renderer grew harmony, bass styles, kits and echo",
       "T_HARM_LEN" in SND and "BASS_DRIVE" in SND and "BASS_HALF" in SND
       and "DRUM_FULL" in SND and "T_ECHO" in SND)
-check("BETA18-SCORE: playMusic takes the two special tracks",
-      "MUSIC_MAIN = 5" in SND and "MUSIC_BOSS = 6" in SND and "z >= NTRACKS" in SND)
-check("BETA18-SCORE: the main theme is pre-rendered first (the title asks at once)",
-      "int[] order = {MUSIC_MAIN, MUSIC_BOSS};" in SND)   # beta24: the specials only — zone tiers render lazily (BETA24 pins below)
+check("BETA25-SCORE: playMusic takes the special tracks (main + the five battle themes)",
+      "MUSIC_MAIN = 5" in SND and "MUSIC_BATTLE0 = 6" in SND and "MUSIC_KING = 10" in SND and "MUSIC_BOSS" not in SND and "z >= NTRACKS" in SND)
+check("BETA25-SCORE: only the main theme is pre-rendered (battle themes render lazily on their gate)",
+      "int[] order = {MUSIC_MAIN};" in SND)
 check("BETA18-SCORE: menus play the MAIN THEME (the Zone-1 stand-in is retired)",
       "zone = Snd.MUSIC_MAIN; g = 0.8f;" in GV)
-check("BETA18-SCORE: a live boss fight takes the BOSS theme, the kill hands back",
-      "if (boss.active) zone = Snd.MUSIC_BOSS;" in body(GV, "void musicTick()"))
-check("BETA18-SCORE: the custom OFF meta still wins over the boss theme",
+check("BETA25-SCORE: a live boss fight takes ITS OWN battle theme from the name slam, the kill hands back",
+      "if (boss.active && bossMusicGo) { zone = bossTrack(); tier = -1; }" in body(GV, "void musicTick()")
+      and "int bossTrack()" in GV)
+check("BETA25-SCORE: the custom OFF meta still wins over the battle themes",
       body(GV, "void musicTick()").find('runMeta.music == 5') >= 0
       and body(GV, "void musicTick()").find('runMeta.music == 5')
-          < body(GV, "void musicTick()").find('Snd.MUSIC_BOSS'))
+          < body(GV, "void musicTick()").find('bossTrack()'))
 
 # ---------- BETA19: SOUND, FIXED FOR REAL — the startup ladder ----------
 # Jeff's beta18 screenshot: "SOUND: FAILED — IllegalArgumentException:
@@ -540,10 +541,10 @@ check("BETA24: customs land on the middle weight (TIER_DEFAULT via the zone() sa
       "static final int TIER_DEFAULT = 1;" in SND and "return zoneTier(t, TIER_DEFAULT);" in SND)
 check("BETA24: beta21's master gain is untouched (arrangement only, no level change)",
       "MASTER_GAIN = 0.2f" in SND and "(int) (mix[i] * MASTER_GAIN)" in SND)
-check("BETA24: the MAIN + BOSS composition tables are byte-identical to beta23",
-      _rows_hash("T_LEAD", (5, 6)) == "d07c50116ca204f5037029e78d6a398668006e3758ed65f95e53afb6b1995c4a"
-      and _rows_hash("T_HARM", (5, 6)) == "a6465e8d1b8d783a06c1c2a105c174fe31a429f477601a421a9229c4ab676f9e"
-      and _rows_hash("T_BASS", (5, 6)) == "202914f48521cb711b0ad7369ada35dfe49affea5c1cf0cbcf55d6f7331a5f26")
+check("BETA25: the MAIN composition tables are byte-identical to beta23 (the shared BOSS row is retired by design — replaced by tracks 6-10)",
+      _rows_hash("T_LEAD", (5,)) == "41bfc5d45bf23f7cff4f859bbbbb9643d768ef61289a301ac861d0b8f8e3fc06"
+      and _rows_hash("T_HARM", (5,)) == "171500f09b129193d369ff3a6ecaf20514fa13fa33b4c0ce8dab109a3b62b85b"
+      and _rows_hash("T_BASS", (5,)) == "0ddc43de80a5e67e693d7979026f79dd8fb7c71812773ad140262c304dd26e65")
 
 print()
 if fails:

@@ -2181,6 +2181,47 @@ that grows teeth, so by the time you reach the boss gate the
 music has been warning you for three levels. (The title-screen
 theme and the boss music are unchanged.)
 
+## v2.3-beta25 — GALEHAWK, REBUILT FAIR (2026-12-09)
+
+Galehawk was unfair, and this build is the fix. His swoops used
+to cover the whole deck — the same platform could be safe or
+lethal depending on where a dive started — and landing a hit on
+him could cost you a heart in the same instant: hits traded
+instead of counting clean.
+
+- **Every attack is telegraphed, and there's always somewhere
+  safe to stand.** He now pauses and screeches for a full
+  second, drops straight down where he hovers, then sweeps
+  across the deck at one readable height. The high platforms
+  dodge the sweep every time. Bait him from the far side of
+  the mast and the sweep clips it — he crashes, stunned.
+- **After every attack run he lands tired — and there, your
+  hits count clean.** While he's down (and after every crash),
+  touching him can never hurt you back: stomp him, run into
+  him, shell him — the hit is yours alone. Every third run he
+  lands extra tired, long enough to hit him twice.
+- **Boss fights now open like they mean it.** Walk through a
+  boss gate and the game goes cinematic: the screen letterboxes,
+  the camera pulls in on the arena, the boss makes its entrance,
+  and its name slams across the screen — then you walk in and
+  the fight starts. Tap to skip; if you fall and retry, you get
+  the short version. The camera then frames the WHOLE arena for
+  the entire fight — every safe corner and every incoming
+  attack on screen at once — and only pulls back when the boss
+  goes down.
+- **Every boss has its own battle music.** Each sub-boss theme
+  is its own zone's music turned hostile — faster, driven,
+  tense — and King Gear gets the biggest track in the game:
+  the main theme darkened and hammered flat, building across
+  its loop like his fight builds. The music starts on the name
+  slam.
+- The other four bosses were audited for the same unfairness
+  while we were in there (telegraphs, safe spots, hit-trading).
+  Their fights play the same as ever — AUTO just fights them
+  smarter now: it waits out a star instead of wasting a boss's
+  weak moment under it, and it never dives through Forgemaster's
+  fire to reach him.
+
 ## v2.3-beta20 — MUSIC GOES STREAMING (2026-12-08)
 
 Beta19 fixed the sound effects on phones that had been silent —

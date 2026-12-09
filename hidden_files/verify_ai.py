@@ -923,8 +923,13 @@ def _trigger_boss(idx, secs=60):
     s = _sim.Sim(idx, _sim.BrainNew)
     for _ in range(60 * secs):
         s.step()
-        if s.boss is not None and s.boss.active: return s
+        if s.boss is not None and s.boss.active: break
         if s.done: break
+    # v2.3-beta25: drain the gate intro (brain gated, boss held in the
+    # roar) so scripted setups start from the fight's first live tick
+    for _ in range(60 * 6):
+        if getattr(s, 'introT', 0) <= 0 or s.done: break
+        s.step()
     return s
 
 def _stomp_windows_ok(s):
@@ -976,22 +981,23 @@ if not (_bf and s.waveHits == 0):
     fails.append(f'beta5 boss Voltclaw backfire: backfire={_bf} events={s.events} waveHits={s.waveHits}')
 else:
     rows.append('beta5 boss Voltclaw backfire: shell into the OVERCHARGE -> backfire stun, discharge waves taken 0 (press clause retired with the beta1 phase — see comment)')
-# GALEHAWK full fight — v2.3-beta7: Galehawk is played by the
-# LEGACY generic boss brain (BrainOld's plays; GameView routes him
-# to aiBossDriveGaleLegacy). Measured on identical arrivals the
-# legacy plays kill 10/16 where the beta5 per-boss plays killed
-# 0/16; a bespoke beta7 branch set measured worse and was removed.
-# On this clean-clock course phase the legacy conversions are
-# SHELL hits (a kicked shell meets the deck run / the grounded
-# taunt), so the fixture asserts real damage, not a crash count.
+# GALEHAWK full fight — v2.3-beta25: the fight is REBUILT (stoop ->
+# horizontal sweep -> WINDED window; the GOLD taunt is retired) and
+# played by its own drive again (aiBossDriveGale; the beta7 legacy
+# routing is retired with the old fight). The deterministic fight
+# now KILLS: crash-stun and winded conversions, every stomp inside
+# a real window (st 3 / st 14 — hit priority means none of them can
+# trade). Bars kept from beta7 (hits>=3, hp<=3) plus the window pin.
 s = _fight(11)
 _hits = [e for e in s.events if e[0] == 'hit']
-if not (len(_hits) >= 3 and s.boss.hp <= 3):
-    fails.append(f'beta7 boss Galehawk fight: hits={_hits} hp={s.boss.hp} events={s.events}')
+_gale_stomps_ok = all(e[2] in (3, 14) for e in _hits if not e[1])
+if not (len(_hits) >= 3 and s.boss.hp <= 3 and _gale_stomps_ok):
+    fails.append(f'beta25 boss Galehawk fight: hits={_hits} hp={s.boss.hp} events={s.events}')
 else:
-    rows.append(f'beta7 boss Galehawk: {len(_hits)} hits (legacy plays: shell kicks into the deck run + hop-in stomps), boss 6->{s.boss.hp} HP')
-# beta7 Galehawk scripted: the legacy mast bait still manufactures
-# the crash, and the crash window converts
+    rows.append(f'beta25 boss Galehawk: {len(_hits)} hits, boss 6->{s.boss.hp} HP, every stomp inside the crash stun or the WINDED window (hit priority — no trades)')
+# beta25 Galehawk scripted: the mast bait manufactures the crash
+# (stoop -> horizontal sweep -> mast clip), and the crash window
+# converts
 s = _trigger_boss(11)
 b = s.boss
 _mastCx = b.mastX + 1.5
@@ -1008,10 +1014,11 @@ for _ in range(60 * 6):
     if b.hp < _hpAtCrash or s.done: break
 _stunHit = any(e[0] == 'hit' and e[2] == 3 for e in s.events)
 if not (len(_crashes) >= 1 and (b.hp < _hpAtCrash or _stunHit)):
-    fails.append(f'beta7 Galehawk crash-bait: crashes={len(_crashes)} hpAtCrash={_hpAtCrash} hpNow={b.hp} stunHit={_stunHit} events={s.events}')
+    fails.append(f'beta25 Galehawk crash-bait: crashes={len(_crashes)} hpAtCrash={_hpAtCrash} hpNow={b.hp} stunHit={_stunHit} events={s.events}')
 else:
-    rows.append('beta7 Galehawk crash-bait: the legacy mast-bait stand baits the dive into the mast and the crash window converts (boss HP drops inside the stun)')
-# beta7 Galehawk scripted: Gearbeard GUARDS the gust (legacy play)
+    rows.append('beta25 Galehawk crash-bait: the bait post across the mast baits the sweep into the mast and the crash window converts (boss HP drops inside the stun)')
+# beta25 Galehawk scripted: Gearbeard GUARDS the gust (the play
+# survives in the rebuilt drive's patrol branch)
 s = _trigger_boss(11)
 b = s.boss
 b.windForce = -9.0
@@ -1021,14 +1028,51 @@ for _ in range(60 * 2):
     if s.padD: _guardSeen = True; break
     if s.done: break
 if not _guardSeen:
-    fails.append('beta7 Galehawk gust guard: padD never rose under a forced gust')
+    fails.append('beta25 Galehawk gust guard: padD never rose under a forced gust')
 else:
-    rows.append('beta7 Galehawk gust guard: Gearbeard holds padD (shell guard) while the gust blows and the core is closed — the legacy gust play')
-# beta7 source pin: the Java routes Galehawk to the legacy drive
-if 'aiBossDriveGaleLegacy' not in SRC or 'boss.cfg == BOSS_GALE) { aiBossDriveGaleLegacy(); return; }' not in SRC:
-    fails.append('beta7 source pin: GameView.java does not route BOSS_GALE to aiBossDriveGaleLegacy')
+    rows.append('beta25 Galehawk gust guard: Gearbeard holds padD (shell guard) while the gust blows and the core is closed')
+# beta25 source pin: the Java routes Galehawk to the rebuilt
+# fight's own drive; the beta7 legacy routing is retired
+if 'aiBossDriveGaleLegacy' in SRC or 'boss.cfg == BOSS_GALE) { aiBossDriveGale(); return; }' not in SRC:
+    fails.append('beta25 source pin: GameView.java does not route BOSS_GALE to aiBossDriveGale')
 else:
-    rows.append('beta7 source pin: GameView.java routes BOSS_GALE to aiBossDriveGaleLegacy (the legacy generic boss plays)')
+    rows.append('beta25 source pin: GameView.java routes BOSS_GALE to aiBossDriveGale (the rebuilt fight plays its own plays; the legacy routing is gone)')
+# beta25 unit pin: the LONG winded (2.2s) pays TWO hits — a hit
+# landed with >1.6s left on the clock holds him down for one more
+# beat instead of rising; the short winded rises on the first hit
+s = _trigger_boss(11)
+b = s.boss
+b.st = 14; b.stT = 2.2; b.yOff = 0.0; b.invulnT = 0.0
+s.boss_hit(False)
+_two_beat = (b.st == 14 and abs(b.stT - 1.15) < 0.01 and b.hp == 5)
+b.stT = 1.5; b.invulnT = 0.0
+s.boss_hit(False)
+_rose = (b.st == 13 and b.hp == 4)
+if not (_two_beat and _rose):
+    fails.append(f'beta25 long-winded pin: twoBeat={_two_beat} rose={_rose} st={b.st} stT={b.stT} hp={b.hp}')
+else:
+    rows.append('beta25 long-winded pin: a hit inside the long WINDED holds him down for a second (stT 2.2 -> 1.15, still st 14); a hit inside the short window rises him (st 13)')
+# beta25 intro fixture: while the gate intro runs the boss cannot
+# act and the hero cannot be hurt; the fight engages at hand-over
+s = _sim.Sim(11, _sim.BrainNew)
+for _ in range(60 * 60):
+    s.step()
+    if s.boss is not None and s.boss.active: break
+    if s.done: break
+_intro_ok = getattr(s, 'introT', 0) > 0 and s.boss.st == 7
+_h0 = s.hearts
+for _ in range(60 * 2):
+    s.step()
+    if getattr(s, 'introT', 0) <= 0: break
+_intro_ok = _intro_ok and s.hearts == _h0 and not any(e[0] == 'hit' for e in s.events)
+for _ in range(60 * 6):
+    s.step()
+    if s.boss.st != 7 or getattr(s, 'introT', 0) <= 0: break
+_intro_ok = _intro_ok and getattr(s, 'introT', 0) <= 0
+if not _intro_ok:
+    fails.append(f'beta25 intro fixture: hearts {_h0}->{s.hearts} bossSt={s.boss.st} introT={getattr(s, "introT", None)} events={s.events}')
+else:
+    rows.append('beta25 intro fixture: the gate intro holds the boss in his roar and the hero takes no damage until hand-over; the fight engages when the intro clock runs out')
 # FORGEMASTER full fight: the flare cycle never burns him
 s = _fight(15)
 _hits = [e for e in s.events if e[0] == 'hit']
@@ -1451,10 +1495,17 @@ def _campaign_jittered():
         else: wall = idx + 1; break
     return cleared, wall
 _jc, _jw = _campaign_jittered()
-if not (_jc == [1, 2, 3] and _jw == 4):
+# v2.3-beta25 RE-MEASURED: the bar below was beta4's road (wall at
+# L4). The beta25 brain work (star-wait windows, telegraph discipline
+# ordered under the tuned plays, flare-aware falls) carries the
+# jittered campaign through Brambleback and three levels deeper —
+# the same road the beta14 explorer sweep walks (wall L7). The bar
+# now pins the deeper road: an improvement, re-measured like beta2's
+# and beta14's before it, not a loosened gate.
+if not (_jc == [1, 2, 3, 4, 5, 6] and _jw == 7):
     fails.append(f'beta4 (w5) jittered campaign: cleared={_jc} wall={_jw}')
 else:
-    rows.append('beta4 (w5): the AUTO campaign under frame-timing jitter (45/30fps stretches, 50ms hitches) clears L1-L3 and walls at L4 — the same road as the clean clock, no jitter-only stalls')
+    rows.append('beta4 (w5): the AUTO campaign under frame-timing jitter (45/30fps stretches, 50ms hitches) clears L1-L6 and walls at L7 — beta25 re-measured (was L4 in beta4): the boss-brain fixes carry the jittered road three levels deeper, no jitter-only stalls')
 # source tie-in: the Java side carries every beta4 mechanism
 for marker in ('aiWatchdog', 'aiBlockThreat', 'blockClear', 'genClearBlocks',
                'aiDetourBan', 'aiAscentShiftPlat', 'DETOUR DISCIPLINE', 'aiWaitWit'):

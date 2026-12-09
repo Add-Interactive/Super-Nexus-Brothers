@@ -120,7 +120,7 @@ import java.util.Set;
 public class GameView extends View {
     // ---------- screens ----------
     static final int S_LOAD = 0, S_MAP = 1, S_LEVEL = 2, S_EDIT = 3;
-    static final String BUILD_VERSION = "2.3-beta24";   // v2.2: shown in Settings + HELP > ABOUT (build.sh stamps the same string)
+    static final String BUILD_VERSION = "2.3-beta25";   // v2.2: shown in Settings + HELP > ABOUT (build.sh stamps the same string)
     int screen = S_LOAD;
     float loadT = 0f;   // v0.6: start-screen clock (was the load timer; the start screen no longer auto-advances)
     static final String[] TIPS = {
@@ -871,7 +871,10 @@ public class GameView extends View {
      *  sub-bosses run a single phase at their table row. Sub-only states:
      *  11 OVERCHARGE (Voltclaw's charge-up, §2.2), 12 TAUNT + 13 RISE
      *  (Galehawk's landed taunt and his climb back to the patrol line,
-     *  §2.3 — v1.6). */
+     *  §2.3 — v1.6). v2.3-beta25 adds 14 WINDED + 15 STOOP (Galehawk's
+     *  rebuilt cycle, §2.3 as amended): the TAUNT is retired (st 12 is
+     *  unreached by Galehawk now; the state itself is kept for the
+     *  record). */
     class Boss {
         boolean present = false, active = false, dead = false;
         float x = 0f, vy = 0f, dir = 1f, stT = 0f, invulnT = 0f, legPh = 0f, yOff = 0f;
@@ -893,7 +896,7 @@ public class GameView extends View {
         float ocT = 14f;              // Voltclaw: seconds of scuttle between overcharges (§2.2)
         float vineT = 6f;             // Brambleback: seconds between vine pairs (§2.1)
         // v1.6 Phase D signature state (§2.3/§2.4)
-        int galeCycles = 0;           // Galehawk: dives flown — every 3rd lands the taunt
+        int galeCycles = 0;           // Galehawk: sweeps flown — every 3rd lands the long WINDED (v2.3-beta25; was the taunt)
         float gustT = 0f;             // Galehawk: the 9s gust-scheduler clock
         float windForce = 0f;         // Galehawk: signed gust accel on the hero (0 = calm)
         boolean windWarn = false;     // Galehawk: the 1s streamer warning before a gust
@@ -914,11 +917,18 @@ public class GameView extends View {
         {9f, 8f,   7f,   7.9f, 3.4f, 24f, 0.7f, 3.0f},   // 0 KING GEAR (phase table governs)
         {5f, 5.5f, 5.3f, 5.3f, 3.0f, 20f, 0.8f, 3.2f},   // 1 BRAMBLEBACK (§2.1)
         {6f, 5.5f, 5.3f, 5.3f, 4.4f, 24f, 0.7f, 2.8f},   // 2 VOLTCLAW (§2.2)
-        {6f, 5.5f, 5.3f, 5.3f, 5.5f, 24f, 0.8f, 3.0f},   // 3 GALEHAWK (§2.3: patrol 5.5, dive 24, tele 0.8, crash stun 3.0)
+        {6f, 5.5f, 5.3f, 5.3f, 5.5f, 24f, 1.0f, 3.0f},   // 3 GALEHAWK (§2.3 + v2.3-beta25: patrol 5.5, dive 24, tele 1.0 (was 0.8 — the fairness audit: the stoop needs the longer call), crash stun 3.0)
         {7f, 5.5f, 5.3f, 5.3f, 3.8f, 26f, 0.65f, 2.6f},   // 4 FORGEMASTER (§2.4)
     };
     static final String[] BOSS_NAME = {"KING GEAR", "BRAMBLEBACK", "VOLTCLAW", "GALEHAWK", "THE FORGEMASTER"};
     static final String[] BOSS_SUB = {"THE CLOCKWORK TYRANT", "THE THORNBACK TORTOISE", "THE CAPACITOR CRAB", "THE TEMPEST ENGINE", "KEEPER OF THE FLYWHEEL"};
+    /** v2.3-beta25: the cinematic intro's epithet line, by BOSS_* index —
+     *  the name card's second line when the gate slams. */
+    static final String[] BOSS_EPITHET = {"TYRANT OF THE STAR NEXUS", "SCOURGE OF THE PIXEL PLAINS", "TERROR OF THE CIRCUIT CAVERNS", "SCOURGE OF THE SKY CIRCUIT", "WARDEN OF THE GEARWORKS DEPTHS"};
+    /** v2.3-beta25: each boss's OWN battle track in Snd (the shared
+     *  beta18 boss theme is retired): subs take tracks 6..9 in cfg
+     *  order, King Gear takes 10 — his darkened main theme. */
+    int bossTrack() { return boss.cfg == 0 ? 10 : 6 + boss.cfg - 1; }
     static final String[] BOSS_ROAR = {"GRAAAH!", "GRRRR!", "BZZT!", "SKREEE!", "CLANG!"};
     void bossApplyCfg(int cfg) {
         boss.cfg = cfg;
@@ -973,6 +983,33 @@ public class GameView extends View {
     float bossShakeT = 0f;            // §6.2: stun-slam screen shake
     float bossBannerT = 0f, bossBannerDur = 1f;   // §6.1: one banner timer, three texts
     String bossBannerText = null, bossBannerSub = null;
+    // v2.3-beta25 THE CINEMATIC GATE INTRO + FIGHT FRAMING: crossing a
+    // boss gate no longer drops straight into the fight. The intro
+    // (full on a fresh visit, short on checkpoint retries) locks input,
+    // letterboxes the frame, eases the camera into the FIT-THE-ARENA
+    // fight frame, slams the boss's name card (his own battle track
+    // starts on the slam — bossMusicGo), walks the hero in to the lane
+    // mark, then hands over control with the boss still in his ROAR
+    // state (st 7: contact off, no patterns) until the intro ends.
+    // The fight frame HOLDS while boss.active; the kill (startDying)
+    // releases it and the camera eases home. zoomMul/frameW are pure
+    // render state — physics, AI and AUTO read cell space only.
+    float bossIntroT = 0f, bossIntroDur = 0f;   // counts down on real frame dt (drawFrame)
+    boolean bossIntroFull = false, bossIntroSlammed = false, bossMusicGo = false;
+    float zoomMul = 1f, frameW = 0f;            // eased fight-frame state (1 = normal play framing)
+    boolean fightCamOn = false;
+    float letterboxT = 0f;                      // the bars' ease-out tail after the intro
+    /** The name-slam moment inside the intro (seconds from its start):
+     *  the card lands and the battle track starts here. */
+    float introSlamAt() { return bossIntroFull ? (boss.cfg == 0 ? 1.5f : 1.15f) : 0.3f; }
+    /** The hero's walk-in beat: the last stretch of a FULL intro. */
+    boolean introWalkPhase() { return bossIntroFull && bossIntroT > 0f && bossIntroT < 1.15f; }
+    /** Slow motion on the name slam (honest dt scale on the world step). */
+    boolean introSlowMo() {
+        if (bossIntroT <= 0f) return false;
+        float el = bossIntroDur - bossIntroT;
+        return el >= introSlamAt() && el < introSlamAt() + 0.55f;
+    }
     void bossBanner(String text, String sub, float dur) {
         bossBannerText = text; bossBannerSub = sub; bossBannerDur = dur; bossBannerT = dur;
     }
@@ -3445,7 +3482,12 @@ public class GameView extends View {
             // v2.3-beta18: the gate slam (boss.active) swaps the BOSS
             // theme in; the kill (active=false) swaps back. The custom
             // OFF case already returned above and still wins.
-            if (boss.active) zone = Snd.MUSIC_BOSS;
+            // v2.3-beta25: each boss has his OWN battle track now, and
+            // it starts on the intro's NAME SLAM (bossMusicGo) — the
+            // walk-in plays to the level's own music, the card lands,
+            // and the fight's music lands with it. The kill swaps back
+            // to the zone theme as before.
+            if (boss.active && bossMusicGo) { zone = bossTrack(); tier = -1; }
             g = 1f;
         }
         else if (screen == S_EDIT) {
@@ -6808,6 +6850,7 @@ public class GameView extends View {
         // checkpoint is an in-attempt mercy (§5), never a saved game.
         bossShots.clear(); bossWaves.clear();
         bossCheckpoint = false; bossBannerT = 0f; bossHitStopT = 0f; bossShakeT = 0f; bossDarkFlashT = 0f;
+        bossIntroT = 0f; bossMusicGo = false; fightCamOn = false; zoomMul = 1f; frameW = 0f; letterboxT = 0f;   // v2.3-beta25: a fresh attempt starts unframed — the intro re-arms both
         // v0.9: gates + the boss arrive via genWide's pending state, consumed
         // exactly once — a custom build that follows never inherits them.
         if (pendingGatesFresh) {
@@ -7789,6 +7832,7 @@ public class GameView extends View {
             // so it pauses in menus too, as specced).
             boolean frozen = appsOpen || paused || settingsOpen || cardActive || clearPanel || togglesOpen
                     || sheetApp != null || hiddenOpen || autoCard;   // v0.95: the new menus freeze play too (v2.0: + the AUTO results card)
+            if (!frozen) tickBossIntro(dt);   // v2.3-beta25: the intro clock runs on real frame dt, outside the world step (hit-stop / slow-mo / AUTO 2x can't stretch it)
             if (!frozen) {
                 // v0.95: player runs step every frame; self-play steps only
                 // on gate frames (but still DRAWS every frame — see header).
@@ -8370,7 +8414,17 @@ public class GameView extends View {
         // 0.09s. The gate sits on steps only — every frame still draws in
         // full (the v0.95 rule), so this reads as weight, never flicker.
         if (bossHitStopT > 0f) { bossHitStopT -= dt; return; }
-        if (aiMode != 0) aiThink(dt);          // v0.5: the AI drives the same pad inputs
+        // v2.3-beta25: the name slam's slow motion — an honest dt scale
+        // on the world step (the same mechanism AUTO's 2x uses, run in
+        // reverse). The intro's own clock runs on real dt in drawFrame,
+        // so the cinema never stretches itself.
+        if (introSlowMo()) dt *= 0.35f;
+        // v2.3-beta25: during the gate intro the brain does not think —
+        // AUTO treats the cinema as a wait state (boss fights are
+        // watchdog-exempt, and the intro lives inside that exemption:
+        // aiStuckT only accrues in aiThink). The hero's walk-in is
+        // driven at the pad stage below, for player and AUTO alike.
+        if (aiMode != 0 && bossIntroT <= 0f) aiThink(dt);          // v0.5: the AI drives the same pad inputs
         if (bossShakeT > 0f) bossShakeT -= dt;
         if (bossBannerT > 0f) bossBannerT -= dt;
         if (bossDarkFlashT > 0f) bossDarkFlashT -= dt;   // v1.4: the discharge flash decays
@@ -8420,6 +8474,19 @@ public class GameView extends View {
         float want = 0f;
         if (padL) want -= 1f;
         if (padR) want += 1f;
+        // v2.3-beta25: the intro owns the pads. Before the walk-in beat
+        // the hero stands at the gate; during it he walks — slowed, at
+        // 5 cells/s — to the lane mark (arenaX0 + 2), hopping any step
+        // in his path; control returns with the intro's end.
+        if (bossIntroT > 0f) {
+            want = 0f;
+            if (introWalkPhase()) {
+                float mark = boss.arenaX0 + 2f, hcx = hx + 1.3f;
+                if (hcx < mark - 0.5f) want = 1f;
+                else if (hcx > mark + 0.5f) want = -1f;
+                if (want != 0f && hOnGround && Math.abs(hvx) < 0.4f && bossIntroT < 1.05f) { jumpBufT = 0.15f; jumpHeld = true; }   // a step blocks the walk-in: hop it (direct buffer — pressJump is intro-locked)
+            }
+        }
         float MAXV = starT > 0 ? 18.5f : 16f;   // Star Spark: slight speed boost
         if (heroChar == CH_NOVA) MAXV *= 1.12f;   // v0.9: Captain Nova is quicker
         // v1.2 G5 DRIFT FEATHER: while falling, the air-speed cap rises to
@@ -8435,6 +8502,7 @@ public class GameView extends View {
             float fr = 115f * dt;   // v0.4.1 polish: 130 -> 115, direction changes feel less sticky
             if (Math.abs(hvx) <= fr) hvx = 0; else hvx -= Math.signum(hvx) * fr;
         }
+        if (bossIntroT > 0f && introWalkPhase()) hvx = Math.max(-5f, Math.min(5f, hvx));   // v2.3-beta25: the walk-in is a WALK — cinematic pace, not a sprint
         // ride a moving platform we were standing on
         if (standPlat != null && hOnGround) {
             hx += standPlat.prevDx;
@@ -8693,8 +8761,23 @@ public class GameView extends View {
         // the right — so no phase of the fight ever scrolls away.
         if (!inRoom && boss.present && boss.active && !boss.dead && hx > boss.gateX - 6f)
             camTarget = Math.max(boss.gateX - 4f, Math.min(boss.wallX + 6f - visCols(), camTarget));
+        // v2.3-beta25: the fight frame — while fightCamOn, zoomMul eases
+        // to the arena's fit scale and the camera target blends to the
+        // static arena frame (gate-to-wall centred, floor-anchored);
+        // when the kill releases it (startDying clears fightCamOn) both
+        // ease home and ordinary follow resumes. The blend rides the
+        // same frameW as the zoom, so scale and position never disagree.
+        {
+            float zt = fightCamOn ? fightZoomMul() : 1f;
+            float rate = bossIntroT > 0f ? 1.9f : 1.3f;   // the intro settles the frame; the victory release breathes slower
+            zoomMul += (zt - zoomMul) * Math.min(1f, dt * rate);
+            frameW += ((fightCamOn ? 1f : 0f) - frameW) * Math.min(1f, dt * rate);
+            if (!inRoom && frameW > 0.001f) {
+                camTarget = camTarget + (fightCamX() - camTarget) * frameW;
+            }
+        }
         camX += (camTarget - camX) * Math.min(1f, dt * 7f);
-        if (worldW <= visCols() && !inRoom) camX = 0f;
+        if (worldW <= visCols() && !inRoom && frameW <= 0.001f) camX = 0f;
         // v2.3-beta10: the vertical camera — the same exponential follow
         // as camX (dt*7), aimed at snapCamY's framing. Boss fights need
         // no special case: they live at ground level, where the target
@@ -8702,7 +8785,9 @@ public class GameView extends View {
         // whole arena height stays in frame while the hero is down
         // there, and the follow brings the boss back into frame as the
         // hero drops from any climb.
-        camY += (snapCamY() - camY) * Math.min(1f, dt * 7f);
+        float camYTarget = snapCamY();
+        if (!inRoom && frameW > 0.001f) camYTarget = camYTarget + (fightCamY() - camYTarget) * frameW;   // v2.3-beta25: the fight frame is floor-anchored (see fightCamY)
+        camY += (camYTarget - camY) * Math.min(1f, dt * 7f);
         // ----- v0.5: sliding shells defeat the enemies they roll through -----
         shellVsEnemies();
         // ----- blocks anim, coins, hazards, enemies -----
@@ -8860,6 +8945,7 @@ public class GameView extends View {
     void hLegPhRun(float dt) { hLegPh += dt * (4f + Math.abs(hvx) * 0.75f); }
 
     void pressJump() {
+        if (bossIntroT > 0f) return;   // v2.3-beta25: input is locked during the gate intro (the walk-in sets the buffer itself)
         jumpBufT = 0.15f;   // v0.4.1 polish: buffer 0.12 -> 0.15
         jumpHeld = true;
     }
@@ -8920,6 +9006,7 @@ public class GameView extends View {
      *  except Vex in the air, whose B stays his dash (he fires from
      *  the ground). Gearbeard's pound is DOWN-in-air too, unchanged. */
     boolean pressB() {
+        if (bossIntroT > 0f) return false;   // v2.3-beta25: input is locked during the gate intro
         if (tryShellB()) return true;
         if (firePower && !(heroChar == CH_VEX && !hOnGround)) { shootFireball(); return true; }
         if (heroChar == CH_VEX) { startDash(); return true; }
@@ -9056,8 +9143,38 @@ public class GameView extends View {
     /** Fell into a pit: lose a heart, respawn at the last safe ground spot with
      *  brief invincibility and a camera snap. 0 hearts = full level restart. */
     /** v1.3: camera snap that respects the room strip (§3.2). */
-    float visCols() { return COLS / PLAY_SCALE; }          // v2.3-beta10: world columns visible at 1.5x
-    float visRows() { return rows / PLAY_SCALE; }          // v2.3-beta10: world rows visible at 1.5x
+    /** v2.3-beta25: the live render scale — PLAY_SCALE times the
+     *  fight frame's eased zoom. Every camera/backdrop/hero mapping
+     *  reads THIS (never PLAY_SCALE directly), so a frame is never
+     *  mixed-scale. Physics, AI perception and AUTO never read it:
+     *  they work in cell space and fight identically at any zoom. */
+    float camScale() { return PLAY_SCALE * zoomMul; }
+    float visCols() { return COLS / camScale(); }          // v2.3-beta10: world columns visible at 1.5x (v2.3-beta25: at the live scale)
+    float visRows() { return rows / camScale(); }          // v2.3-beta10: world rows visible at 1.5x (v2.3-beta25: at the live scale)
+    /** v2.3-beta25 FIT-THE-ARENA: the vertical span (cells, floor line
+     *  down 1) each fight frame must hold, by BOSS_* index — derived
+     *  from the shipped patterns: the King needs his bridge line and
+     *  slam arc (19), the hawk needs his patrol band top (20.5), the
+     *  ground bosses their hop arcs and perch lines (15-16). On real
+     *  devices the WIDTH fit binds first (see fightZoomMul), so these
+     *  hold with a wide margin — the audit prints both fits. */
+    static final float[] ARENA_FIT_H = {19f, 15f, 15f, 20.5f, 16f};
+    /** The fight frame's scale: the LARGEST scale at which the whole
+     *  enclosed arena (gate to wall, floor to ARENA_FIT_H) fits the
+     *  screen at once — a static, arena-centred frame, so every safe
+     *  spot and every telegraph is on screen for the whole fight (the
+     *  fairness guarantee). Derived per arena from its own bounds;
+     *  clamped to [1.0, 2.4] absolute (the floor keeps the painted
+     *  backdrop's bottom-anchored slide exact; no shipped arena comes
+     *  near either clamp — the audit reports the numbers). */
+    float fightZoomMul() {
+        float fw = Math.max(10f, boss.wallX - boss.gateX);
+        float s = Math.min(COLS / fw, rows / ARENA_FIT_H[boss.cfg]);
+        s = Math.max(1.0f, Math.min(2.4f, s));
+        return s / PLAY_SCALE;
+    }
+    float fightCamX() { return boss.gateX + (boss.wallX - boss.gateX) / 2f - visCols() / 2f; }
+    float fightCamY() { return Math.max(0f, Math.min(camYMax(), (groundY + 1f) - visRows())); }
     float camYMax() { return Math.max(0f, rows - visRows()); }
     float snapCamX() { return inRoom ? Math.max(roomX0, Math.min(roomX0 + Math.max(0, 54 - visCols()), hx - visCols() * 0.40f)) : Math.max(0, Math.min(Math.max(0, worldW - visCols()), hx - visCols() * 0.40f)); }   // v2.3-beta16: in-room snap follows within the strip (was a bare pin to roomX0 — the strip's last 18 cells sat off-screen at 1.5x)
     /** v2.3-beta10: the vertical camera's rest position for the hero's
@@ -9067,6 +9184,7 @@ public class GameView extends View {
     float snapCamY() { return Math.max(0f, Math.min(camYMax(), (hy - 2.45f) - visRows() * 0.55f)); }
 
     void pitFall() {
+        if (bossIntroT > 0f) return;   // v2.3-beta25: the intro's walk-in crosses only arena floor, but the freeze is total — no pit deaths mid-cinema either
         // v1.2 G7 SECOND-STAR ANCHOR: one free pit rescue per run — the
         // fall never costs a heart and never touches the star bookkeeping.
         // NEVER inside a boss arena: bossCheckpoint is set at the gate
@@ -9154,6 +9272,7 @@ public class GameView extends View {
     boolean hurtHazClass = false;
     void heroHurtHaz(float fromX) { hurtHazClass = true; heroHurt(fromX); hurtHazClass = false; }
     void heroHurt(float fromX) {
+        if (bossIntroT > 0f) return;   // v2.3-beta25: NO DAMAGE either way during the gate intro — every hurt source funnels through here
         if (invT > 0 || levelDone) return;
         if (starT > 0) return;                       // Star Spark: untouchable
         dropCarriedShell(hx, hy);                    // damage drops a carried shell
@@ -9561,122 +9680,193 @@ public class GameView extends View {
         return true;
     }
 
-    /** v2.3-beta7: GALEHAWK is driven by the LEGACY generic boss
-     *  plays (the pre-beta5 brain; mirrored by BrainOld in
-     *  hidden_files/ai_sim.py). Measured on identical sim arrivals:
-     *  the legacy plays kill Galehawk in 10/16 fights, the beta5
-     *  per-boss Galehawk plays killed 0/16 — its aggression
-     *  converts the grounded windows (the mast-bait stand, hop-in
-     *  stomps, shell kicks, the gust guard) that the cautious
-     *  plays refused. An earlier beta7 draft's bespoke Galehawk
-     *  branches (bait post, mast climbs, dive guards) measured
-     *  worse still and were removed. Boss behaviour, BOSS_CFG and
-     *  the other bosses' beta5 plays are untouched. */
-    void aiBossDriveGaleLegacy() {
+    /** v2.3-beta25: GALEHAWK'S REAL PLAYS — written for the rebuilt
+     *  fight (the beta7 legacy routing is retired with the fight it
+     *  measured against). The strategy is the arena's own geometry:
+     *  hold the BAIT POST 4.5 past the mast on the far side from him
+     *  while he patrols and telegraphs, so the stoop commits him
+     *  across the mast; when the sweep comes, a set bait means the
+     *  crash (his 3.0s FLARED stun) — stand still and take it. If the
+     *  bait is not set, cross the mast during the stoop or run the
+     *  sweep off and hop it late. Every completed sweep lands him
+     *  WINDED: run in and stomp (contact counts clean in the window),
+     *  or throw a carried shell. Between cycles, renew the shell from
+     *  the deck turtle and ride the gusts at the post (Gearbeard
+     *  guards). Mirrored by BrainNew AND BrainOld in
+     *  hidden_files/ai_sim.py — the three must move together. */
+    void aiBossDriveGale() {
         boolean goR = false, goL = false, jump = false, full = true, guard = false;
-        float bcx = boss.cx();
-        boolean coreOpen = boss.st == 3 || boss.st == 6 || (boss.st == 5 && boss.slamPh == 1);
-        // ---------- airborne: steer onto the open core ----------
+        float bcx = boss.cx(), hcx = hx + 1.3f;
+        float mastCx = boss.mastX + 1.5f;
+        boolean window = boss.st == 3 || boss.st == 14;
+        float post = bcx < mastCx ? mastCx + 4.5f : mastCx - 4.5f;   // the bait post: across the mast from him
         if (!hOnGround) {
-            if (coreOpen) {
-                float d = bcx - hx;
-                if (Math.abs(d) > 1.2f) { goR = d > 0; goL = d < 0; }
+            // airborne: fall onto him in a window; just after a hit,
+            // clear straight AWAY from him (the bounce off a plat-level
+            // conversion arcs through his patrol band — the post can
+            // wait for solid ground); otherwise fall toward the post
+            float tgt;
+            if (boss.invulnT > 0.35f && boss.st == 14) tgt = bcx;   // he stayed down (the long winded): stay over him — contact only bounces while he flashes, and the next touch converts
+            else if (boss.invulnT > 0.35f) tgt = hcx + (hcx >= bcx ? 8f : -8f);
+            else if (!window && hvy > 3f) {
+                // falling with the deck turtle under the arc: land ON
+                // it (a stomp), not beside it (a trade)
+                tgt = post;
+                for (Enemy e : enemies) if (e.kind == EK_WALKER && e.state == 0
+                        && Math.abs(e.x + 2.2f - hcx) < 2.4f && e.surfY > hy - 4f) { tgt = e.x + 2.2f; break; }
             }
+            else tgt = window ? bcx : post;
+            if (Math.abs(tgt - hcx) > 1.2f) { goR = tgt > hcx; goL = !goR; }
             padL = goL; padR = goR && !goL; padD = false;
             if (aiHoldFull && hvy > 3f) releaseJump();
             return;
         }
-        // ---------- survival: shockwaves ----------
-        for (Wave w : bossWaves) {
-            float d = (hx + 1f) - w.x;
-            float sgn = d == 0f ? 0f : (d > 0 ? 1f : -1f);
-            if ((sgn == w.dir && Math.abs(d) < 3.2f) || Math.abs(d) < 1.2f) { jump = true; break; }
+        // the deck turtle is a contact hazard in every beat (it walks
+        // the lane the hero baits and converts on, and the gusts shove
+        // the hero into it): stomp it when it walks into the hero's
+        // ground — the stomp also renews the shell supply. Never
+        // during the stoop (jumping meets the descending bird) and
+        // never in a window (the conversion comes first).
+        if (boss.st != 15 && (standPlat == null || standPlat.y > groundY - 1f)) {
+            // (in a window the stomp doubles as the conversion hop when
+            // the bird is close — the airborne steering takes it from
+            // there — so the turtle play runs in windows too, tighter.
+            // Deck only: a hero waiting on a platform is already safe
+            // from it and stays put.)
+            float reach = window ? 2.8f : 3.6f;
+            for (Enemy e : enemies) if (e.kind == EK_WALKER && e.state == 0 && Math.abs(e.surfY - groundY) < 2f
+                    && Math.abs(e.x + 2.2f - hcx) < reach) { jump = true; break; }
+            if (jump) { padL = false; padR = false; padD = false; pressJump(); aiHoldFull = full; return; }
         }
-        // ---------- survival: tossed shots ----------
-        boolean gearGuard = false;
-        if (!jump) for (BossShot sh : bossShots) {
-            float sx = sh.x, sy = sh.y, svy = sh.vy, svx = sh.vx, tLand = -1f, lx = sx;
-            for (float t = 0.05f; t < 1.2f; t += 0.05f) {   // step the arc to the floor
-                svy += 62f * 0.05f; sx += svx * 0.05f; sy += svy * 0.05f;
-                if (sy >= groundY) { tLand = t; lx = sx; break; }
-            }
-            if (tLand > 0f && tLand <= 0.35f && Math.abs(lx - (hx + 1f)) < 3f) {
-                if (heroChar == CH_GEAR && boss.st == 2) gearGuard = true;   // a jump would land in the dive lane: GUARD it
-                else if (heroChar == CH_BOLT) { jump = true; full = false; }   // hover out of the spot
-                else { float d = (hx + 1f) - lx; goR = d > 0; goL = d < 0; jump = Math.abs(d) < 1.2f; }
-                break;
-            }
-        }
-        if (gearGuard) { padL = false; padR = false; padD = true; return; }
-        // ---------- attack / positioning ----------
-        if (!jump && coreOpen) {
-            Enemy shell = aiBossFloorShell();
-            if (shell != null && bossPhase() >= 2 && Math.abs(shell.x - boss.x) < 13f) {
-                float scx = shell.x + 2.2f;
-                float standX = bcx < scx ? scx - 5.4f : scx + 5.4f;
-                float d = standX - hx;
+        if (window) {
+            if (carrying != null) {
+                float d = bcx - hcx;
+                if (Math.abs(d) > 7f) { goR = d > 0; goL = d < 0; }
+                else { hFace = d > 0; pressB(); }   // throw the shell into the window
+            } else if (boss.invulnT > 0.35f && boss.st == 14) {
+                float d = bcx - hcx;   // he stayed down (the long winded pays two): stay on him and take the second as the flash fades
+                if (Math.abs(d) > 2.6f) { goR = d > 0; goL = d < 0; }
+            } else if (boss.invulnT > 0.35f) {
+                float d = post - hcx;   // a hit just landed: fall back to the post while he sparks
                 if (Math.abs(d) > 1.3f) { goR = d > 0; goL = d < 0; }
-                else { goR = bcx > scx; goL = bcx < scx; }
+            } else if ((hcx - mastCx) * (bcx - mastCx) < 0 && Math.abs(hcx - mastCx) < 5.5f
+                    && standPlat == null) {
+                // he is down ACROSS THE MAST and the hero is in the
+                // mast's jump shadow: a hop from here bonks the mast's
+                // upper blocks and the window dies. Back out to a
+                // launch point first, then come in at full run.
+                float launch = mastCx + (hcx > mastCx ? 5.5f : -5.5f);
+                float d = launch - hcx;
+                if (Math.abs(d) > 1.2f) { goR = d > 0; goL = d < 0; }
             } else {
-                float d = bcx - hx;
-                if (Math.abs(d) > 2.4f) { goR = d > 0; goL = d < 0; }
-                if (Math.abs(d) < 6f) jump = true;
-            }
-        } else if (!jump && boss.st == 5) {
-            float mid = (boss.arenaX0 + boss.arenaX1) / 2f;
-            float d = hx - mid;
-            float want = d >= 0 ? mid + 10f : mid - 10f;
-            float dd = want - hx;
-            if (Math.abs(dd) > 1.5f) { goR = dd > 0; goL = dd < 0; }
-        } else if (!jump && (boss.st == 2 || boss.st == 9)) {
-            // the dive: run away from him, hop if he's close
-            float d = hx - bcx;
-            goR = d > 0; goL = d < 0;
-            if (heroChar == CH_VEX && (hx < boss.arenaX0 + 7f || hx > boss.arenaX1 + 1f)) pressB();
-            else if (Math.abs(d) < 7f) { jump = true; if (heroChar == CH_BOLT) full = false; }
-        } else if (!jump) {
-            Enemy minion = null;
-            for (Enemy e : enemies) {
-                if (e.kind == EK_WALKER && e.state == 0 && Math.abs(e.surfY - groundY) < 2f
-                        && ((e.x - hx) > 0) == ((bcx - hx) > 0) && Math.abs(e.x - hx) < Math.abs(bcx - hx)) { minion = e; break; }
-            }
-            Enemy shell = aiBossFloorShell();
-            if (minion != null) {
-                float d = (minion.x + 2.2f) - hx;
+                float d = bcx - hcx;   // run in and stomp him while he's down
                 if (Math.abs(d) > 2.2f) { goR = d > 0; goL = d < 0; }
-                if (Math.abs(d) < 5.5f) jump = true;
-            } else if (shell != null && boss.st != 1 && boss.st != 10) {
-                float scx = shell.x + 2.2f;
-                float standX = bcx < scx ? scx - 5.4f : scx + 5.4f;
-                float d = standX - hx;
-                if (Math.abs(d) > 1.3f) { goR = d > 0; goL = d < 0; }
-                else { goR = bcx > scx; goL = bcx < scx; }
-            } else if (boss.st == 0 || boss.st == 1) {
-                // the legacy mast bait: stand 4 past the mast on
-                // the side away from him — the dive crosses the
-                // mast at crash height or decks short of the post
-                float mastCx = boss.mastX + 1.5f;
-                float standX = boss.cx() < mastCx ? mastCx + 4f : mastCx - 4f;
-                float d = standX - hx;
-                if (Math.abs(d) > 1.3f) { goR = d > 0; goL = d < 0; }
-            } else {
-                float mid = (boss.arenaX0 + boss.arenaX1) / 2f + 4f;
-                float d = mid - hx;
-                if (Math.abs(d) > 3f) { goR = d > 0; goL = d < 0; }
-                if (Math.abs(bcx - hx) < 6f) { goR = hx > bcx; goL = hx < bcx; }
+                if (Math.abs(d) < 6.5f) jump = true;
             }
-        }
-        // ---------- gusts: Gearbeard guards, others run with the wind ----------
-        if (boss.windForce != 0f && !coreOpen) {
-            if (heroChar == CH_GEAR) { goR = false; goL = false; guard = true; jump = false; }
-            else if (((bcx - hx) > 0) == (boss.windForce > 0)) { goR = boss.windForce > 0; goL = !goR; }
+        } else if (boss.st == 2) {
+            // the sweep: a set bait (opposite sides of the mast) means
+            // the crash is coming — hold position. On a platform the
+            // sweep passes UNDER (it is deck-height for its whole
+            // length now) — hold there too. Otherwise run away from
+            // him and hop the sweep early (at 24 cells/s a late hop
+            // meets him at hop height).
+            boolean acrossMast = (hcx - mastCx) * (bcx - mastCx) < 0;
+            boolean onPlat = standPlat != null && Math.abs(standPlat.y - (groundY - 6.8f)) < 1.5f;
+            if (!acrossMast && !onPlat) {
+                Plat pl = aiGalePlat(hcx);
+                if (pl != null && Math.abs(pl.x + pl.w / 2f - hcx) < 5f) {
+                    // a platform is at hand: mount it — the sweep
+                    // passes under a standing hero, no hop timing
+                    float d = (pl.x + pl.w / 2f) - hcx;
+                    if (Math.abs(d) > 1.2f) { goR = d > 0; goL = d < 0; }
+                    if (Math.abs(d) < 2.8f) jump = true;
+                } else {
+                    float d = hcx - bcx;
+                    goR = d > 0; goL = d < 0;
+                    if (Math.abs(d) < 9f) jump = true;
+                }
+            }
+        } else if (boss.st == 15) {
+            // the stoop: if he is coming down ON the hero, step out
+            // from under his span first; if the bait is set, hold it;
+            // if not, take a platform if one is at hand (the sweep
+            // passes under it), else cross the mast NOW (hop it)
+            // while he is still falling
+            boolean underSpan = hcx > boss.x - 1.5f && hcx < boss.x + boss.bodyW + 1.5f;
+            boolean acrossMast = (hcx - mastCx) * (bcx - mastCx) < 0;
+            if (underSpan) {
+                goR = hcx >= bcx; goL = !goR;
+            } else if (!acrossMast) {
+                Plat pl = aiGalePlat(hcx);
+                if (pl != null) {
+                    float pc = pl.x + pl.w / 2f;
+                    if (standPlat == pl) { /* already up: hold */ }
+                    else {
+                        float d = pc - hcx;
+                        if (Math.abs(d) > 1.2f) { goR = d > 0; goL = d < 0; }
+                        if (Math.abs(d) < 3.4f) jump = true;
+                    }
+                } else {
+                    float d = mastCx - hcx;
+                    if (Math.abs(d) > 1.0f) { goR = d > 0; goL = d < 0; }
+                    if (Math.abs(d) < 3.4f) jump = true;
+                }
+            }
+        } else if (boss.st == 1 && hcx > boss.x - 1.5f && hcx < boss.x + boss.bodyW + 1.5f) {
+            // he is telegraphing with his body over the hero (he can
+            // patrol to the mast's edge before the call): step out
+            // from under the coming stoop, away from his centre
+            goR = hcx >= bcx; goL = !goR;
+        } else {
+            // patrol / telegraph / rise. While he patrols, the SAFE
+            // ground is the platform beside the post: the deck turtle
+            // can't reach it and the patrol band passes over it (the
+            // -12.2 baseline) — wait there, and drop to the post when
+            // the telegraph fires. Shell errands still run on the way.
+            Enemy psh = aiBossPerchShell();
+            if (carrying == null && psh != null && boss.st == 0) { hFace = bcx > hcx; pressB(); padL = false; padR = false; padD = false; return; }   // the perch shell, while standing on its platform — a thrown shell is the fastest conversion there is
+            Enemy sh = aiBossFloorShell();
+            if (carrying == null && sh != null && sh.state == 1 && boss.st == 0
+                    && Math.abs(sh.x + 2.2f - hcx) < 9f) {
+                float d = (sh.x + 2.2f) - hcx;
+                if (Math.abs(d) > 1.1f) { goR = d > 0; goL = d < 0; }
+                else { hFace = bcx > hcx; pressB(); }
+            } else if (boss.st == 0 && carrying == null && aiGalePlat(post) != null) {
+                Plat pl = aiGalePlat(post);
+                if (standPlat != pl) {
+                    float d = (pl.x + pl.w / 2f) - hcx;
+                    if (Math.abs(d) > 1.2f) { goR = d > 0; goL = d < 0; }
+                    if (Math.abs(d) < 3.2f) jump = true;   // mount it and wait out the patrol up there
+                }
+            } else {
+                float d = post - hcx;
+                if (Math.abs(d) > 1.3f) { goR = d > 0; goL = d < 0; }
+                for (Enemy e : enemies) if (e.kind == EK_WALKER && e.state == 0 && Math.abs(e.surfY - groundY) < 2f
+                        && Math.abs(e.x + 2.2f - hcx) < 4.5f && Math.abs(e.x + 2.2f - post) < Math.abs(hcx - post)) { jump = true; break; }
+            }
+            if (boss.windForce != 0f && heroChar == CH_GEAR) { goR = false; goL = false; guard = true; jump = false; }
         }
         padL = goL; padR = goR && !goL; padD = guard;
         if (jump) { pressJump(); aiHoldFull = full; }
     }
 
+    /** v2.3-beta25: the Galehawk arena's sweep-proof platform nearest
+     *  the hero (the authored pair rides at groundY-6.8) — the stoop
+     *  play's refuge when the mast bait isn't set. */
+    Plat aiGalePlat(float hcx) {
+        Plat best = null;
+        for (Plat pl : plats) {
+            if (pl.dyn != 0 || pl.ghost) continue;
+            if (Math.abs(pl.y - (groundY - 6.8f)) > 1.5f) continue;
+            float pc = pl.x + pl.w / 2f;
+            if (Math.abs(pc - hcx) > 7.5f) continue;
+            if (best == null || Math.abs(pc - hcx) < Math.abs(best.x + best.w / 2f - hcx)) best = pl;
+        }
+        return best;
+    }
+
     void aiBossDrive() {
-        if (boss.cfg == BOSS_GALE) { aiBossDriveGaleLegacy(); return; }   // v2.3-beta7: see above
+        if (boss.cfg == BOSS_GALE) { aiBossDriveGale(); return; }   // v2.3-beta25: the rebuilt fight gets its own plays (see above)
         boolean goR = false, goL = false, jump = false, full = true, guard = false;
         boolean wait = false;          // deliberate wait: zeroes the stall clock
         float bcx = boss.cx();
@@ -9700,6 +9890,14 @@ public class GameView extends View {
                 if (heroChar == CH_PAX && !djUsed && hvy > -3f) {
                     pressJump(); aiHoldFull = true;   // Nando's second jump rides the bounce clear
                 }
+                if (boss.cfg == BOSS_FORGE && (boss.flareT > 0f || boss.heatT > flareCycle() - 1.2f) && heroChar != CH_BOLT) {
+                    // v2.3-beta25: a lit (or about-to-light) flare burns
+                    // the open deck — the post-hit bounce must come down
+                    // on a grate
+                    forgeGrate(0, grateTmpA); forgeGrate(1, grateTmpB);
+                    float cA = (grateTmpA[0] + grateTmpA[1]) / 2f, cB = (grateTmpB[0] + grateTmpB[1]) / 2f;
+                    tgt = Math.abs(cA - hcx) <= Math.abs(cB - hcx) ? cA : cB;
+                }
             } else if (boss.cfg == BOSS_GALE && (boss.st == 1 || boss.st == 2)) {
                 // v2.3-beta7: a dive caught him mid-hop — steer by the
                 // dive prediction, not a stale conversion goal (the
@@ -9718,6 +9916,14 @@ public class GameView extends View {
                 float mastCx = boss.mastX + 1.5f;
                 tgt = mastCx + (hcx >= mastCx ? 5.2f : -5.2f);
             } else if (aiBossStompX > -999f && boss.cfg == BOSS_VOLT && boss.st == 3) tgt = aiBossStompX;   // v2.3: during Voltclaw's backfire stun only, a foe stomp already committed outranks the core target — steering to the core mid-stomp stranded the fall on the perch that shields him, and the window died
+            else if (boss.cfg == BOSS_FORGE && (boss.flareT > 0f || boss.heatT > flareCycle() - 1.2f) && heroChar != CH_BOLT) {
+                // v2.3-beta25: falling onto the boss through a lit (or
+                // about-to-light) flare lands in the burn — fall to a
+                // grate instead
+                forgeGrate(0, grateTmpA); forgeGrate(1, grateTmpB);
+                float cA = (grateTmpA[0] + grateTmpA[1]) / 2f, cB = (grateTmpB[0] + grateTmpB[1]) / 2f;
+                tgt = Math.abs(cA - hcx) <= Math.abs(cB - hcx) ? cA : cB;
+            }
             else if (coreOpen) tgt = bcx;
             else if (aiBossStompX > -999f) tgt = aiBossStompX;
             else if (hvy > 0f) {
@@ -9995,6 +10201,39 @@ public class GameView extends View {
                 }
             }
         }
+        // ---------- v2.3-beta25 survival: telegraph discipline (sub-bosses) ----------
+        // The beta25 audit traced AUTO's sub-boss deaths to one habit:
+        // it kept doing errands through the telegraph and met the
+        // charge head-on mid-lane. While a sub-boss telegraphs or
+        // charges, the only grounded business is leaving the lane:
+        // hold a wall pocket or a perch if already there, run for the
+        // nearest pocket (past the end he stops at — his stun then
+        // lands beside the hero), take a perch at hand over the run,
+        // and hop the charge itself if it arrives mid-run (sub-boss
+        // bodies are jumpable; the King's are not, and his arena's
+        // pockets are stairs, not floor — he keeps his existing plays).
+        // The Forgemaster's lit flare outranks this: a hero on a grate
+        // stays on it (his flare play below runs instead).
+        if (!moveSet && boss.cfg != BOSS_KG && (boss.st == 1 || boss.st == 2)
+                && !(boss.cfg == BOSS_FORGE && boss.flareT > 0f)) {
+            boolean inPocket = hcx < boss.arenaX0 - 1f || hcx > boss.arenaX1 + boss.bodyW + 1f;
+            boolean onPerch = standPlat != null && standPlat.y < groundY - 1f;
+            if (inPocket || onPerch) { goR = false; goL = false; wait = true; moveSet = true; }
+            else {
+                float lp = (boss.gateX + boss.arenaX0) / 2f, rp = (boss.arenaX1 + boss.bodyW + boss.wallX) / 2f;
+                float tx = Math.abs(lp - hcx) <= Math.abs(rp - hcx) ? lp : rp;
+                for (Plat pl : plats) {
+                    if (pl.dyn != 0 || pl.ghost) continue;
+                    float pc = pl.x + pl.w / 2f;
+                    if (pl.y < groundY - 3f && pl.y > groundY - 8.5f && Math.abs(pc - hcx) < 6f && Math.abs(pc - hcx) < Math.abs(tx - hcx)) { tx = pc; break; }
+                }
+                float d = tx - hcx;
+                if (Math.abs(d) > 1.2f) { goR = d > 0; goL = d < 0; }
+                if (Math.abs(d) < 3.2f && standPlat == null) jump = true;
+                if (boss.st == 2 && Math.abs(bcx - hcx) < 7f) jump = true;
+                moveSet = true;
+            }
+        }
         // ---------- King Gear's Core Slam: a perch if one is close, else off-centre ----------
         if (!moveSet && boss.st == 5 && boss.cfg == BOSS_KG) {
             float mid = (boss.arenaX0 + boss.arenaX1) / 2f;
@@ -10107,6 +10346,12 @@ public class GameView extends View {
             }
             if (galeStunPlay) moveSet = true;
         }
+        // ---------- v2.3-beta25: never spend a window under a star ----------
+        // A star blocks boss contact BOTH ways (checkBossContact), so
+        // diving into an open window while starred wastes it: hold
+        // position and convert as the star fades — but only when the
+        // window outlasts the star (else it is lost either way).
+        if (!moveSet && coreOpen && starT > 0.4f && boss.stT > starT + 0.3f) { wait = true; moveSet = true; }
         // ---------- ATTACK: the core is open — stomp it (P2+ King Gear: shell it) ----------
         if (!moveSet && coreOpen) {
             Enemy shell = aiBossFloorShell();
@@ -12300,7 +12545,55 @@ public class GameView extends View {
                 sfx(Snd.BUMP);
             }
             buzz(120);
+            startBossIntro();   // v2.3-beta25: the cinematic takes it from here (it re-arms the ROAR for its own length and retires the banner above — the name card replaces it)
         }
+    }
+    /** v2.3-beta25: arm the cinematic gate intro. FULL on the first
+     *  entry of a visit (bossDeaths == 0): letterbox, camera ease into
+     *  the arena frame, the boss's entrance beat in his ROAR state,
+     *  the name slam, the hero's walk-in. SHORT on checkpoint retries
+     *  (bossDeaths > 0): the name flash only — dying five times must
+     *  not mean five full cinematics. The boss stays in st 7 (ROAR:
+     *  contact off, no AI patterns) for the intro's whole length, so
+     *  nothing can be damaged either way until control returns. */
+    void startBossIntro() {
+        bossIntroFull = bossDeaths == 0;
+        bossIntroDur = bossIntroFull ? (boss.cfg == 0 ? 4.0f : 3.3f) : 1.0f;
+        bossIntroT = bossIntroDur;
+        bossIntroSlammed = false;
+        bossMusicGo = false;
+        bossBannerT = 0f;   // the name card replaces the banner
+        boss.st = 7;
+        boss.stT = bossIntroDur + 0.05f;   // the ROAR outlasts the intro by a frame — the fight starts exactly at hand-over
+        if (boss.cfg == BOSS_GALE) boss.yOff = -12.2f;   // the hawk enters ON THE WING (his patrol baseline), not standing on the deck
+        fightCamOn = true;
+    }
+    /** v2.3-beta25: any tap skips the intro straight to the fight. */
+    void skipBossIntro() {
+        if (bossIntroT <= 0f) return;
+        bossIntroT = 0f;
+        bossIntroSlammed = true;
+        bossMusicGo = true;
+        boss.stT = Math.min(boss.stT, 0.02f);   // the ROAR ends on the next step
+        zoomMul = fightZoomMul();
+        frameW = 1f;
+        camX = fightCamX(); camY = fightCamY();
+        letterboxT = 0.3f;
+    }
+    /** v2.3-beta25: the intro clock — runs on REAL frame dt in
+     *  drawFrame (never on the world step, so hit-stop, slow-mo and
+     *  AUTO's 2x substeps can't stretch or shrink the cinema). */
+    void tickBossIntro(float dt) {
+        if (letterboxT > 0f) letterboxT -= dt;
+        if (bossIntroT <= 0f) return;
+        bossIntroT -= dt;
+        float el = bossIntroDur - bossIntroT;
+        if (!bossIntroSlammed && el >= introSlamAt()) {
+            bossIntroSlammed = true;
+            bossMusicGo = true;   // his battle track starts ON the slam (musicTick reads this)
+            buzz(60);
+        }
+        if (bossIntroT <= 0f) { bossIntroT = 0f; letterboxT = 0.35f; }
     }
     void bossStun() {
         boss.st = 3; boss.stT = bossStunT();
@@ -12458,9 +12751,22 @@ public class GameView extends View {
                 break;
             case 1:   // telegraph (he shakes — jump on a perch or bait the wall)
                 if (boss.stT <= 0) {
+                    if (boss.cfg == BOSS_GALE) {   // v2.3-beta25: the hawk STOOPS first (st 15) — he drops to deck height at his own x before the sweep, so the sweep's height is never in doubt
+                        boss.st = 15; boss.dir = hx < boss.cx() ? -1 : 1;
+                        break;
+                    }
                     boss.st = 2; boss.dir = hx < boss.cx() ? -1 : 1;
                     boss.chargesLeft = (ph >= 2 && boss.teleN % 2 == 0) ? 2 : 1;
                 }
+                break;
+            case 15:  // v2.3-beta25 GALEHAWK STOOP: he falls STRAIGHT out of the sky at his telegraph x (34/s, NO drift — drift let his centre cross the mast line before the sweep began, silently disarming the crash, and could drop him on a baiting hero) and levels at deck height — then the sweep runs at ONE readable height for its whole length (the beta24 dive descended DURING the sweep, so a platform's safety depended on where the dive started: diagnosis #3)
+                boss.yOff = Math.min(0f, boss.yOff + 34f * dt);
+                boss.legPh += dt * 20;
+                if (boss.yOff >= 0f) boss.st = 2;   // the sweep (galeDive — horizontal now)
+                break;
+            case 14:  // v2.3-beta25 GALEHAWK WINDED: he lands SPENT — after every completed sweep (1.6s, already grounded) and for longer every 3rd cycle (2.2s, entered from the patrol line: he drops at 26/s and the window clock holds at 2.2 until he is DOWN). A FLARED window on the deck: contact counts CLEAN here (hit priority — checkBossContact), shells and stomps too. Replaces the beta24 TAUNT, whose GOLD shell-back made the natural play (stomp the landed bird) punish the player (diagnosis #4)
+                if (boss.yOff < 0f) { boss.yOff = Math.min(0f, boss.yOff + 26f * dt); boss.stT = 2.2f; }
+                if (boss.stT <= 0 && boss.yOff >= 0f) boss.st = 13;
                 break;
             case 2:   // CHARGE — a wall ends it: scrape (charges left) or stun
                 if (boss.cfg == BOSS_GALE) { galeDive(dt); break; }   // v1.6 §2.3: the hawk's charge is the swoop
@@ -12531,7 +12837,7 @@ public class GameView extends View {
                 break;
             case 13:  // v1.6 GALEHAWK RISE: climb back to the patrol baseline, then patrol
                 boss.yOff -= 16f * dt;
-                if (boss.yOff <= -11f) { boss.yOff = -11f; boss.st = 0; boss.stT = 0.9f; }
+                if (boss.yOff <= -12.2f) { boss.yOff = -12.2f; boss.st = 0; boss.stT = 1.4f; }   // v2.3-beta25: baseline -12.2 (the patrol band can no longer clip a hero standing on the -6.8 platforms — diagnosis #7) and a 1.4s recovery beat before the next telegraph (was 0.9)
                 break;
         }
     }
@@ -12542,35 +12848,52 @@ public class GameView extends View {
      *  starts readable; every 3rd completed dive cycle lands the TAUNT
      *  instead (the shell window the design guarantees). */
     void galePatrol(float dt) {
-        boss.yOff = -11f + (float) Math.sin(time * 1.6f) * 1.5f;
+        // v2.3-beta25: the patrol baseline rises to -12.2 — his body's
+        // lowest reach is then groundY-12.2+1.5(bob)+5.3 = groundY-5.4's
+        // TOP at groundY-12.2+1.5 = -10.7, body bottom at -5.4: a hero
+        // standing on the -6.8 platforms (head at -10.2) is NEVER
+        // clipped by the patrol (beta24's band bottomed at -8.0, inside
+        // that hero's body — the patrol itself was a contact hazard,
+        // diagnosis #7). The dive now starts from the stoop, so the
+        // bob gate only keeps the telegraph readable.
+        boss.yOff = -12.2f + (float) Math.sin(time * 1.6f) * 1.5f;
         boss.x += boss.dir * bossWalkSpd() * dt;
         if (boss.x <= boss.arenaX0) { boss.x = boss.arenaX0; boss.dir = 1; }
         if (boss.x >= boss.arenaX1) { boss.x = boss.arenaX1; boss.dir = -1; }
         boss.legPh += dt * 10;
         if (boss.galeCycles >= 3) {
+            // v2.3-beta25: every 3rd completed cycle he lands WINDED
+            // for the long window (2.2s) instead of the GOLD taunt —
+            // the guaranteed conversion the design always promised,
+            // now in the state where hits count clean.
             boss.galeCycles = 0;
-            boss.st = 12; boss.stT = 2.6f;
-            boss.bubble = "TAUNT!"; boss.bubbleT = 1.0f;
+            boss.st = 14; boss.stT = 2.2f;
+            boss.bubble = "WINDED!"; boss.bubbleT = 1.0f;
             return;
         }
-        if (boss.stT <= 0 && boss.yOff <= -9.5f && Math.abs(hx - boss.cx()) < 17) {
+        if (boss.stT <= 0 && boss.yOff <= -11.2f && Math.abs(hx - boss.cx()) < 17) {
             boss.teleN++;
             boss.st = 1; boss.stT = bossTeleT();
             boss.bubble = "!"; boss.bubbleT = bossTeleT();
             sfx(Snd.POWER);
         }
     }
-    /** v1.6 (§2.3): the DIVE — a swoop at dive speed 24, descending to
-     *  deck level at 30/s. If the swoop's line crosses the deck mast LOW
-     *  (body centre below 6.2 cells of clearance), he CLIPS it: the crash
-     *  is the FLARED stun. Reaching a lane end completes the dive. */
+    /** v1.6 (§2.3) + v2.3-beta25: the SWEEP — since the STOOP (st 15)
+     *  already brought him to deck height, the sweep is PURELY
+     *  HORIZONTAL at 24 cells/s with his body spanning [groundY-5.3,
+     *  groundY] for its whole length: the -6.8 platforms are safe for
+     *  100% of it (beta24's descending dive overlapped a platform hero
+     *  for its first ~7 cells, so the same platform was safe or lethal
+     *  depending on where the dive started — diagnosis #3). If the
+     *  sweep's line crosses the deck mast, he CLIPS it: the crash is
+     *  the FLARED stun. Reaching a lane end completes the sweep and
+     *  lands him WINDED (st 14) — every cycle pays out a window. */
     void galeDive(float dt) {
         float prevCx = boss.cx();
         boss.x += boss.dir * bossChargeSpd() * dt;
-        boss.yOff = Math.min(0f, boss.yOff + 30f * dt);
         boss.legPh += dt * 20;
         float mastCx = boss.mastX + 1.5f;
-        if (boss.mastX > -100f && boss.yOff > -6.2f && prevCx != boss.cx()
+        if (boss.mastX > -100f && prevCx != boss.cx()
                 && (prevCx - mastCx) * (boss.cx() - mastCx) <= 0f) {
             boss.yOff = 0f;
             bossStun();   // st 3, the config crash stun (3.0s) — shake + sparks ride along
@@ -12581,7 +12904,8 @@ public class GameView extends View {
         if ((boss.dir < 0 && boss.x <= boss.arenaX0) || (boss.dir > 0 && boss.x >= boss.arenaX1)) {
             boss.x = Math.max(boss.arenaX0, Math.min(boss.arenaX1, boss.x));
             boss.galeCycles++;
-            boss.st = 13;   // the dive completes: climb back to the patrol line
+            boss.st = 14; boss.stT = 1.6f;   // v2.3-beta25: WINDED — the cycle's vulnerable window, on the deck where the hero can reach it
+            boss.bubble = "WINDED!"; boss.bubbleT = 1.0f;
         }
     }
     /** §3 Gear Toss: lobbed at the hero's position AT RELEASE — a fixed
@@ -12760,12 +13084,25 @@ public class GameView extends View {
             if (meltdown) { spawnMinion(); boss.minionT = 22f; }
             return;
         }
+        if (boss.cfg == BOSS_GALE) {   // v2.3-beta25: a hit hawk climbs back to his line (the rise is his recovery) instead of teleporting to the patrol band
+            if (boss.st == 14 && boss.yOff >= 0f && boss.stT > 1.6f) {
+                // the LONG winded (every 3rd cycle, 2.2s) pays TWO hits:
+                // he stays down for one more beat (the invuln flash
+                // gates the second), then rises. The short 1.6s winded
+                // and the crash stun still pay exactly one.
+                boss.stT = 1.15f; boss.bubble = "WINDED!"; boss.bubbleT = 0.8f;
+                return;
+            }
+            boss.st = 13; boss.bubble = BOSS_ROAR[boss.cfg]; boss.bubbleT = 0.9f;
+            return;
+        }
         boss.st = 0; boss.stT = 1.2f; boss.yOff = 0f;
         boss.bubble = BOSS_ROAR[boss.cfg]; boss.bubbleT = 0.9f;
     }
     /** §6.3: the defeat beat — 1.6s of king_defeat with the core sparking
      *  (contact off, hero invulnerable), THEN the wall crumbles. */
     void startDying() {
+        fightCamOn = false;   // v2.3-beta25: the kill releases the fight frame — the camera eases home through the death beat
         boss.st = 8; boss.stT = 1.6f; boss.dieSparkT = 0f; boss.yOff = 0f;
         bossBanner(BOSS_NAME[boss.cfg] + " DOWN!", null, 2.0f);
         sfx(Snd.FANFARE);
@@ -12804,6 +13141,7 @@ public class GameView extends View {
     void checkBossContact() {
         if (!boss.active || boss.dead || levelDone) return;
         if (boss.st == 7 || boss.st == 8) return;   // §2/§6.3: roaring or dying — contact is OFF both ways
+        if (boss.st == 13) return;   // v2.3-beta25: Galehawk's RISE is inert — the bounce off a converted window carries the hero up through the rising bird's column, and the rise answering it was the trade reincarnated (sim-traced: two of three hearts in a Nova fight)
         if (boss.st == 5 && boss.slamPh != 1) return;   // mid-leap (rise/fall): only the HANG is interactive
         float bTop = boss.top() + boss.yOff, bFeet = groundY + boss.yOff;
         if (hx + heroHalfW() < boss.x + 0.3f || hx - heroHalfW() > boss.x + boss.bodyW - 0.3f) return;
@@ -12814,10 +13152,34 @@ public class GameView extends View {
         // the core language (§3): FLARED (stunned / exposed / the slam hang)
         // takes stomps; GOLD takes none — landing on him then just hurts.
         boolean coreOpen = boss.st == 3 || boss.st == 6 || (boss.st == 5 && boss.slamPh == 1);
+        // v2.3-beta25 HIT PRIORITY (Jeff's report: "the player dies EVEN
+        // WHEN they hit the boss"): inside a FLARED window the boss can
+        // NEVER deal contact damage. A stomp lands exactly as before;
+        // any other overlap shoves the hero out to the nearer edge (the
+        // guard branch's geometry, without the hurt) instead of trading
+        // a heart for standing where the window put him — the old code
+        // fell through to the side-contact hurt below whenever a window
+        // overlap wasn't a falling stomp, including the second right
+        // after a landed hit while he was still sparking. Galehawk's
+        // WINDED landing goes further: he is DOWN, so contact itself is
+        // the hit — his window can never answer back at all.
+        boolean window = coreOpen || (boss.cfg == BOSS_GALE && boss.st == 14);
+        if (window) {
+            if (boss.cfg == BOSS_GALE && boss.st == 14) {
+                if (boss.invulnT <= 0) bossHit(false);
+                else if (hvy > -12f) { hvy = -12f; hOnGround = false; }   // still sparking: bounce clear, no damage either way
+                return;
+            }
+            if (stomp) {
+                if (boss.invulnT <= 0) bossHit(false);
+                else hvy = -12f;        // core open but still sparking: bounce off
+                return;
+            }
+            if (hx + 1f < boss.cx()) hx = boss.x - 2.05f; else hx = boss.x + boss.bodyW + 0.05f;
+            return;
+        }
         if (stomp) {
-            if (coreOpen && boss.invulnT <= 0) bossHit(false);
-            else if (coreOpen) { hvy = -12f; }        // core open but still sparking: bounce off
-            else contactHurt(boss.cx(), null);        // landing on an ACTIVE King Gear hurts
+            contactHurt(boss.cx(), null);        // landing on an ACTIVE boss hurts
             return;
         }
         if (guardOn()) {
@@ -12870,6 +13232,8 @@ public class GameView extends View {
             case 1: return 3;                             // telegraph
             case 2: return boss.cfg == BOSS_BRAMBLE || boss.cfg == BOSS_GALE || boss.cfg == BOSS_FORGE ? 4 : (((int) boss.legPh % 2 == 0) ? 1 : 2);   // charge lunge / dive / roll — Voltclaw's ram IS the walk cycle
             case 3: case 6: return 5;                     // stunned
+            case 14: return 5;                            // v2.3-beta25: WINDED wears the stunned frame
+            case 15: return 4;                            // v2.3-beta25: the STOOP wears the dive frame
             case 4: return 2;                             // hop: walk2 (WIRING substitution)
             case 7: return 0;                             // intro: the idle portrait
             case 10: return boss.cfg == BOSS_VOLT ? 4 : 3;   // Shard Toss release frame
@@ -13205,6 +13569,9 @@ public class GameView extends View {
             if (act == MotionEvent.ACTION_UP) tapOverlayLevel(e.getX(), e.getY());
             return true;
         }
+        // v2.3-beta25: any tap skips the gate intro (AUTO never reaches
+        // here — a touch in AUTO exits AUTO above, by design).
+        if (screen == S_LEVEL && bossIntroT > 0f && act == MotionEvent.ACTION_DOWN) { skipBossIntro(); return true; }
         if (screen == S_LEVEL && !appsOpen) return touchPlay(e, act, idx);
         if (screen == S_EDIT && !appsOpen) return touchEditor(e, act, idx);
         // LOAD / MAP / overlay: single-pointer handling
@@ -17297,7 +17664,7 @@ public class GameView extends View {
         "Stuns and the EXPOSED window after each Core Slam, played by the core language: shell the gold, stomp the flared, wait out the dark. The cracked deck mid-arena hides a reserve shell - a ground pound opens it. And fire is no use here at all: his is the one hide fireballs bounce off.",
         "Bait the charge into a wall. Stunned, his heart-flower blooms wide and FLARED - and every vine in the arena wilts with him. Every second stun, he seed-hops a Walker loose: free shell practice. Or skip the mechanics entirely: carry fire in unhit and every ball burns him, stunned or not.",
         "Shell him MID-CHARGE: the backfire stuns him FLARED for a long window, and earning it costs no damage at all. Let the charge finish instead and he discharges shockwaves along the floor - jump them, and take the smaller openings. Fire answers the overcharge too: balls burn him mid-swelling, no backfire, no window.",
-        "Bait the dive ACROSS THE MAST: if the dive clips it, he crashes to the deck, FLARED and stunned. Every third cycle he lands to taunt with a GOLD core - shells only, but he is standing still for them. Fire burns him through the taunt too - a lit hero does not need the mast at all.",
+        "Bait the swoop ACROSS THE MAST: he stoops to deck height first, and if the sweep clips the mast he crashes, FLARED and stunned. Stand on a high platform and the sweep passes under you. After every sweep he lands WINDED - run in: while he is down, your hits count clean and he cannot hurt you back. Fire burns him any time he is not flashing.",
         "His stuns, by the core language - and fight the clock, not just the boss: plan your shell trips around the flare timer, and let the grates carry the dangerous seconds. Fire burns him at any time too: shoot him between flare cycles and the stun is a bonus, not a requirement.",
     };
     static final String[] HELP_BOSS_DROP = {
@@ -18149,8 +18516,8 @@ public class GameView extends View {
             // and slid by the vertical camera (see drawSceneBack above);
             // the editor + start screen keep the exact v0.97 framing.
             boolean playBg = !edit && screen == S_LEVEL;
-            float bgTop = playBg ? -camY * C * PLAY_SCALE : 0f;
-            float bgBot = playBg ? bgTop + viewH * PLAY_SCALE + 1 : viewH + 1;
+            float bgTop = playBg ? -camY * C * camScale() : 0f;   // v2.3-beta25: the live scale (the bottom-anchored slide identity holds for any scale >= 1 — the fight fit clamps there)
+            float bgBot = playBg ? bgTop + viewH * camScale() + 1 : viewH + 1;
             bmpDst.set(tx, bgTop, tx + bw, bgBot);
             cv.drawBitmap(bg, bmpSrc, bmpDst, bmpPaint);
             bmpDst.set(tx + bw - 1, bgTop, tx + 2 * bw - 1, bgBot);
@@ -18659,7 +19026,7 @@ public class GameView extends View {
         // at their usual sizes.
         drawSceneBack(cv, false);
         int playSave = cv.save();
-        cv.scale(PLAY_SCALE, PLAY_SCALE);
+        cv.scale(camScale(), camScale());   // v2.3-beta25: the live scale (PLAY_SCALE outside a fight frame)
         cv.translate(0, -camY * C);
         drawSceneWorld(cv, false);
         drawPlayHero(cv);
@@ -18671,7 +19038,7 @@ public class GameView extends View {
         drawEdgeArrow(cv);      // v2.3-beta10: screen space, on the new camera mapping
         cv.restore();
         // ---- screen space: HUD + the dedicated controller deck below ----
-        drawHUD(cv);
+        if (bossIntroT <= 0f) drawHUD(cv);   // v2.3-beta25: hidden during the gate intro (clean letterboxed frame)
         if (doorFade > 0f) {   // v1.3: door transition veil — black at the swap midpoint
             float a = 1f - Math.abs(doorFade - 0.225f) / 0.225f;
             rectPx(cv, 0, 0, W, viewH, Color.argb((int) (255 * Math.max(0f, Math.min(1f, a))), 2, 2, 6));
@@ -18681,6 +19048,10 @@ public class GameView extends View {
             rectPx(cv, 0, 0, W, viewH, Color.argb((int) (255 * Math.max(0f, Math.min(1f, a))), 2, 2, 6));
         }
         // ---- screen space: HUD + the dedicated controller deck below ----
+        // v2.3-beta25: during the gate intro the HUD, the boss bar and
+        // the banners all stand down — a clean letterboxed frame; the
+        // intro card draws in their place (drawBossIntro, below).
+        if (bossIntroT <= 0f) {
         drawHUD(cv);
         drawBossBar(cv);      // v1.1: the 9-segment gear HP bar (§6.1)
         drawBossBanner(cv);   // v1.1: intro / phase / defeat banners (§6.1)
@@ -18691,7 +19062,9 @@ public class GameView extends View {
         else if (aiMode == AI_AUTO) drawAutoHud(cv);   // v2.0 (§4.5): the campaign ribbon replaces the caption
         else if (aiMode >= 2) text(cv, "DEMO - TOUCH TO PLAY", COLS / 2f, 6.6f, 1.2f, 0xFF2EC4B6, Paint.Align.CENTER);
         else if (testMode) text(cv, "TEST MODE", COLS / 2f, 6.6f, 1.2f, 0xFFFF9F1C, Paint.Align.CENTER);
+        }
         drawDeck(cv);
+        if (bossIntroT > 0f || letterboxT > 0f) drawBossIntro(cv);   // v2.3-beta25: letterbox + the name card
         if (levelDone) bigTitle(cv, "COURSE CLEAR!", COLS / 2f, rows * 0.36f, 3.2f, 0xFFFFD23F, 0xFF8A4B00);
         // v0.7 overlays (drawn last, screen space)
         if (cardActive) drawCard(cv);
@@ -18699,6 +19072,34 @@ public class GameView extends View {
         if (paused) drawPause(cv);
         if (gearOpen) drawGearPanel(cv);   // v1.2: over the pause menu when opened from it
         if (autoCard) drawAutoCard(cv);    // v2.0: the AUTO results card, topmost in the level
+    }
+
+    /** v2.3-beta25: the gate intro's screen-space layer — letterbox
+     *  bars over the viewport and, from the slam moment, the boss's
+     *  NAME CARD: his name in display type with his epithet under it.
+     *  The bars ease in over the intro's first beat and lift through
+     *  letterboxT after it ends (and after a skip). Drawn over the
+     *  world, under nothing else — the HUD is stood down meanwhile. */
+    void drawBossIntro(Canvas cv) {
+        float full = viewH * 0.085f, barH;
+        if (bossIntroT > 0f) {
+            float el = bossIntroDur - bossIntroT;
+            barH = full * Math.min(1f, el / 0.45f);
+        } else barH = full * Math.max(0f, letterboxT / 0.35f);
+        if (barH > 0.5f) {
+            rectPx(cv, 0, 0, W, barH, 0xFF000000);
+            rectPx(cv, 0, viewH - barH, W, barH + 1, 0xFF000000);
+        }
+        if (bossIntroT > 0f && bossIntroSlammed) {
+            float el = bossIntroDur - bossIntroT;
+            float age = el - introSlamAt();
+            float kick = 1f + 0.35f * Math.max(0f, 1f - age * 2.6f);   // the slam lands big and settles
+            int col = boss.cfg == BOSS_BRAMBLE ? 0xFF7BE382 : boss.cfg == BOSS_VOLT ? 0xFF2EC4B6
+                    : boss.cfg == BOSS_GALE ? 0xFF8FD8FF : boss.cfg == BOSS_FORGE ? 0xFFFF7A2E : 0xFFFFD23F;
+            bigTitle(cv, BOSS_NAME[boss.cfg], COLS / 2f, rows * 0.40f, (boss.cfg == 0 ? 4.4f : 3.9f) * kick, col, 0xFF101018);
+            text(cv, BOSS_EPITHET[boss.cfg], COLS / 2f, rows * 0.40f + 3.4f, 1.35f, 0xFFF2F5FF, Paint.Align.CENTER);
+            text(cv, BOSS_SUB[boss.cfg], COLS / 2f, rows * 0.40f + 5.1f, 0.95f, 0xFFB9C4DE, Paint.Align.CENTER);
+        }
     }
 
     /** v1.1 (BOSS_DESIGN §6.1): the boss HP bar — nine gear-tooth segments
@@ -18763,7 +19164,7 @@ public class GameView extends View {
     /** Belt-and-braces: if the hero is ever off the visible viewport, point at him.
      *  (Mostly the pit-fall case now: he drops below the viewport bottom.) */
     void drawEdgeArrow(Canvas cv) {
-        float hxPx = (hx - camX) * C * PLAY_SCALE, hyPx = (hy - camY) * C * PLAY_SCALE;   // v2.3-beta10: the 1.5x camera mapping
+        float hxPx = (hx - camX) * C * camScale(), hyPx = (hy - camY) * C * camScale();   // v2.3-beta10: the 1.5x camera mapping (v2.3-beta25: the live scale)
         if (hxPx >= 0 && hxPx <= W && hyPx >= 0 && hyPx <= viewH) return;
         float ax = Math.max(C * 1.5f, Math.min(W - C * 1.5f, hxPx));
         float ay = Math.max(C * 6f, Math.min(viewH - C * 2.5f, hyPx));

@@ -351,8 +351,8 @@ if len(CFG) == 5:
           f'v1.4: Brambleback row != §2.1 (HP5, walk 3.0, charge 20, tele 0.8, stun 3.2): {CFG[1]}')
     check(CFG[2] == [6, 5.5, 5.3, 5.3, 4.4, 24, 0.7, 2.8],
           f'v1.4: Voltclaw row != §2.2 (HP6, scuttle 4.4, ram 24, tele 0.7, stun 2.8): {CFG[2]}')
-    check(CFG[3] == [6, 5.5, 5.3, 5.3, 5.5, 24, 0.8, 3.0],
-          f'v1.6: Galehawk row != §2.3 (HP6, patrol 5.5, dive 24, tele 0.8, crash stun 3.0): {CFG[3]}')
+    check(CFG[3] == [6, 5.5, 5.3, 5.3, 5.5, 24, 1.0, 3.0],
+          f'v2.3-beta25: Galehawk row != §2.3 as amended (HP6, patrol 5.5, sweep 24, tele 1.0 — lengthened so the far side can clear, crash stun 3.0): {CFG[3]}')
     check(CFG[4] == [7, 5.5, 5.3, 5.3, 3.8, 26, 0.65, 2.6],
           f'v1.6: Forgemaster row != §2.4 (HP7, walk 3.8, charge 26, tele 0.65, stun 2.6): {CFG[4]}')
     check('boss.hp = boss.maxHp' in SRC and 'bossApplyCfg(pbCfg)' in SRC,
@@ -436,10 +436,10 @@ check('boss.gustT % 9f' in SRC and 'cyc >= 5f && cyc < 8f' in SRC and '(gustIdx 
 check('hvx += boss.windForce * dt' in SRC and 'Math.max(-25f, Math.min(25f, hvx))' in SRC,
       'v1.6: wind must accelerate the hero past the run cap to 25 (§2.3)')
 check('boolean sheltered = guardOn();' in SRC, 'v1.6: Gearbeard\'s guard must anchor against gusts (§2.3)')
-check('boss.yOff > -6.2f' in SRC and 'boss.mastX + 1.5f' in SRC and 'void galeDive' in SRC,
-      'v1.6: the mast clip rule (cross the mast centre low) is missing')
-check('boss.galeCycles >= 3' in SRC and 'boss.st = 12' in SRC,
-      'v1.6: every 3rd dive cycle must land the TAUNT (§2.3)')
+check('(prevCx - mastCx) * (boss.cx() - mastCx) <= 0f' in SRC and 'void galeDive' in SRC and 'case 15:' in SRC,
+      'v2.3-beta25: the mast clip rule (the STOOP levels him at deck height, the horizontal sweep crosses the mast centre -> crash) is missing')
+check('boss.galeCycles >= 3' in SRC and 'boss.st = 14; boss.stT = 2.2f;' in SRC,
+      'v2.3-beta25: every 3rd cycle must land the long WINDED (§2.3 as amended — the GOLD taunt is retired: it punished the natural stomp)')
 # flare (§2.4): cycle 12-(phase-1), 1.6s burn, grates at the third-points,
 # one hit per flare through the hazard path, Charm = vent-family immunity
 check('12f - (forgePhase() - 1)' in SRC and 'boss.flareT = 1.6f' in SRC,
