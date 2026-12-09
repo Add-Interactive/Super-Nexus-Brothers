@@ -13,7 +13,7 @@ SHOULDs, asserted by source inspection in the house style:
   MUST-3  level-code import inflation is capped at 2 MB.
   MUST-4  exit instructions exist (HELP > GAME SYSTEMS + onboarding).
   MUST-5  build.sh fails loudly on a missing keystore (SNB_ALLOW_KEYGEN
-          is the only way back), the version stamp is 2.3-beta25/59, and
+          is the only way back), the version stamp is 2.3-beta26/60, and
           the backed-up keystore matches the live one byte for byte.
   MUST-6  the notification disclosure is on the onboarding card and in
           HELP > GAME SYSTEMS.
@@ -113,9 +113,9 @@ check("MUST-5: build.sh fails loudly on a missing keystore",
       "SNB_ALLOW_KEYGEN" in BSH and "exit 1" in BSH and "Refusing to generate a new key" in BSH)
 check("MUST-5: keygen survives ONLY behind the override",
       BSH.find("keytool -genkeypair") > BSH.find('SNB_ALLOW_KEYGEN'))
-check("BETA: build.sh stamps 2.3-beta25 / code 59",
-      "--version-code 59" in BSH and "--version-name 2.3-beta25" in BSH)
-check("BETA: GameView BUILD_VERSION matches", 'BUILD_VERSION = "2.3-beta25"' in GV)
+check("BETA: build.sh stamps 2.3-beta26 / code 60",
+      "--version-code 60" in BSH and "--version-name 2.3-beta26" in BSH)
+check("BETA: GameView BUILD_VERSION matches", 'BUILD_VERSION = "2.3-beta26"' in GV)
 check("BETA10: play renders at 1.5x behind a vertical camera (render-only)",
       "PLAY_SCALE = 1.5f" in GV and "float camY = 0f;" in GV and "snapCamY()" in GV
       and "cv.scale(camScale(), camScale())" in body(GV, "void drawLevel(Canvas cv)")   # beta25: the live scale — PLAY_SCALE x the fight-frame zoom

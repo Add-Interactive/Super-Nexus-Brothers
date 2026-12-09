@@ -120,6 +120,7 @@ class TubeS:
 ROOMS = {
  1: [('spikes', 20, 16),
      ('plat', 16, GY - 5, 7), ('plat', 24, GY - 10, 7), ('plat', 31, GY - 15, 7), ('plat', 38, GY - 19.5, 10),
+     ('plat', 40, GY - 14, 8),   # v2.3-beta26: the spring bridge — a second way to the top
      ('shard', 27, GY - 10, 2), ('chest', 41, GY - 19.5, 0, G_SOLES), ('spring', 44),
      ('enemy', 47, GY, EK_WALKER, 2),
      ('coin', 18, GY - 6.5), ('coin', 20, GY - 6.5), ('coin', 22, GY - 6.5),
@@ -178,7 +179,7 @@ BOSS_CFG = [
     [9, 8,   7,   7.9, 3.4, 24, 0.7,  3.0],   # 0 KING GEAR
     [5, 5.5, 5.3, 5.3, 3.0, 20, 0.8,  3.2],   # 1 BRAMBLEBACK
     [6, 5.5, 5.3, 5.3, 4.4, 24, 0.7,  2.8],   # 2 VOLTCLAW
-    [6, 5.5, 5.3, 5.3, 5.5, 24, 0.8,  3.0],   # 3 GALEHAWK
+    [6, 5.5, 5.3, 5.3, 5.5, 24, 1.0,  3.0],   # 3 GALEHAWK (v2.3-beta25: telegraph 0.8 -> 1.0)
     [7, 5.5, 5.3, 5.3, 3.8, 26, 0.65, 2.6],   # 4 FORGEMASTER
 ]
 BOSS_KG, BOSS_BRAMBLE, BOSS_VOLT, BOSS_GALE, BOSS_FORGE = range(5)
@@ -749,6 +750,7 @@ class Sim:
         s.brain = brain_factory()
         s.brain.bind(s)
         s.time = 0.0
+        s.introT = 0.0; s.introDur = 0.0; s.introWalk = False   # v2.3-beta25: the gate-intro port
         s.hx, s.hy, s.hvx, s.hvy = 5.0, GY, 0.0, 0.0
         s.prevHy = GY; s.prevHx = 5.0; s.onGround = True; s.standPlat = None
         s.gear = set(gear) if gear else set()   # v2.3-beta14: the run's earned set
@@ -902,10 +904,12 @@ class Sim:
             if sg[0] > afterX + 0.3 and sg[0] < best: best = sg[0]
         return best
     def press_jump(s):
+        if s.introT > 0: return   # v2.3-beta25: input locked during the gate intro
         s.jumpBufT = 0.15; s.jumpHeld = True
     def release_jump(s):
         s.jumpHeld = False
     def press_b(s):
+        if s.introT > 0: return False   # v2.3-beta25: input locked during the gate intro
         if s.try_shell_b(): return True
         if s.fire and not (s.hero == CH_VEX and not s.onGround):   # v2.3: B shoots while fire-powered (Vex keeps his air dash)
             s.shoot_fireball(); return True
@@ -1015,6 +1019,7 @@ class Sim:
         s.hvx = s.hvy = 0.0; s.onGround = True; s.standPlat = None
         s.invT = 1.5; s.clear_pad()
     def hero_hurt(s, fromX, cause):
+        if s.introT > 0: return   # v2.3-beta25: NO DAMAGE during the gate intro
         if s.invT > 0 or s.done: return
         if s.starT > 0: return
         s.drop_carried(s.hx, s.hy)
@@ -1275,7 +1280,13 @@ class Sim:
             b.active = True
             for i in range(3):
                 s.w.solids.append((b.gateX, GY - 3.0 * (i + 1)))
-            b.st = 7; b.stT = 1.0   # ROAR (first-entry length; sim fights are first entries)
+            # v2.3-beta25: the gate intro (startBossIntro port) — the
+            # boss holds his ROAR for the cinema's whole length; sim
+            # fights are first entries, so it is always the FULL intro
+            s.introDur = 4.0 if b.cfg == 0 else 3.3
+            s.introT = s.introDur
+            b.st = 7; b.stT = s.introT + 0.05
+            if b.cfg == BOSS_GALE: b.yOff = -12.2
             s.events.append(('trigger', b.cfg))
 
     def boss_stun(s):
@@ -1311,6 +1322,14 @@ class Sim:
             if b.hp == 3:
                 s.spawn_minion(); b.minionT = 22.0
             s.events.append(('phasebreak', b.hp))
+            return
+        if b.cfg == BOSS_GALE:   # v2.3-beta25: a hit hawk climbs back to his line
+            if b.st == 14 and b.yOff >= 0 and b.stT > 1.6:
+                # the LONG winded (2.2s) pays TWO hits: he stays down
+                # one more beat (invuln gates the second), then rises
+                b.stT = 1.15
+                return
+            b.st = 13
             return
         b.st = 0; b.stT = 1.2; b.yOff = 0.0
     def boss_die(s):
@@ -1387,23 +1406,29 @@ class Sim:
 
     def gale_patrol(s, dt):
         b = s.boss
-        b.yOff = -11.0 + math.sin(s.time * 1.6) * 1.5
+        # v2.3-beta25: baseline -12.2 (the patrol band can no longer
+        # clip a hero standing on the -6.8 platforms); the 3rd cycle
+        # lands the long WINDED instead of the GOLD taunt
+        b.yOff = -12.2 + math.sin(s.time * 1.6) * 1.5
         b.x += b.dir * s.boss_walk_spd() * dt
         if b.x <= b.arenaX0: b.x = b.arenaX0; b.dir = 1
         if b.x >= b.arenaX1: b.x = b.arenaX1; b.dir = -1
         if b.galeCycles >= 3:
-            b.galeCycles = 0; b.st = 12; b.stT = 2.6
-            s.events.append(('taunt', b.cfg))
+            b.galeCycles = 0; b.st = 14; b.stT = 2.2
+            s.events.append(('winded', b.cfg))
             return
-        if b.stT <= 0 and b.yOff <= -9.5 and abs(s.hx - b.cx()) < 17:
+        if b.stT <= 0 and b.yOff <= -11.2 and abs(s.hx - b.cx()) < 17:
             b.teleN += 1; b.st = 1; b.stT = s.boss_tele_t()
     def gale_dive(s, dt):
         b = s.boss
+        # v2.3-beta25: the SWEEP — the STOOP (st 15) already levelled
+        # him at deck height, so the sweep is purely horizontal and
+        # the -6.8 platforms are safe for its whole length; a lane end
+        # lands him WINDED (st 14) — every cycle pays out a window
         prevCx = b.cx()
         b.x += b.dir * s.boss_charge_spd() * dt
-        b.yOff = min(0.0, b.yOff + 30.0 * dt)
         mastCx = b.mastX + 1.5
-        if b.mastX > -100 and b.yOff > -6.2 and prevCx != b.cx() \
+        if b.mastX > -100 and prevCx != b.cx() \
                 and (prevCx - mastCx) * (b.cx() - mastCx) <= 0:
             b.yOff = 0.0
             s.events.append(('crash', b.cfg))
@@ -1413,7 +1438,8 @@ class Sim:
         if (b.dir < 0 and b.x <= b.arenaX0) or (b.dir > 0 and b.x >= b.arenaX1):
             b.x = max(b.arenaX0, min(b.arenaX1, b.x))
             b.galeCycles += 1
-            b.st = 13
+            b.st = 14; b.stT = 1.6
+            s.events.append(('winded', b.cfg))
 
     def update_boss(s, dt):
         b = s.boss
@@ -1500,8 +1526,18 @@ class Sim:
                 b.st = 0; b.stT = 1.2; b.ocT = 14.0
         elif st == 1:   # telegraph
             if b.stT <= 0:
-                b.st = 2; b.dir = -1 if s.hx < b.cx() else 1
-                b.chargesLeft = 2 if (ph >= 2 and b.teleN % 2 == 0) else 1
+                if b.cfg == BOSS_GALE:   # v2.3-beta25: the STOOP comes first
+                    b.st = 15; b.dir = -1 if s.hx < b.cx() else 1
+                else:
+                    b.st = 2; b.dir = -1 if s.hx < b.cx() else 1
+                    b.chargesLeft = 2 if (ph >= 2 and b.teleN % 2 == 0) else 1
+        elif st == 15:   # v2.3-beta25 GALEHAWK STOOP: falls STRAIGHT at his telegraph x (no drift — drift pre-crossed the mast and disarmed the crash), then the sweep
+            b.yOff = min(0.0, b.yOff + 34.0 * dt)
+            if b.yOff >= 0: b.st = 2
+        elif st == 14:   # v2.3-beta25 GALEHAWK WINDED (the cycle's clean window)
+            if b.yOff < 0:
+                b.yOff = min(0.0, b.yOff + 26.0 * dt); b.stT = 2.2
+            if b.stT <= 0 and b.yOff >= 0: b.st = 13
         elif st == 2:   # CHARGE / DIVE
             if b.cfg == BOSS_GALE:
                 s.gale_dive(dt)
@@ -1562,8 +1598,8 @@ class Sim:
             if b.stT <= 0 and b.yOff >= 0: b.st = 13
         elif st == 13:   # GALEHAWK RISE
             b.yOff -= 16.0 * dt
-            if b.yOff <= -11.0:
-                b.yOff = -11.0; b.st = 0; b.stT = 0.9
+            if b.yOff <= -12.2:
+                b.yOff = -12.2; b.st = 0; b.stT = 1.4   # v2.3-beta25: baseline -12.2 + the 1.4s recovery beat
 
     def update_boss_shots(s, dt):
         b = s.boss
@@ -1599,6 +1635,7 @@ class Sim:
         b = s.boss
         if b is None or not b.active or b.dead or s.done: return
         if b.st in (7, 8): return
+        if b.st == 13: return   # v2.3-beta25: Galehawk's RISE is inert (the converted window's bounce must not be answered)
         if b.st == 5 and b.slamPh != 1: return
         bTop = b.top() + b.yOff; bFeet = GY + b.yOff
         hw = 1.2 if s.big else 0.95
@@ -1608,10 +1645,26 @@ class Sim:
         if s.dashT > 0: return
         if s.starT > 0: return
         coreOpen = b.st in (3, 6) or (b.st == 5 and b.slamPh == 1)
+        # v2.3-beta25 HIT PRIORITY (checkBossContact port): inside a
+        # FLARED window the boss can NEVER deal contact damage — a
+        # stomp lands as before, any other overlap shoves the hero out
+        # instead of trading. Galehawk's WINDED goes further: contact
+        # itself is the hit.
+        window = coreOpen or (b.cfg == BOSS_GALE and b.st == 14)
+        if window:
+            if b.cfg == BOSS_GALE and b.st == 14:
+                if b.invulnT <= 0: s.boss_hit(False)
+                elif s.hvy > -12.0: s.hvy = -12.0; s.onGround = False
+                return
+            if stomp:
+                if b.invulnT <= 0: s.boss_hit(False)
+                else: s.hvy = -12.0
+                return
+            if s.hx + 1 < b.cx(): s.hx = b.x - 2.05
+            else: s.hx = b.x + b.bodyW + 0.05
+            return
         if stomp:
-            if coreOpen and b.invulnT <= 0: s.boss_hit(False)
-            elif coreOpen: s.hvy = -12.0
-            elif s.guard_on(): s.invT = max(s.invT, 0.35)
+            if s.guard_on(): s.invT = max(s.invT, 0.35)
             else:
                 h0 = s.hearts; s.hero_hurt(b.cx(), 'enemy')
                 if s.hearts < h0: s.bossContactHits += 1
@@ -1667,6 +1720,7 @@ class Sim:
             fr = 115.0 * dt
             if abs(s.hvx) <= fr: s.hvx = 0.0
             else: s.hvx -= math.copysign(fr, s.hvx)
+        if s.introWalk: s.hvx = max(-5.0, min(5.0, s.hvx))   # v2.3-beta25: the walk-in is a WALK (after the accel/friction pair, never inside it)
         if s.standPlat is not None and s.onGround:
             s.hx += s.standPlat.prevDx; s.hy += s.standPlat.prevDy
             if s.standPlat.dyn == 3: s.hx += s.standPlat.convDir * 5.5 * dt
@@ -1889,6 +1943,21 @@ class Sim:
         s.prevHx = s.hx   # v2.3-beta6: the flag gate sweeps prevHx -> hx (crossing, not contact)
         s.brain.think(dt)
         if s.done: return
+        # v2.3-beta25: the gate intro is a WAIT STATE (updateLevel port):
+        # the brain's pads are wiped, the hero walks in at the slowed
+        # pace during the last beat, and hero_hurt is frozen (below)
+        s.introWalk = False
+        if s.introT > 0:
+            s.introT -= dt
+            s.clear_pad()
+            if s.boss is not None and s.introT < 1.15:
+                s.introWalk = True
+                mark = s.boss.arenaX0 + 2.0
+                hcx = s.hx + 1.3
+                if hcx < mark - 0.5: s.padR = True
+                elif hcx > mark + 0.5: s.padL = True
+                if (s.padL or s.padR) and s.onGround and abs(s.hvx) < 0.4 and s.introT < 1.05:
+                    s.jumpBufT = 0.15; s.jumpHeld = True
         s.time += dt
         if s.invT > 0: s.invT -= dt
         if s.starT > 0: s.starT -= dt
@@ -2019,6 +2088,170 @@ class BrainBase:
         g = s.g
         return any(abs(hs - x) < 4.5 for hs in g.hurtSpots)
 
+    def boss_floor_shell(s, g):
+        # the shared floor-shell lookup (BrainNew's helper, hoisted to
+        # the base in beta25 — the shared Galehawk drive reads it too)
+        for e in g.w.enemies:
+            if e.state == 1 and abs(e.surfY - GY) < 2: return e
+        return None
+
+    def boss_perch_shell(s, g):
+        """v2.3-beta5: a still shell ON the perch the hero stands on AND
+        inside try_shell_b's pickup reach — the mirror of Java's
+        aiBossPerchShell. The Voltclaw st-3 branch used to press B at
+        any shell merely listed on the perch; the pickup no-ops when
+        the shell is out of reach and the branch had already claimed
+        the tick, freezing the hero for the whole stun."""
+        if g.standPlat is None: return None
+        for e in g.w.enemies:
+            if e.state != 1: continue
+            if abs(e.surfY - g.standPlat.y) >= 0.6: continue
+            if not (g.standPlat.x - 1 < e.x < g.standPlat.x + g.standPlat.w): continue
+            if abs((e.x + 2.2) - g.hx) < 4.4 and abs(e.surfY - g.hy) < 3.4: return e
+        return None
+
+    def gale_plat(s, g, hcx):
+        # the sweep-proof platform nearest the hero (the authored
+        # pair rides at GY-6.8) — aiGalePlat port
+        best = None
+        for pl in g.w.plats:
+            if pl.dyn != 0 or pl.ghost: continue
+            if abs(pl.y - (GY - 6.8)) > 1.5: continue
+            pc = pl.x + pl.w / 2
+            if abs(pc - hcx) > 7.5: continue
+            if best is None or abs(pc - hcx) < abs(best.x + best.w / 2 - hcx): best = pl
+        return best
+
+    # v2.3-beta25: GALEHAWK'S REAL PLAYS (aiBossDriveGale port — the
+    # bait post across the mast, hold for the crash, convert the
+    # WINDED, renew shells from the deck turtle, guard the gusts).
+    # Shared by both brains: the game has exactly one Galehawk drive
+    # now (the beta7 legacy routing is retired with its fight).
+    def decide_boss_gale(s):
+        g = s.g; b = g.boss
+        goR = goL = jump = guard = False
+        full = True
+        bcx = b.cx(); hcx = g.hx + 1.3
+        mastCx = b.mastX + 1.5
+        window = b.st == 3 or b.st == 14
+        post = mastCx + 4.5 if bcx < mastCx else mastCx - 4.5
+        if not g.onGround:
+            if b.invulnT > 0.35 and b.st == 14: tgt = bcx   # he stayed down (long winded): stay over him — contact only bounces while he flashes
+            elif b.invulnT > 0.35: tgt = hcx + (8.0 if hcx >= bcx else -8.0)   # just hit him: clear straight away (the plat-level bounce arcs through his patrol band)
+            elif not window and g.hvy > 3:
+                # falling with the deck turtle under the arc: land ON it, not beside it
+                tgt = post
+                for e in g.w.enemies:
+                    if e.kind == EK_WALKER and e.state == 0 and abs(e.x + 2.2 - hcx) < 2.4 and e.surfY > g.hy - 4:
+                        tgt = e.x + 2.2; break
+            else: tgt = bcx if window else post
+            if abs(tgt - hcx) > 1.2: goR = tgt > hcx; goL = not goR
+            g.padL = goL; g.padR = goR and not goL; g.padD = False
+            if s.holdFull and g.hvy > 3: g.release_jump()
+            return
+        # the deck turtle is a contact hazard in every beat: stomp it
+        # when it walks into the hero's ground (never mid-stoop; in a
+        # window the stomp doubles as the conversion hop, tighter reach)
+        if b.st != 15 and (g.standPlat is None or g.standPlat.y > GY - 1):
+            reach = 2.8 if window else 3.6
+            for e in g.w.enemies:
+                if e.kind == EK_WALKER and e.state == 0 and abs(e.surfY - GY) < 2 \
+                        and abs(e.x + 2.2 - hcx) < reach:
+                    jump = True; break
+            if jump:
+                g.padL = False; g.padR = False; g.padD = False
+                g.press_jump(); s.holdFull = full
+                return
+        if window:
+            if g.carrying is not None:
+                d = bcx - hcx
+                if abs(d) > 7: goR = d > 0; goL = d < 0
+                else:
+                    g.hFace = d > 0; g.press_b()
+            elif b.invulnT > 0.35 and b.st == 14:
+                d = bcx - hcx   # he stayed down (the long winded pays two): stay on him for the second
+                if abs(d) > 2.6: goR = d > 0; goL = d < 0
+            elif b.invulnT > 0.35:
+                d = post - hcx
+                if abs(d) > 1.3: goR = d > 0; goL = d < 0
+            elif (hcx - mastCx) * (bcx - mastCx) < 0 and abs(hcx - mastCx) < 5.5 \
+                    and g.standPlat is None:
+                # he is down ACROSS THE MAST and the hero is in the
+                # mast's jump shadow (a hop from here bonks the mast's
+                # upper blocks): back out to a launch point first
+                launch = mastCx + (5.5 if hcx > mastCx else -5.5)
+                d = launch - hcx
+                if abs(d) > 1.2: goR = d > 0; goL = d < 0
+            else:
+                d = bcx - hcx
+                if abs(d) > 2.2: goR = d > 0; goL = d < 0
+                if abs(d) < 6.5: jump = True
+        elif b.st == 2:
+            across = (hcx - mastCx) * (bcx - mastCx) < 0
+            onPlat = g.standPlat is not None and abs(g.standPlat.y - (GY - 6.8)) < 1.5
+            if not across and not onPlat:
+                pl = s.gale_plat(g, hcx)
+                if pl is not None and abs(pl.x + pl.w / 2 - hcx) < 5:
+                    d = (pl.x + pl.w / 2) - hcx
+                    if abs(d) > 1.2: goR = d > 0; goL = d < 0
+                    if abs(d) < 2.8: jump = True
+                else:
+                    d = hcx - bcx
+                    goR = d > 0; goL = d < 0
+                    if abs(d) < 9: jump = True
+        elif b.st == 15:
+            under = (b.x - 1.5 < hcx < b.x + b.bodyW + 1.5)
+            across = (hcx - mastCx) * (bcx - mastCx) < 0
+            if under:
+                goR = hcx >= bcx; goL = not goR
+            elif not across:
+                pl = s.gale_plat(g, hcx)
+                if pl is not None:
+                    if g.standPlat is not pl:
+                        d = (pl.x + pl.w / 2) - hcx
+                        if abs(d) > 1.2: goR = d > 0; goL = d < 0
+                        if abs(d) < 3.4: jump = True
+                else:
+                    d = mastCx - hcx
+                    if abs(d) > 1.0: goR = d > 0; goL = d < 0
+                    if abs(d) < 3.4: jump = True
+        elif b.st == 1 and (b.x - 1.5 < hcx < b.x + b.bodyW + 1.5):
+            # telegraphing with his body over the hero: step out from
+            # under the coming stoop, away from his centre
+            goR = hcx >= bcx; goL = not goR
+        else:
+            psh = s.boss_perch_shell(g)
+            if g.carrying is None and psh is not None and b.st == 0:
+                g.hFace = bcx > hcx; g.press_b()
+                g.padL = False; g.padR = False; g.padD = False
+                return
+            sh = s.boss_floor_shell(g)
+            if g.carrying is None and sh is not None and sh.state == 1 and b.st == 0 \
+                    and abs(sh.x + 2.2 - hcx) < 9:
+                d = (sh.x + 2.2) - hcx
+                if abs(d) > 1.1: goR = d > 0; goL = d < 0
+                else:
+                    g.hFace = bcx > hcx; g.press_b()
+            elif b.st == 0 and g.carrying is None and s.gale_plat(g, post) is not None:
+                # wait out the patrol on the platform beside the post:
+                # the turtle can't reach it, the patrol band passes over
+                pl = s.gale_plat(g, post)
+                if g.standPlat is not pl:
+                    d = (pl.x + pl.w / 2) - hcx
+                    if abs(d) > 1.2: goR = d > 0; goL = d < 0
+                    if abs(d) < 3.2: jump = True
+            else:
+                d = post - hcx
+                if abs(d) > 1.3: goR = d > 0; goL = d < 0
+                for e in g.w.enemies:
+                    if e.kind == EK_WALKER and e.state == 0 and abs(e.surfY - GY) < 2 \
+                            and abs(e.x + 2.2 - hcx) < 4.5 and abs(e.x + 2.2 - post) < abs(hcx - post):
+                        jump = True; break
+            if b.windForce != 0 and g.hero == CH_GEAR:
+                goR = goL = False; guard = True; jump = False
+        g.padL = goL; g.padR = goR and not goL; g.padD = guard
+        if jump: g.press_jump(); s.holdFull = full
+
 # ---------------- OLD BRAIN (v0.5-v2.0 aiDecide, ported as-is) ----------------
 class BrainOld(BrainBase):
     def decide(s):
@@ -2111,6 +2344,8 @@ class BrainOld(BrainBase):
     # charge — with per-boss rules only where v1.4/v1.6 bolted them on.
     def decide_boss(s):
         g = s.g; b = g.boss
+        if b.cfg == BOSS_GALE:
+            return s.decide_boss_gale()   # v2.3-beta25: one Galehawk drive (see BrainBase)
         goR = goL = jump = guard = False
         full = True
         bcx = b.cx()
@@ -2253,6 +2488,12 @@ AI_BUDGET = {           # planning ranges (verify_ai budgets): a gap wider than
 }
 
 class BrainNew(BrainBase):
+    # v2.3-beta26: RUN MEMORY — class state on purpose: a fresh brain
+    # is built per attempt, so what must survive an attempt boundary
+    # inside a run lives here. run_campaign clears it at entry (the
+    # Java startAuto / startAutoCourse clears); prefs never see it.
+    RUN_BAN = set()
+    RUN_FAILS = {}
     def __init__(s, legacy=False):
         super().__init__()
         s.landX = None      # planned landing x (gap far edge / past an enemy)
@@ -2288,6 +2529,18 @@ class BrainNew(BrainBase):
         s.tubeMemo = []                       # (tube, expiry) rides, pair-wide
         s.roomT = 0.0; s.roomExpired = False; s.roomWasIn = False
         s.mountT = 0.0   # vault-mount hop in flight: steering stays neutral
+        # v2.3-beta26: the ROOM PLANNER state (GameView aiPlan* mirror).
+        # Per-attempt (a fresh brain per attempt): the plan itself.
+        s.pNodes = []        # [x0, x1, topY, springX|-1] per node
+        s.pNodePlat = []     # the Plat behind a node (None = floor)
+        s.planPath = []      # node indices, hero's node first
+        s.planStep = 0
+        s.planGoal = None    # the goal object (or detour Plat) served
+        s.planForDetour = False
+        s.planTx = 0.0; s.planTy = 0.0
+        s.planEdgeT = 0.0
+        s.planFails = 0
+        s.planBanEdges = []  # "a>b" edges banned for this goal
 
     def block_threat(s, x0, x1, refY=None):
         """A Nexus block whose bump span intersects [x0, x1] at the
@@ -2379,6 +2632,7 @@ class BrainNew(BrainBase):
     def goal_ban_now(s):
         if s.goalObj is not None and not any(b is s.goalObj for b in s.goalBan):
             s.goalBan.append(s.goalObj)
+        if s.planGoal is not None and s.planGoal is s.goalObj: s.plan_clear()   # v2.3-beta26
         s.goal_clear()
     def tube_memo_live(s, t):
         g = s.g
@@ -2388,7 +2642,7 @@ class BrainNew(BrainBase):
         g = s.g
         heroCx = g.hx + 1.3
         if g.in_room and not s.roomWasIn: s.roomT = 50.0; s.roomExpired = False
-        if not g.in_room and s.roomWasIn: s.roomT = 0.0
+        if not g.in_room and s.roomWasIn: s.roomT = 0.0; s.plan_clear()   # v2.3-beta26: leaving retires the plan
         s.roomWasIn = g.in_room
         if s.goalKind is not None:
             done = False
@@ -2411,13 +2665,21 @@ class BrainNew(BrainBase):
                 s.goal_ban_now()
             else:
                 s.goalT -= 0.1
-                if s.goalT <= 0: s.goal_ban_now()
+                if s.goalT <= 0:
+                    # v2.3-beta26: a room prize that burned its budget is
+                    # an execution failure in the run memory
+                    if g.in_room and s.goalKind in ('chest', 'shard'):
+                        s.run_note_fail(s.goal_key(s.goalKind, s.goalX, s.goalY), False)
+                    s.goal_ban_now()
         if s.mountT > 0: s.mountT -= 0.1
         if g.in_room and s.roomT > 0:
             s.roomT -= 0.1
             if s.roomT <= 0 and not s.roomExpired:
                 s.roomExpired = True
-                if s.goalKind is not None and s.goalKind != 'exit': s.goal_ban_now()
+                if s.goalKind is not None and s.goalKind != 'exit':
+                    if s.goalKind in ('chest', 'shard'):
+                        s.run_note_fail(s.goal_key(s.goalKind, s.goalX, s.goalY), False)   # v2.3-beta26
+                    s.goal_ban_now()
         if s.goalKind is None and g.onGround: s.explore_select(heroCx)
         if s.goalKind is not None:
             s.waitWit = abs(s.goalX - heroCx) + abs(s.goalY - g.hy)
@@ -2427,18 +2689,40 @@ class BrainNew(BrainBase):
             # (the sim ports no arena wave machine: L14/L18 rooms are
             # quiet, so no arena suppression is needed here)
             if not s.roomExpired:
-                bestC = None; bd = 1e9
-                for c in g.w.chests:
-                    if c.opened or c.x < g.room_x0 or any(b is c for b in s.goalBan): continue
-                    d = abs((c.x + 1.7) - heroCx)
-                    if d < bd: bd = d; bestC = c
+                # v2.3-beta26: a room prize is only selected when the
+                # planner can route to it FROM HERE and the run memory
+                # hasn't retired it; an unroutable prize is retired for
+                # the whole run the moment the graph proves it.
+                bestC = None
+                for _pass in range(8):
+                    if bestC is not None: break
+                    cand = None; bd = 1e9
+                    for c in g.w.chests:
+                        if c.opened or c.x < g.room_x0 or any(b is c for b in s.goalBan): continue
+                        if s.run_banned(s.goal_key('chest', c.x + 1.7, c.y)): continue
+                        d = abs((c.x + 1.7) - heroCx)
+                        if d < bd: bd = d; cand = c
+                    if cand is None: break
+                    if s.plan_reachable(cand.x + 1.7, cand.y): bestC = cand
+                    else:
+                        s.run_note_fail(s.goal_key('chest', cand.x + 1.7, cand.y), True)
+                        s.goalBan.append(cand)
                 if bestC is not None:
                     s.set_goal('chest', bestC, bestC.x + 1.7, bestC.y, 20.0); return
-                bestS = None; bd = 1e9
-                for sh in g.w.shards:
-                    if sh.got or sh.x < g.room_x0 or any(b is sh for b in s.goalBan): continue
-                    d = abs((sh.x + 1) - heroCx)
-                    if d < bd: bd = d; bestS = sh
+                bestS = None
+                for _pass in range(8):
+                    if bestS is not None: break
+                    cand = None; bd = 1e9
+                    for sh in g.w.shards:
+                        if sh.got or sh.x < g.room_x0 or any(b is sh for b in s.goalBan): continue
+                        if s.run_banned(s.goal_key('shard', sh.x + 1, sh.y)): continue
+                        d = abs((sh.x + 1) - heroCx)
+                        if d < bd: bd = d; cand = sh
+                    if cand is None: break
+                    if s.plan_reachable(cand.x + 1, cand.y): bestS = cand
+                    else:
+                        s.run_note_fail(s.goal_key('shard', cand.x + 1, cand.y), True)
+                        s.goalBan.append(cand)
                 if bestS is not None:
                     s.set_goal('shard', bestS, bestS.x + 1, bestS.y, 15.0); return
                 if s.detourPlat is not None: return
@@ -2510,6 +2794,205 @@ class BrainNew(BrainBase):
             t = s.goalObj
             if t.world or t.pair is None or t.veiled or g.tube_cd > 0: return False
             g.claim_tube(t); return True
+        return False
+
+    # ================= v2.3-beta26: the ROOM PLANNER (Java mirror) ====
+    def plan_clear(s):
+        s.planGoal = None; s.planForDetour = False
+        s.planPath = []; s.planStep = 0; s.planEdgeT = 0.0
+    def plan_rise_max(s):
+        # Nando's graph budget is his SINGLE jump (8.3): a double-jump
+        # edge would need the gate/pit machinery to spend the second
+        # jump — the staircase's multi-hop routes are the honest path.
+        r = 8.3 if s.g.hero == 0 else 6.2
+        if G_SOLES in s.g.gear: r *= 1.06   # the guard's own Soles modifier
+        return r
+    def plan_range_max(s):
+        return {0: 8.0, 1: 14.0, 4: 12.0}.get(s.g.hero, 6.0)
+    def plan_build_graph(s):
+        g = s.g
+        s.pNodes = []; s.pNodePlat = []
+        x0, x1 = g.room_x0, g.room_x0 + 54.0
+        spans = []
+        for sg in g.w.segs:
+            a, b = max(sg[0], x0), min(sg[1], x1)
+            if b - a > 0.5: spans.append([a, b])
+        for hz in g.w.hazards:
+            if hz.kind != 0 or abs(hz.y - GY) > 1.2: continue
+            if hz.x + hz.w < x0 or hz.x > x1: continue
+            out = []
+            for sp in spans:
+                if hz.x + hz.w <= sp[0] or hz.x >= sp[1]: out.append(sp); continue
+                if hz.x > sp[0]: out.append([sp[0], hz.x])
+                if hz.x + hz.w < sp[1]: out.append([hz.x + hz.w, sp[1]])
+            spans = out
+        for sp in spans:
+            if sp[1] - sp[0] < 1.5: continue
+            s.pNodes.append([sp[0], sp[1], GY, -1.0]); s.pNodePlat.append(None)
+        for pl in g.w.plats:
+            if pl.dyn != 0 or pl.ghost or pl.cracked or pl.broken: continue
+            if pl.x < x0 - 0.5 or pl.x > x1 - 0.5: continue
+            if pl.w >= 53: continue   # the room shell's ceiling
+            s.pNodes.append([pl.x, pl.x + pl.w, pl.y, -1.0]); s.pNodePlat.append(pl)
+        for (spx, spy) in g.w.springs:
+            if spx < x0 or spx > x1: continue
+            for i, nd in enumerate(s.pNodes):
+                if nd[0] - 0.5 <= spx <= nd[1] + 0.5 and abs(nd[2] - spy) <= 1.5:
+                    nd[3] = spx; break
+    def plan_edge(s, a, b):
+        if a == b: return 0
+        if ('%d>%d' % (a, b)) in s.planBanEdges: return 0
+        A = s.pNodes[a]; B = s.pNodes[b]
+        rise = A[2] - B[2]
+        gap = max(0.0, max(B[0] - A[1], A[0] - B[1]))
+        if A[3] >= 0:
+            spx = A[3]
+            # the vault-mount's own proven envelope: the target's LEFT
+            # edge within [sp.x - 4, sp.x + 21], top inside the bounce
+            if A[2] - 16.2 <= B[2] <= A[2] - 5 and spx - 4 <= B[0] <= spx + 21: return 3
+        if rise <= 0.4 and gap <= 7: return 1
+        rng = s.plan_range_max() - max(0.0, rise - 4) * 0.5
+        if 0.4 < rise <= s.plan_rise_max() and gap <= rng: return 2
+        return 0
+    def plan_serves(s, n, tx, ty):
+        N = s.pNodes[n]
+        if tx < N[0] - 1.6 or tx > N[1] + 1.6: return False
+        return abs(ty - N[2]) < 2.6 or abs(ty - (N[2] - 1.4)) < 2.2
+    def plan_hero_node(s):
+        g = s.g
+        if g.standPlat is not None:
+            for i, pl in enumerate(s.pNodePlat):
+                if pl is g.standPlat: return i
+            return -1
+        if not g.onGround: return -1
+        cx = g.hx + 1.3
+        best = -1; bd = 1e18
+        for i, N in enumerate(s.pNodes):
+            if s.pNodePlat[i] is not None: continue
+            if N[0] - 0.5 <= cx <= N[1] + 0.5: return i
+            d = abs((N[0] + N[1]) / 2 - cx)
+            if d < bd: bd = d; best = i
+        return best
+    def plan_find(s, tx, ty):
+        from collections import deque
+        s.plan_build_graph()
+        start = s.plan_hero_node()
+        if start < 0: return None
+        n = len(s.pNodes)
+        prev = [-2] * n; prev[start] = -1
+        q = deque([start]); found = -1
+        while q:
+            a = q.popleft()
+            if s.plan_serves(a, tx, ty): found = a; break
+            for b in range(n):
+                if prev[b] == -2 and s.plan_edge(a, b) != 0:
+                    prev[b] = a; q.append(b)
+        if found < 0: return None
+        path = []
+        c = found
+        while c != -1: path.append(c); c = prev[c]
+        path.reverse()
+        return path
+    def plan_reachable(s, tx, ty): return s.plan_find(tx, ty) is not None
+    def plan_start(s, goal, for_detour, tx, ty, replan):
+        path = s.plan_find(tx, ty)
+        if path is None: return False
+        if not replan: s.planBanEdges = []; s.planFails = 0
+        s.planPath = path
+        s.planStep = 1 if len(path) > 1 else 0
+        s.planGoal = goal; s.planForDetour = for_detour
+        s.planTx = tx; s.planTy = ty; s.planEdgeT = 0.0
+        return True
+    def goal_key(s, kind, x, y):
+        return '%d:%s:%d:%d' % (s.g.idx, kind, round(x * 2), round(y * 2))
+    def run_note_fail(s, key, proof):
+        if proof: BrainNew.RUN_BAN.add(key); return
+        n = BrainNew.RUN_FAILS.get(key, 0) + 1
+        BrainNew.RUN_FAILS[key] = n
+        if n >= 2: BrainNew.RUN_BAN.add(key)
+    def run_banned(s, key): return key in BrainNew.RUN_BAN
+    def plan_fail_goal(s):
+        if s.planForDetour:
+            pl = s.planGoal
+            if pl is not None:
+                if not any(b is pl for b in s.detourBan): s.detourBan.append(pl)
+                s.run_note_fail(s.goal_key('P', pl.x + pl.w / 2, pl.y), False)
+            if s.detourPlat is s.planGoal: s.detourPlat = None; s.detourPw = None
+            s.plan_clear()
+        else:
+            if s.goalObj is not None and s.goalObj is s.planGoal:
+                s.run_note_fail(s.goal_key(s.goalKind, s.goalX, s.goalY), False)
+                s.goal_ban_now()
+            s.plan_clear()
+    def plan_drive(s):
+        """Drive the active plan one think tick. Returns
+        (goR, goL, jump, full, hold) when the plan produced the tick's
+        steering, else None (no plan / airborne / just completed)."""
+        g = s.g
+        if s.planGoal is None or not s.planPath: return None
+        cur = s.plan_hero_node()
+        if cur < 0: return None   # airborne: the air branch steers
+        if cur == s.planPath[-1]: s.plan_clear(); return None   # arrived
+        if s.planStep >= len(s.planPath) or s.planPath[s.planStep - 1] != cur:
+            if not s.plan_start(s.planGoal, s.planForDetour, s.planTx, s.planTy, True):
+                s.plan_fail_goal(); return (False, False, False, True, False)
+            if len(s.planPath) <= 1: s.plan_clear(); return None
+            cur = s.planPath[0]
+        src = s.planPath[s.planStep - 1]; dst = s.planPath[s.planStep]
+        s.planEdgeT += 0.1
+        if s.planEdgeT > 4.5:
+            s.planBanEdges.append('%d>%d' % (src, dst))
+            s.planFails += 1
+            s.planEdgeT = 0.0
+            if s.planFails >= 2: s.plan_fail_goal(); return (False, False, False, True, False)
+            if not s.plan_start(s.planGoal, s.planForDetour, s.planTx, s.planTy, True):
+                s.plan_fail_goal()
+            return (False, False, False, True, False)
+        kind = s.plan_edge(src, dst)
+        A = s.pNodes[src]; B = s.pNodes[dst]
+        heroCx = g.hx + 1.3; dstCx = (B[0] + B[1]) / 2
+        goR = goL = jump = hold = False; full = True
+        if kind == 3:
+            spx = A[3]
+            if abs(g.hx - spx) <= 1.0: jump = True; full = False; s.mountT = 0.9
+            elif g.hx < spx - 1.0: goR = True
+            else: goL = True
+        elif kind == 2:
+            rise = A[2] - B[2]
+            if B[0] < A[1] and B[1] > A[0]:
+                # overlapping spans: the target rides (partly) above
+                # this surface — hop from under its centre
+                if abs(heroCx - dstCx) > 1.5:
+                    if dstCx > heroCx: goR = True
+                    else: goL = True
+                else: jump = True; full = rise > 3.4; s.landX = dstCx
+            elif dstCx > heroCx:
+                if g.hx >= A[1] - 3.0: jump = True; full = rise > 3.4; s.landX = dstCx
+                else: goR = True
+            else:
+                if g.hx <= A[0] + 0.4: jump = True; full = rise > 3.4; s.landX = dstCx
+                else: goL = True
+        else:
+            if dstCx > heroCx + 0.9: goR = True
+            elif dstCx < heroCx - 0.9: goL = True
+            s.landX = dstCx
+        return (goR, goL, jump, full, hold)
+    def plat_hostile(s, pl):
+        """The hostile half of detour_safe: a patrol walking the ledge,
+        spikes on it, a saw sweeping it."""
+        g = s.g
+        for e in g.w.enemies:
+            if e.state in (1, 5, 7, 8): continue
+            ef = e.feetY(g.time)
+            if abs(ef - pl.y) < 1.6 and e.minX < pl.x + pl.w and e.maxX + 4.4 > pl.x:
+                return True
+        for hz in g.w.hazards:
+            if hz.kind == 0 and abs(hz.y - pl.y) <= 1.6 and hz.x + hz.w > pl.x and hz.x < pl.x + pl.w:
+                return True
+            if hz.kind == 2:
+                scx = g.saw_center_x(hz)
+                if abs((hz.y - 1.45) - (pl.y - 2.2)) < 3.0 and pl.x - 3 < scx < pl.x + pl.w + 3:
+                    return True
         return False
 
     def decide(s):
@@ -2887,7 +3370,29 @@ class BrainNew(BrainBase):
             # safely — and leaves anything guarded or over a pit. Ground
             # coins are collected by walking the route (physics does it).
             if not jump and not hold:
-                if s.detourPlat is not None:
+                planDrove = False
+                if g.in_room and s.planForDetour:
+                    if s.detourPlat is not None and s.planGoal is s.detourPlat \
+                            and (s.goalKind is None or s.goalPlat is s.detourPlat):
+                        # v2.3-beta26: the planner drives the approach —
+                        # the detour's own clock is superseded by the
+                        # plan's edge budgets while it drives. One plan
+                        # slot, one driver: a detour only drives when no
+                        # goal owns the brain, or when it IS the goal's
+                        # own ledge hand-off.
+                        out = s.plan_drive()
+                        if out is not None:
+                            planDrove = True
+                            goR, goL, jump, full, hold = out
+                        # a plan that completed this tick falls through
+                        # to the detour execution on the right surface
+                    elif s.goalKind is not None:
+                        # a goal owns the brain: the detour yields (it
+                        # can re-acquire once the goal completes)
+                        s.detourPlat = None; s.detourPw = None; s.plan_clear()
+                    else:
+                        s.plan_clear()   # stale plan (its ledge went away)
+                if not planDrove and s.detourPlat is not None:
                     s.detourT -= 0.1
                     pl = s.detourPlat
                     if s.detourPw is not None and s.detourPw[3]:
@@ -2938,7 +3443,10 @@ class BrainNew(BrainBase):
                                    for (sx, sy) in g.w.springs):
                                 continue
                             jump = True; full = False; break
-                if s.detourPlat is None and not jump and (foe is None or foeD >= 10.0):
+                if s.detourPlat is None and not jump and (foe is None or foeD >= 10.0) \
+                        and not (g.in_room and s.goalKind is not None):
+                    # (v2.3-beta26: in a room, no detour is acquired under
+                    # an active goal — one plan slot)
                     # acquire: a power-up on a safe ledge first (a Heart
                     # Capsule at low hearts earns a wider search), then a
                     # coin cluster (2+ coins riding one ledge)
@@ -2947,15 +3455,18 @@ class BrainNew(BrainBase):
                         if pw[3] or pw[2] >= GY - 0.6: continue
                         d = pw[1] - heroCx
                         rng = 22.0 if (pw[0] == PW_HEART and g.hearts < 3) else 15.0
-                        if d < -2.0 or d > rng: continue
+                        if g.in_room:
+                            if abs(d) > 60.0: continue   # v2.3-beta26: the whole strip is in reach of a plan
+                        elif d < -2.0 or d > rng: continue
                         pl = None
                         for p2 in g.w.plats:
                             if abs(p2.y - pw[2]) < 0.8 and p2.x - 1 < pw[1] < p2.x + p2.w + 1:
                                 pl = p2; break
                         if pl is not None and pl not in s.detourBan \
                                 and not s.in_ban_zone(pl.x + pl.w / 2) \
-                                and s.detour_safe(pl) and (best is None or d < best[0]):
-                            best = (d, pl, pw)
+                                and (not s.plat_hostile(pl) if g.in_room else s.detour_safe(pl)) \
+                                and (best is None or abs(d) < best[0]):
+                            best = (abs(d), pl, pw)
                     if best is None:
                         for pl in g.w.plats:
                             if pl.dyn != 0 or pl.ghost or pl.cracked: continue
@@ -2966,8 +3477,22 @@ class BrainNew(BrainBase):
                                         and pl.x - 1 < c[0] < pl.x + pl.w + 1: n += 1
                             if n < 2: continue
                             d = (pl.x + pl.w / 2) - heroCx
-                            if -2.0 < d < 15.0 and s.detour_safe(pl):
+                            # v2.3-beta26: in a room, the plan (checked
+                            # below) is the reachability proof, not the
+                            # single-hop safety test
+                            if g.in_room:
+                                if abs(d) <= 60.0 and not s.plat_hostile(pl):
+                                    best = (d, pl, None); break
+                            elif -2.0 < d < 15.0 and s.detour_safe(pl):
                                 best = (d, pl, None); break
+                    if best is not None and g.in_room and g.standPlat is not best[1]:
+                        # v2.3-beta26: in a room a ledge is only chased
+                        # along a PLANNED route — no plan, no chase; a
+                        # run-banned ledge is never re-chased this run
+                        pl = best[1]
+                        if s.run_banned(s.goal_key('P', pl.x + pl.w / 2, pl.y)) \
+                                or not s.plan_start(pl, True, pl.x + pl.w / 2, pl.y, False):
+                            best = None
                     if best is not None:
                         s.detourPlat = best[1]; s.detourPw = best[2]; s.detourT = 6.0
             # ---------- RECOVERY: hop, back up for a run-up, then charge ----------
@@ -2988,7 +3513,24 @@ class BrainNew(BrainBase):
                 if s.goalKind in ('chest', 'door', 'exit', 'tube'):
                     if abs(gdx) <= 1.61 and abs(g.hy - s.goalY) < 2.6 and s.claim_goal():
                         goR = False; goL = False; jump = False; hold = True
-                if s.goalKind is not None and gdx < -1.2:
+                # v2.3-beta26: in a room, chest / shard / exit goals are
+                # routed by the PLANNER, not by beelining (the Java
+                # mirror). Survival pre-empts: while a foe forces a
+                # jump or a hold, the plan waits its turn.
+                goalPlanDrove = False
+                if s.goalKind is not None and g.in_room and s.goalKind in ('chest', 'shard', 'exit'):
+                    if s.planGoal is not s.goalObj:
+                        if s.planForDetour and s.goalPlat is not None and s.goalPlat is s.planGoal:
+                            goalPlanDrove = True   # the goal's own hand-off detour is driving its plan
+                        elif not s.plan_start(s.goalObj, False, s.goalX, s.goalY, False):
+                            s.run_note_fail(s.goal_key(s.goalKind, s.goalX, s.goalY), True)
+                            s.goal_ban_now()
+                    if s.goalKind is not None and s.planGoal is s.goalObj and not jump and not hold:
+                        out = s.plan_drive()
+                        if out is not None:
+                            goalPlanDrove = True
+                            goR, goL, jump, full, hold = out
+                if not goalPlanDrove and s.goalKind is not None and gdx < -1.2:
                     # RETURN STEERING: walk back with mirrored survival
                     goR = False; goL = True; jump = False; hold = False; s.landX = None
                     bf = None; bfD = 1e9
@@ -3042,7 +3584,7 @@ class BrainNew(BrainBase):
                             if prevEnd > 0 and segB[0] - prevEnd <= AI_BUDGET[g.hero] + 1.0:
                                 jump = True; full = True; s.landX = prevEnd - 1.0
                             elif prevEnd > 0: goL = False; hold = True
-                elif s.goalKind in ('chest', 'shard') and g.standPlat is None \
+                elif not goalPlanDrove and s.goalKind in ('chest', 'shard') and g.standPlat is None \
                         and abs(g.hy - GY) < 0.6 and s.goalY < GY - 1.2:
                     # VAULT MOUNT (v2.3-beta14): stand over the pad, hop
                     # straight up, drop back onto it — a spring only
@@ -3112,7 +3654,15 @@ class BrainNew(BrainBase):
                     goR = True; goL = False
             # steer onto an enemy below (the stomp landing); on a leap
             # (landX well past the enemy) keep flying — never steer back
-            if s.detourPlat is not None and g.hvy > 0 and g.hy > s.detourPlat.y - 0.5:
+            if s.planGoal is not None and s.planPath and s.planStep < len(s.planPath) and g.hvy > 0 and s.mountT <= 0:
+                # v2.3-beta26: a planned flight — steer onto the target
+                # node's middle. mountT suppresses it: while a vault
+                # mount is pending the fall must stay neutral, or the
+                # steer drags him off the spring pad before it fires.
+                B = s.pNodes[s.planPath[s.planStep]]
+                d = (B[0] + B[1]) / 2 - (g.hx + 1.3)
+                if abs(d) > 0.9: goR = d > 0; goL = d < 0
+            elif s.detourPlat is not None and g.hvy > 0 and g.hy > s.detourPlat.y - 0.5:
                 # v2.2-beta5: a loot detour in flight — aim for the ledge's middle
                 d = (s.detourPlat.x + s.detourPlat.w / 2) - (g.hx + 1.3)
                 if abs(d) > 0.9: goR = d > 0; goL = d < 0
@@ -3270,17 +3820,11 @@ class BrainNew(BrainBase):
     def decide_boss(s):
         g = s.g; b = g.boss
         if b.cfg == BOSS_GALE:
-            # v2.3-beta7 (final form, measured): Galehawk is played
-            # by the PROVEN generic boss brain (BrainOld's plays).
-            # The beta7 bespoke Galehawk branches (bait post, mast
-            # plays, dive guards) were measured WORSE on identical
-            # arrivals (0/16 kills vs the generic brain's 10/16):
-            # its aggression converts the grounded windows —
-            # including fire, which the generic block already
-            # spends in st 3 / st 12 — that the cautious plays
-            # refused. The bespoke branches were removed; see
-            # verify_ai.py's Galehawk fixtures.
-            return BrainOld.decide_boss(s)
+            # v2.3-beta25: the rebuilt fight has its OWN plays (the
+            # shared drive on BrainBase) — the beta7 legacy routing
+            # and the beta5 bespoke branches it beat are both retired
+            # with the fight they measured against.
+            return s.decide_boss_gale()
         goR = goL = jump = guard = False
         full = True
         wait = False          # deliberate wait: zeroes the stall clock
@@ -3303,6 +3847,13 @@ class BrainNew(BrainBase):
                 else: tgt = min(tgt, b.x - 4.5)
                 if g.hero == CH_PAX and not g.djUsed and g.hvy > -3:
                     g.press_jump(); s.holdFull = True   # Nando's second jump rides the bounce clear
+                if b.cfg == BOSS_FORGE and (b.flareT > 0 or b.heatT > g.flare_cycle() - 1.2) and g.hero != CH_BOLT:
+                    # v2.3-beta25: a lit (or about-to-light) flare burns
+                    # the open deck — the post-hit bounce must come down
+                    # on a grate
+                    gA = g.forge_grate(0); gB = g.forge_grate(1)
+                    cA = (gA[0] + gA[1]) / 2; cB = (gB[0] + gB[1]) / 2
+                    tgt = cA if abs(cA - hcx) <= abs(cB - hcx) else cB
             elif b.cfg == BOSS_GALE and b.st in (1, 2):
                 # v2.3-beta7: a dive caught him mid-hop — steer by the
                 # dive prediction, not a stale conversion goal (the
@@ -3321,6 +3872,13 @@ class BrainNew(BrainBase):
                 mastCx = b.mastX + 1.5
                 tgt = mastCx + (5.2 if hcx >= mastCx else -5.2)
             elif s.bossStompX is not None and b.cfg == BOSS_VOLT and b.st == 3: tgt = s.bossStompX   # v2.3: Voltclaw's stun only (see GameView)
+            elif b.cfg == BOSS_FORGE and (b.flareT > 0 or b.heatT > g.flare_cycle() - 1.2) and g.hero != CH_BOLT:
+                # v2.3-beta25: falling onto the boss through a lit (or
+                # about-to-light) flare lands in the burn — fall to a
+                # grate instead
+                gA = g.forge_grate(0); gB = g.forge_grate(1)
+                cA = (gA[0] + gA[1]) / 2; cB = (gB[0] + gB[1]) / 2
+                tgt = cA if abs(cA - hcx) <= abs(cB - hcx) else cB
             elif coreOpen: tgt = bcx
             elif s.bossStompX is not None: tgt = s.bossStompX
             elif g.hvy > 0:
@@ -3574,6 +4132,26 @@ class BrainNew(BrainBase):
                     goR = hcx > bcx; goL = not goR; moveSet = True   # scrape pause: reopen the gap
                 elif gap > 15.0:
                     goR = bcx > hcx; goL = not goR; moveSet = True   # scrape pause: close for the stun
+        # ---------- v2.3-beta25 survival: telegraph discipline (sub-bosses) ----------
+        if not moveSet and b.cfg != BOSS_KG and b.st in (1, 2) \
+                and not (b.cfg == BOSS_FORGE and b.flareT > 0):
+            inPocket = hcx < b.arenaX0 - 1 or hcx > b.arenaX1 + b.bodyW + 1
+            onPerch = g.standPlat is not None and g.standPlat.y < GY - 1
+            if inPocket or onPerch:
+                goR = goL = False; wait = True; moveSet = True
+            else:
+                lp = (b.gateX + b.arenaX0) / 2; rp = (b.arenaX1 + b.bodyW + b.wallX) / 2
+                tx = lp if abs(lp - hcx) <= abs(rp - hcx) else rp
+                for pl in g.w.plats:
+                    if pl.dyn != 0 or pl.ghost: continue
+                    pc = pl.x + pl.w / 2
+                    if GY - 8.5 < pl.y < GY - 3 and abs(pc - hcx) < 6 and abs(pc - hcx) < abs(tx - hcx):
+                        tx = pc; break
+                d = tx - hcx
+                if abs(d) > 1.2: goR = d > 0; goL = d < 0
+                if abs(d) < 3.2 and g.standPlat is None: jump = True
+                if b.st == 2 and abs(bcx - hcx) < 7: jump = True
+                moveSet = True
         # ---------- King Gear's Core Slam: a perch if one is close, else off-centre ----------
         if not moveSet and b.st == 5 and b.cfg == BOSS_KG:
             mid = (b.arenaX0 + b.arenaX1) / 2
@@ -3668,6 +4246,13 @@ class BrainNew(BrainBase):
             # 216.75..222.25 covers the whole mast) — every climb
             # tested cost hearts instead of converting.
             if galeStunPlay: moveSet = True
+        # ---------- v2.3-beta25: never spend a window under a star ----------
+        # A star blocks boss contact BOTH ways (checkBossContact), so
+        # diving into an open window while starred wastes it: hold
+        # position and convert as the star fades — but only when the
+        # window outlasts the star (else it is lost either way).
+        if not moveSet and coreOpen and g.starT > 0.4 and b.stT > g.starT + 0.3:
+            wait = True; moveSet = True
         # ---------- ATTACK: the core is open — stomp it (P2+ King Gear: shell it) ----------
         if not moveSet and coreOpen:
             shell = s.boss_floor_shell(g)
@@ -4074,6 +4659,7 @@ def run_campaign(brain_factory, max_seconds_per_attempt=240):
            'attempts': 0, 'kills': 0, 'per_level': [], 'boss': {},
            'coins': 0, 'powers': 0, 'blocks': 0,
            'gear': [], 'doors': 0, 'tubes': 0, 'chests': 0, 'shards': 0}   # v2.3-beta14: exploration report
+    BrainNew.RUN_BAN.clear(); BrainNew.RUN_FAILS.clear()   # v2.3-beta26: a run starts with an empty run memory
     gear = set()   # v2.3-beta14: the run's earned set, threaded across attempts AND levels
     for idx in range(20):
         ok = False; lvlDeaths = {'pit': 0, 'enemy': 0, 'hazard': 0}

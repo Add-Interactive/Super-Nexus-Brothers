@@ -2222,6 +2222,37 @@ instead of counting clean.
   weak moment under it, and it never dives through Forgemaster's
   fire to reach him.
 
+## v2.3-beta26 — AUTO LEARNS THE ROOMS (2026-12-09)
+
+Jeff watched AUTO walk into the treasure room in World 1-2 and
+get stuck in there, chasing the last few coins in circles until
+the room's walker wore it down. Two things were wrong: the room
+only had one way up, and AUTO didn't really know how to climb —
+it just steered straight at whatever it wanted, even when the
+prize was on the far side of the ceiling. Both are fixed:
+
+- **World 1-2's room has more ways to the top.** There's a new
+  bridge platform on the spring's side of the room: bounce on
+  the spring and you land on the bridge, and from the bridge
+  it's one hop up to the Spring Soles chest. The staircase on
+  the left still works exactly as before — now the room climbs
+  from both ends. (If you saved an unedited copy of World 1-2
+  in the builder, it updates to the new room on its own; any
+  room you actually edited is left untouched.)
+- **AUTO plans its routes through rooms now.** Before it goes
+  after a chest, a shard or a ledge full of coins, it maps the
+  room — every floor, platform and spring — and works out an
+  actual route: up the stairs, across, bounce the spring. No
+  more beelining under a prize and shuffling in circles.
+- **And it remembers what didn't work.** If a route falls
+  apart twice, AUTO gives that prize up for the rest of the
+  run and moves on — and if there's simply no way to reach
+  something, it knows that up front and doesn't waste time
+  trying. Coins it can't reach get skipped, the room always
+  ends with AUTO walking back out, and the run goes on. The
+  memory lasts for the one run only; the next run starts
+  fresh, and your own game is never touched.
+
 ## v2.3-beta20 — MUSIC GOES STREAMING (2026-12-08)
 
 Beta19 fixed the sound effects on phones that had been silent —

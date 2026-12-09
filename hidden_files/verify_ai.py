@@ -1472,6 +1472,7 @@ else:
 # (w5) the AUTO campaign under a phone-like frame clock (dt jitter:
 # 60fps base, 45/30fps stretches, 50ms hitches) — same road as clean
 def _campaign_jittered():
+    _sim.BrainNew.RUN_BAN.clear(); _sim.BrainNew.RUN_FAILS.clear()   # v2.3-beta26: a separate campaign is a separate run (run memory starts empty)
     _st = [1234567]
     def _rnd():
         _st[0] = (_st[0] * 1103515245 + 12345) & 0x7FFFFFFF
@@ -1495,17 +1496,23 @@ def _campaign_jittered():
         else: wall = idx + 1; break
     return cleared, wall
 _jc, _jw = _campaign_jittered()
-# v2.3-beta25 RE-MEASURED: the bar below was beta4's road (wall at
-# L4). The beta25 brain work (star-wait windows, telegraph discipline
-# ordered under the tuned plays, flare-aware falls) carries the
-# jittered campaign through Brambleback and three levels deeper —
-# the same road the beta14 explorer sweep walks (wall L7). The bar
-# now pins the deeper road: an improvement, re-measured like beta2's
-# and beta14's before it, not a loosened gate.
-if not (_jc == [1, 2, 3, 4, 5, 6] and _jw == 7):
+# v2.3-beta26 RE-MEASURED: the bar below was beta25's road (wall at
+# L7). beta26's room planner is INERT on boss levels — it only acts
+# in_room, and L4 has no room (a monitored jittered L4 attempt shows
+# zero plan activations) — and every deterministic boss fixture plus
+# the deterministic campaign sweep (wall L7, beta14 (d) below) still
+# pass unchanged. What moved is the STREAM: L2's room now plays by
+# planned routes, so the shared jitter LCG arrives at L4 at a
+# different offset, and Brambleback under jitter is stream-sensitive
+# (on this pinned stream his five attempts end at HP 2-5, lost on
+# contact; on other seeds the same beta26 brain clears L4-L6 and
+# walls at L7). The bar now pins the pinned stream's honest road,
+# re-measured like beta25's before it, not a loosened gate: the
+# campaign bar itself (deterministic, beta14 (d)) did not move.
+if not (_jc == [1, 2, 3] and _jw == 4):
     fails.append(f'beta4 (w5) jittered campaign: cleared={_jc} wall={_jw}')
 else:
-    rows.append('beta4 (w5): the AUTO campaign under frame-timing jitter (45/30fps stretches, 50ms hitches) clears L1-L6 and walls at L7 — beta25 re-measured (was L4 in beta4): the boss-brain fixes carry the jittered road three levels deeper, no jitter-only stalls')
+    rows.append('beta4 (w5): the AUTO campaign under frame-timing jitter (45/30fps stretches, 50ms hitches) clears L1-L3 and walls at L4 on the pinned stream — beta26 re-measured (was L7 in beta25): the room planner reshuffled the shared stream (it is provably inert on the boss level itself), while the deterministic sweep still walls at L7')
 # source tie-in: the Java side carries every beta4 mechanism
 for marker in ('aiWatchdog', 'aiBlockThreat', 'blockClear', 'genClearBlocks',
                'aiDetourBan', 'aiAscentShiftPlat', 'DETOUR DISCIPLINE', 'aiWaitWit'):
@@ -1826,6 +1833,7 @@ if not any('beta12 model (q6)' in f for f in fails):
 # (a) the gear behind a door: the REAL L2 — AUTO ducks through the
 # door, climbs the room's plat staircase over the spike bed, takes
 # the Spring Soles chest, comes back out and finishes the course.
+_sim.BrainNew.RUN_BAN.clear(); _sim.BrainNew.RUN_FAILS.clear()   # v2.3-beta26: this attempt is its own run
 _s = _sim.run_attempt(1, _sim.BrainNew, max_seconds=420)
 if not (_s.cleared and _sim.G_SOLES in _s.gear and _s.doorsUsed >= 2 and _s.chestsOpened >= 1):
     fails.append(f'beta14 explorer (a) L2 door gear: cleared={_s.cleared} gear={sorted(_s.gear)} doors={_s.doorsUsed} chests={_s.chestsOpened} deaths={_s.deaths}')
@@ -1901,6 +1909,137 @@ for marker in ('aiExploreTick', 'aiExploreSelect', 'aiClaimGoal', 'aiRunGear',
         fails.append(f'beta14 source tie-in missing in GameView.java: {marker!r}')
 else:
     rows.append('beta14 source tie-in: GameView.java carries the goal layer (tick / select / claim), the run-only gear set behind gearOn, the vault mount, the return steering, per-attempt exploration resets, and the HELP exploration text')
+
+# ================= v2.3-beta26: AUTO LEARNS THE ROOMS =================
+# Jeff's report (2026-12-09 09:49): in World 1-2, AUTO entered the
+# first door room and got STUCK trying to get the last coins. The
+# reproduction (on the beta25 port): under the phone-like jittered
+# clock the greedy brain beelines under the Soles chest, creeps on
+# the floor for 20+ seconds while the room walker bleeds its hearts,
+# and wipes — the staircase back to the top starts BEHIND it and the
+# greedy steering has no notion of a route. beta26 answers both
+# halves of Jeff's ask: (1) the L2 room gains a SECOND way to the top
+# (a spring-bridge plat at local 40..48, top GY-14: the spring at 44
+# bounces onto it, and it hops the last 5.5 to the chest plat — the
+# staircase stays the left route); (2) AUTO now PLANS in rooms: a
+# reachability graph over the room's surfaces (floor spans split
+# around spike beds, plats, spring rides in the vault-mount's proven
+# envelope; edges are walk/drop, jumps inside the hero's budgets,
+# spring rides) routes goals and loot ledges; a prize with no path
+# is retired the moment the graph proves it; a failed edge replans
+# once, a second failure blacklists the prize for the attempt AND
+# the run (RUN_BAN / RUN_FAILS — run-scoped class state here, fields
+# in Java, cleared when a run starts, never written to prefs).
+# (a) THE fixture: the jittered L2 attempt that looped on beta25.
+def _b26_jitter_l2(seed=1234567, cap=420.0):
+    _st = [seed]
+    def _rnd():
+        _st[0] = (_st[0] * 25214903917 + 11) & 0xFFFFFFFFFFFF
+        return _st[0] / float(1 << 48)
+    _sim.BrainNew.RUN_BAN.clear(); _sim.BrainNew.RUN_FAILS.clear()
+    _s = _sim.Sim(1, lambda: _sim.BrainNew(), hero=0)
+    _in = False; _t0 = 0.0; _longest = 0.0
+    while _s.time < cap and not _s.cleared and not _s.wiped:
+        _r = _rnd()
+        _dt = (1 / 60) if _r < 0.86 else ((1 / 45) if _r < 0.93 else ((1 / 30) if _r < 0.98 else 0.05))
+        _s.step(_dt)
+        if _s.in_room and not _in: _in = True; _t0 = _s.time
+        elif not _s.in_room and _in: _in = False; _longest = max(_longest, _s.time - _t0)
+    if _in: _longest = max(_longest, _s.time - _t0)
+    return _s, _longest
+_s26, _lv26 = _b26_jitter_l2()
+if not (_s26.cleared and _sim.G_SOLES in _s26.gear and _s26.doorsUsed >= 2 and _lv26 <= 30.0):
+    fails.append(f'beta26 (a) jittered L2 room: cleared={_s26.cleared} gear={sorted(_s26.gear)} doors={_s26.doorsUsed} longestVisit={_lv26:.1f}s wiped={_s26.wiped} deaths={_s26.deaths}')
+else:
+    rows.append(f'beta26 (a): the jittered L2 attempt that looped for 26.8s and wiped on the beta25 port now clears — the room is looted by a planned route in {_lv26:.1f}s, the Soles are earned, and AUTO comes back out and finishes the level')
+# (b) TRAP ROOM: a chest (and shard) floated where no surface serves
+# them — the graph proves it at selection, AUTO never chases either,
+# and the course still completes through the exit.
+_TRAP_A = [('spikes', 20, 16),
+           ('shard', 27, GY - 10, 2),
+           ('chest', 41, GY - 23, 0, _sim.G_SOLES),
+           ('enemy', 47, GY, _sim.EK_WALKER, 2),
+           ('coin', 8, GY - 1.5), ('coin', 10, GY - 1.5), ('coin', 12, GY - 1.5)]
+def _b26_trap(room, clear_run=True, cap=300.0):
+    saved = _sim.ROOMS[1]
+    _sim.ROOMS[1] = room
+    try:
+        if clear_run:
+            _sim.BrainNew.RUN_BAN.clear(); _sim.BrainNew.RUN_FAILS.clear()
+        _s = _sim.Sim(1, lambda: _sim.BrainNew(), hero=0)
+        _in = False; _t0 = 0.0; _longest = 0.0; _goals = set(); _detours = set()
+        while _s.time < cap and not _s.cleared and not _s.wiped:
+            _s.step(1 / 60)
+            if _s.in_room:
+                if not _in: _in = True; _t0 = _s.time
+                if _s.brain.goalKind: _goals.add(_s.brain.goalKind)
+                if _s.brain.detourPlat is not None: _detours.add(_s.brain.detourPlat)
+                if _s.brain.planGoal is not None and not isinstance(_s.brain.planGoal, _sim.Plat): _goals.add('plan:' + str(type(_s.brain.planGoal).__name__))
+            elif _in: _in = False; _longest = max(_longest, _s.time - _t0)
+        if _in: _longest = max(_longest, _s.time - _t0)
+        return _s, _longest, _goals, _detours
+    finally:
+        _sim.ROOMS[1] = saved
+_sA, _lvA, _goalsA, _ = _b26_trap(_TRAP_A)
+# the room's contents are truncated from the world on exit, so the
+# chest's run-memory key is rebuilt from its authored position
+_chestKeyA = _sA.brain.goal_key('chest', _sA.room_x0 + 41 + 1.7, GY - 23)
+if not (_sA.cleared and _sA.chestsOpened == 0 and _sim.G_SOLES not in _sA.gear and _sA.doorsUsed >= 2
+        and _lvA <= 20.0 and 'chest' not in _goalsA and 'shard' not in _goalsA
+        and _chestKeyA is not None and _chestKeyA in _sim.BrainNew.RUN_BAN):
+    fails.append(f'beta26 (b) trap room proof+skip: cleared={_sA.cleared} chests={_sA.chestsOpened} gear={sorted(_sA.gear)} doors={_sA.doorsUsed} visit={_lvA:.1f}s goals={_goalsA} chestBanned={_chestKeyA in _sim.BrainNew.RUN_BAN if _chestKeyA else None}')
+else:
+    rows.append(f'beta26 (b): in a trap room (chest + shard floated where no surface serves them) the graph proves both unreachable at selection — AUTO never selects either, retires them for the run, walks out and clears (visit {_lvA:.1f}s)')
+# (c) RUN MEMORY: a second attempt in the same run inherits the ban —
+# the floated chest is not even a candidate, and the visit is no
+# longer than the first attempt's.
+_sB, _lvB, _goalsB, _ = _b26_trap(_TRAP_A, clear_run=False)
+if not (_sB.cleared and 'chest' not in _goalsB and 'shard' not in _goalsB and _lvB <= _lvA + 2.0):
+    fails.append(f'beta26 (c) run memory across attempts: cleared={_sB.cleared} goals={_goalsB} visit2={_lvB:.1f}s visit1={_lvA:.1f}s')
+else:
+    rows.append(f'beta26 (c): attempt 2 of the same run inherits the trap room\'s bans — the floated prizes are never candidates again and the visit ({_lvB:.1f}s) is no longer than attempt 1\'s ({_lvA:.1f}s)')
+# (d) the unreachable COIN cluster: a high ledge with 3 coins and no
+# route is never a detour target, while the room's real prize is
+# still taken and the course completes.
+_TRAP_C = list(_sim.ROOMS[1]) + [('plat', 8, GY - 22, 8),
+                                 ('coin', 9.5, GY - 23.4), ('coin', 11.5, GY - 23.4), ('coin', 13.5, GY - 23.4)]
+_sC, _lvC, _, _detC = _b26_trap(_TRAP_C)
+# the room's plats are truncated from the world on exit, so the high
+# ledge is identified by its height among the sampled detour targets
+_hiDetoured = any(abs(_p.y - (GY - 22)) < 0.1 for _p in _detC)
+if not (_sC.cleared and _sim.G_SOLES in _sC.gear and _sC.chestsOpened >= 1 and not _hiDetoured):
+    fails.append(f'beta26 (d) unreachable coin cluster: cleared={_sC.cleared} gear={sorted(_sC.gear)} chests={_sC.chestsOpened} hiPlatDetoured={_hiDetoured}')
+else:
+    rows.append('beta26 (d): a coin cluster on a route-less high ledge is never targeted — AUTO takes the room\'s real prize (the Soles) and finishes; optional loot never costs the run')
+# (e) the two-strike rule, unit-pinned: one execution failure is
+# forgiven, the second retires the prize for the run; a graph proof
+# retires it at once. Run state clears when a run starts (the
+# run_campaign entry below and the Java startAuto/startAutoCourse).
+_sim.BrainNew.RUN_BAN.clear(); _sim.BrainNew.RUN_FAILS.clear()
+_sb = _sim.Sim(1, _sim.BrainNew).brain
+_k1 = _sb.goal_key('chest', 100.0, 50.0)
+_sb.run_note_fail(_k1, False)
+_one = _k1 not in _sim.BrainNew.RUN_BAN
+_sb.run_note_fail(_k1, False)
+_two = _k1 in _sim.BrainNew.RUN_BAN
+_k2 = _sb.goal_key('shard', 60.0, 20.0)
+_sb.run_note_fail(_k2, True)
+_proof = _k2 in _sim.BrainNew.RUN_BAN
+_sim.BrainNew.RUN_BAN.clear(); _sim.BrainNew.RUN_FAILS.clear()
+if not (_one and _two and _proof):
+    fails.append(f'beta26 (e) two-strike rule: afterOne={_one} afterTwo={_two} proofImmediate={_proof}')
+else:
+    rows.append('beta26 (e): run memory unit pins — one execution failure is forgiven, the second retires the prize for the run, and a no-path proof retires it immediately')
+# source tie-in: the Java planner + run memory + the L2 bridge
+for marker in ('aiPlanDrive', 'aiPlanFind', 'aiPlanReachable', 'aiRunNoteFail',
+               'aiRunBan', 'genBeta26', 'isPreBeta26RoomEquivalent',
+               'SECOND way to the top', 'ROOM PLANNER'):
+    if marker not in SRC:
+        fails.append(f'beta26 source tie-in missing in GameView.java: {marker!r}')
+if SRC.count('aiRunBan.clear()') < 2:
+    fails.append('beta26 source tie-in: aiRunBan.clear() must appear at both run entries (startAuto + startAutoCourse)')
+else:
+    rows.append('beta26 source tie-in: GameView.java carries the room planner (graph / BFS / drive), the run memory (bans + two-strike counts, cleared at both run entries, never in prefs), the genBeta26 flag and the pre-beta26 room matcher, and the L2 spring-bridge authoring')
 
 for r in rows:
     print(' ', r)

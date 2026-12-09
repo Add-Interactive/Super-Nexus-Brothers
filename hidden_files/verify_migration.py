@@ -301,5 +301,52 @@ _blk_o = GV[GV.index('isPreBeta23SeededEquivalent(idx, raw)') - 400: GV.index('i
 check2("O retirement block writes no prefs (progress survives)", ('prefs.edit' not in _blk_o) and ('.putInt(' not in _blk_o) and ('.putBoolean(' not in _blk_o), True)
 check2("O retirement is meta/rooms guarded like the seeded path", ('customVersion(idx) >= 2' in _blk_o) and ('!customHasRooms(idx)' in _blk_o) and ('metaDefault' in _blk_o), True)
 
+# Fixture P (v2.3-beta26): the pre-beta26 ROOM retirement. beta26
+# changed a ROOM (L2's vault gained the spring-bridge plat), and
+# room-carrying files are excluded from every course matcher by
+# design — so the retirement is a room-level clause: a file retires
+# only when its COURSE is still the seeded course (isWideSeeded-
+# Equivalent) AND its rooms are still the pre-beta26 seeded rooms
+# (isPreBeta26RoomEquivalent: room 0 matches the frozen reproduction
+# at the stored anchor, rooms 1-3 empty). Any genuine edit — course
+# or room — survives. The port below mirrors the room half.
+def pre_beta26_room_fixture():
+    # stands in for the frozen pre-beta26 reproduction of L2's room
+    # (ground anchor 37): floor, exit door, the staircase plats, the
+    # shard, the Soles chest, the spring, the walker, the spike bed
+    out = [obj(O_GROUND, 0.0, 37.0, w=54)]
+    out.append(obj(O_PLAT, 16.0, 32.0, w=7))
+    out.append(obj(O_PLAT, 24.0, 27.0, w=7))
+    out.append(obj(O_PLAT, 31.0, 22.0, w=7))
+    out.append(obj(O_PLAT, 38.0, 17.5, w=10))
+    out.append(obj(O_STAR, 27.0, 27.0, w=3, rng=2.0))      # the shard (stand-in type)
+    out.append(obj(O_HEART, 41.0, 17.5, w=3))              # the Soles chest (stand-in type)
+    out.append(obj(O_NEXUS, 44.0, 37.0, w=3))              # the spring (stand-in type)
+    out.append(obj(O_ENEMY, 47.0, 37.0, variant=0, w=4, rng=2.0))
+    out.append(obj(O_DECOR, 20.0, 37.0, variant=1, w=16)) # the spike bed (stand-in type)
+    return out
+def room_equiv_p(seeded_room, stored_rooms):
+    # 1:1 port of isPreBeta26RoomEquivalent's shape: room 0 must match
+    # the reproduction, rooms 1-3 must be empty
+    if not stored_rooms[0]:
+        return False
+    for k in (1, 2, 3):
+        if stored_rooms[k]:
+            return False
+    return is_seeded_equivalent(seeded_room, stored_rooms[0])
+check2("P pre-beta26 room copy retires", room_equiv_p(pre_beta26_room_fixture(), [rounded(pre_beta26_room_fixture()), [], [], []]), True)
+bridged_p = rounded(pre_beta26_room_fixture())
+bridged_p.append(obj(O_PLAT, 40.0, 23.0, w=8))   # the beta26 spring-bridge plat: a different generation
+check2("P beta26-generation room does not retire against the old reproduction", room_equiv_p(pre_beta26_room_fixture(), [bridged_p, [], [], []]), False)
+moved_p = rounded(pre_beta26_room_fixture())
+moved_p[6] = obj(O_HEART, 44.0, 17.5, w=3)      # the chest picked up and moved: a genuine edit
+check2("P edited room survives (one moved object)", room_equiv_p(pre_beta26_room_fixture(), [moved_p, [], [], []]), False)
+check2("P a file with a second room authored survives", room_equiv_p(pre_beta26_room_fixture(), [rounded(pre_beta26_room_fixture()), [obj(O_PLAT, 10.0, 30.0, w=6)], [], []]), False)
+check2("P Java carries isPreBeta26RoomEquivalent", 'isPreBeta26RoomEquivalent' in GV, True)
+check2("P Java genBeta26 defaults to the bridged room", 'boolean genBeta26 = true;' in GV, True)
+_blk_p = GV[GV.index('isPreBeta26RoomEquivalent(idx))') - 500: GV.index('isPreBeta26RoomEquivalent(idx))') + 500]
+check2("P retirement block writes no prefs (progress survives)", ('prefs.edit' not in _blk_p) and ('.putInt(' not in _blk_p) and ('.putBoolean(' not in _blk_p), True)
+check2("P retirement requires rooms + the wide seeded course + default meta", ('customHasRooms(idx)' in _blk_p) and ('isWideSeededEquivalent(idx, raw)' in _blk_p) and ('metaDefault' in _blk_p), True)
+
 print("RESULT:", "ALL MIGRATION CHECKS PASS" if fails == 0 else f"{fails} FAILURES")
 sys.exit(1 if fails else 0)

@@ -484,6 +484,7 @@ def build_room(idx):
     rewards = []
     if idx == 1:      # L2 CLIMB VAULT
         b.plat(16, 5, 7); b.plat(24, 10, 7); b.plat(31, 15, 7); b.plat(38, 19.5, 10)
+        b.plat(40, 14, 8)   # v2.3-beta26: the spring bridge — a second way to the top
         b.spring(44, 0.0)
         rewards = [('SHARD', 28.0, 10.0), ('SPRING SOLES CHEST', 42.7, 19.5)]
     elif idx == 6:    # L7 DARK GAUNTLET

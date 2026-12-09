@@ -36,13 +36,17 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.text.SimpleDateFormat;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 
@@ -120,7 +124,7 @@ import java.util.Set;
 public class GameView extends View {
     // ---------- screens ----------
     static final int S_LOAD = 0, S_MAP = 1, S_LEVEL = 2, S_EDIT = 3;
-    static final String BUILD_VERSION = "2.3-beta25";   // v2.2: shown in Settings + HELP > ABOUT (build.sh stamps the same string)
+    static final String BUILD_VERSION = "2.3-beta26";   // v2.2: shown in Settings + HELP > ABOUT (build.sh stamps the same string)
     int screen = S_LOAD;
     float loadT = 0f;   // v0.6: start-screen clock (was the load timer; the start screen no longer auto-advances)
     static final String[] TIPS = {
@@ -484,15 +488,45 @@ public class GameView extends View {
     boolean aiRoomExpired = false;      // the room budget ran out: leave, whatever is left
     boolean aiRoomWasIn = false;        // inRoom last tick (entry / exit edges)
     float aiMountT = 0f;                // vault-mount hop in flight: steering stays neutral so he drops onto the pad
+    // ---------- v2.3-beta26: the ROOM PLANNER + RUN MEMORY ----------
+    // Jeff's report (2026-12-09): AUTO beelined under L2's Soles chest
+    // and looped in the room on the last coins — the greedy steering
+    // walks straight at a prize and has no notion of the ROUTE (the
+    // staircase starts BEHIND it). In a room, goals and loot ledges
+    // are now routed by a small reachability graph: nodes are the
+    // room's standable surfaces (floor spans split around spike beds,
+    // plats), edges are the moves the physics already proves (walk /
+    // drop, jump within the hero's budgets, spring rides). A prize
+    // with no path is never chased — the graph says so up front, not
+    // after a budget burns. A failed edge replans once; a second
+    // failure blacklists the prize for the attempt AND is remembered
+    // for the whole RUN (aiRunBan / aiRunFails — run-scoped only,
+    // cleared when a run starts, never written to prefs).
+    final List<float[]> aiPNodes = new ArrayList<>();      // [x0, x1, topY, springX|-1] per node
+    final List<Plat> aiPNodePlat = new ArrayList<>();      // the Plat behind a node (null = floor)
+    final List<Integer> aiPlanPath = new ArrayList<>();    // node indices, hero's node first
+    int aiPlanStep = 0;                 // path index of the node being headed to
+    Object aiPlanGoal = null;           // the goal object (or detour Plat) the plan serves
+    boolean aiPlanForDetour = false;    // the plan serves the loot detour, not a goal
+    float aiPlanTx = 0f, aiPlanTy = 0f; // the plan's target point
+    float aiPlanEdgeT = 0f;             // time spent on the current edge
+    int aiPlanFails = 0;                // execution failures for this goal this attempt
+    final List<String> aiPlanBanEdges = new ArrayList<>(); // "a>b" edges banned for this goal
+    final List<String> aiRunBan = new ArrayList<>();       // run-scoped: prizes AUTO has given up on
+    final Map<String, Integer> aiRunFails = new HashMap<>(); // run-scoped failure counts per prize
+    static class AiOut { boolean goR, goL, jump, full, hold; }
+    final AiOut aiOut = new AiOut();
     void aiGoalClear() { aiGoalKind = AIG_NONE; aiGoalObj = null; aiGoalPlat = null; }
     void aiGoalBanNow() {
         if (aiGoalObj != null && !aiGoalBan.contains(aiGoalObj)) aiGoalBan.add(aiGoalObj);
+        if (aiPlanGoal != null && aiPlanGoal == aiGoalObj) aiPlanClear();   // v2.3-beta26: a banned goal's plan dies with it
         aiGoalClear();
     }
     void aiExploreReset() {
         aiGoalClear(); aiGoalBan.clear(); aiDoorsDone.clear();
         aiTubeMemo.clear(); aiTubeMemoT.clear();
         aiRoomT = 0f; aiRoomExpired = false; aiRoomWasIn = false;
+        aiPlanClear(); aiPlanFails = 0; aiPlanBanEdges.clear();   // v2.3-beta26: plans are per-attempt; the RUN memory below is not
     }
     // ---------- v2.2-beta4 SMARTER AUTO PLAY ----------
     // Perception constants for the rewritten aiDecide (mirrored by
@@ -1150,6 +1184,7 @@ public class GameView extends View {
     boolean genTubes = true;           // v1.6: false only while reproducing the v1.5 seeded layout (warp tubes off)
     boolean genVert = true;            // v2.3-beta2: false only while reproducing the beta1 seeded layout (pre-vertical redesign)
     boolean genBeta23 = true;          // v2.3-beta23: false only while reproducing the pre-beta23 seeded L12 (migration) — the fall-in spring fix off
+    boolean genBeta26 = true;          // v2.3-beta26: false only while reproducing the pre-beta26 seeded L2 room (migration) — the spring-bridge plat off
     boolean genClearBlocks = true;     // v2.3-beta4: false only while reproducing any pre-beta4 seeded layout (migration) — the old unchecked block pass
     float courseW = 0f;                // the course's own width — par is pinned to it (§3.2)
     final List<LObj> structs = new ArrayList<>();   // stairs/slopes kept for drawing
@@ -4950,6 +4985,39 @@ public class GameView extends View {
         return objsMatch(preBeta23SeededObjs(idx), objs);
     }
 
+    /** v2.3-beta26: the pre-beta26 seeded ROOM 0 of level idx (the L2
+     *  Climb Vault before the spring-bridge plat), frozen so a room
+     *  saved under beta25 or earlier can be recognised as an unedited
+     *  copy. Rooms live in their own array in the file, apart from the
+     *  course objects every earlier matcher reads — the beta23 pattern
+     *  applied to the room list itself. */
+    List<LObj> preBeta26SeededRoom(int idx) {
+        boolean sv = genBeta26;
+        genBeta26 = false;
+        List<LObj> out = authorRoom(idx, 0);
+        genBeta26 = sv;
+        return out;
+    }
+    /** A stored file's rooms are the pre-beta26 seeded rooms iff room 0
+     *  matches the frozen reproduction and rooms 1-3 are empty (the
+     *  seeded layout only ever fills room 0). The reproduction is
+     *  generated with groundY set to the stored room's own floor anchor
+     *  — the isSeededEquivalent trick — so a file saved under a
+     *  different viewport height still matches its own generation. */
+    boolean isPreBeta26RoomEquivalent(int idx) {
+        List<LObj>[] stored = loadCustomRooms(idx);
+        if (stored[0] == null || stored[0].isEmpty()) return false;
+        for (int k = 1; k < 4; k++) if (stored[k] != null && !stored[k].isEmpty()) return false;
+        float anchor = Float.NaN;
+        for (LObj o : stored[0]) if (o.type == O_GROUND) { anchor = o.y; break; }
+        if (Float.isNaN(anchor)) return false;
+        float savedGY = groundY;
+        groundY = anchor;
+        List<LObj> seeded = preBeta26SeededRoom(idx);
+        groundY = savedGY;
+        return seeded != null && objsMatch(seeded, stored[0]);
+    }
+
     /** Stored JSON version of a custom file (0 = no file / unreadable). */
     int customVersion(int idx) {
         try {
@@ -5042,6 +5110,21 @@ public class GameView extends View {
         if (customVersion(idx) >= 2 && !customHasRooms(idx) && metaDefault && isPreBeta23SeededEquivalent(idx, raw)) {
             Log.i("SNB", "migration: level " + (idx + 1)
                     + " custom file matches the pre-beta23 seeded layout - deleting stale file, fixed layout will be used");
+            deleteCustom(idx);
+            return null;
+        }
+        // v2.3-beta26 migration: what changed is a ROOM (L2's vault
+        // gained the spring-bridge plat), and room-carrying files are
+        // excluded from every course matcher above by design. A file
+        // whose COURSE is still the seeded course AND whose rooms are
+        // still the pre-beta26 seeded rooms is an unedited save from
+        // before the bridge — retire the whole file so the new room
+        // takes over. A file with an edited course OR an edited room
+        // never matches both halves and survives untouched.
+        if (customVersion(idx) >= 2 && metaDefault && customHasRooms(idx)
+                && isWideSeededEquivalent(idx, raw) && isPreBeta26RoomEquivalent(idx)) {
+            Log.i("SNB", "migration: level " + (idx + 1)
+                    + " custom file matches the pre-beta26 seeded course + rooms - deleting stale file, bridged room will be used");
             deleteCustom(idx);
             return null;
         }
@@ -5792,6 +5875,13 @@ public class GameView extends View {
                 rShell(0);
                 rHaz(O_SPIKES, 20, 16);
                 rPlat(16, 5f, 7, 1); rPlat(24, 10f, 7, 1); rPlat(31, 15f, 7, 1); rPlat(38, 19.5f, 10, 1);
+                // v2.3-beta26: a SECOND way to the top — the spring at 44
+                // bounces onto this bridge (rise ~14, inside the bounce),
+                // and the bridge hops the last 5.5 to the chest plat. The
+                // staircase stays the left route; the room now climbs
+                // from both ends. (genBeta26 off = the pre-beta26 room,
+                // frozen for the migration matcher.)
+                if (genBeta26) rPlat(40, 14f, 8, 1);
                 LObj sh = new LObj(O_SHARD, 27, groundY - 10f); sh.rng = 2; rAdd(sh);
                 rChest(41, groundY - 19.5f, 0, G_SOLES);
                 LObj sp = new LObj(O_SPRING, 44, groundY); rAdd(sp);
@@ -9679,6 +9769,27 @@ public class GameView extends View {
         }
         return true;
     }
+    /** v2.3-beta26: is a ledge itself dangerous to stand on (a patrol
+     *  walking it, spikes on it, a saw sweeping it)? The hostile half
+     *  of aiDetourSafe, split out for room detours — in a room the
+     *  ROUTE's safety is the planner's business (it routes around the
+     *  spike beds and up the stairs), but the destination ledge still
+     *  has to be a safe place to land. */
+    boolean aiPlatHostile(Plat pl) {
+        for (Enemy e : enemies) {
+            if (e.state == 1 || e.state == 5 || e.state == 7 || e.state == 8) continue;   // a still shell is harmless
+            float ef = e.feetY(time);
+            if (Math.abs(ef - pl.y) < 1.6f && e.minX < pl.x + pl.w && e.maxX + 4.4f > pl.x) return true;
+        }
+        for (Haz hz : hazards) {
+            if (hz.kind == 0 && Math.abs(hz.y - pl.y) <= 1.6f && hz.x + hz.w > pl.x && hz.x < pl.x + pl.w) return true;
+            if (hz.kind == 2) {
+                float scx = sawCenterX(hz);
+                if (Math.abs((hz.y - 1.45f) - (pl.y - 2.2f)) < 3.0f && scx > pl.x - 3f && scx < pl.x + pl.w + 3f) return true;
+            }
+        }
+        return false;
+    }
 
     /** v2.3-beta25: GALEHAWK'S REAL PLAYS — written for the rebuilt
      *  fight (the beta7 legacy routing is retired with the fight it
@@ -10757,7 +10868,7 @@ public class GameView extends View {
     void aiExploreTick() {
         float heroCx = hx + 1.3f;
         if (inRoom && !aiRoomWasIn) { aiRoomT = 50f; aiRoomExpired = false; }   // a fresh room budget
-        if (!inRoom && aiRoomWasIn) aiRoomT = 0f;
+        if (!inRoom && aiRoomWasIn) { aiRoomT = 0f; aiPlanClear(); }   // v2.3-beta26: leaving the room retires its plan
         aiRoomWasIn = inRoom;
         if (doorFade > 0f || tubeFade > 0f) return;   // a transition is in flight; the world is frozen anyway
         if (aiGoalKind != AIG_NONE) {
@@ -10783,14 +10894,24 @@ public class GameView extends View {
                 aiGoalBanNow();   // the detour layer gave up on this goal's ledge: the goal is hopeless too
             } else {
                 aiGoalT -= 0.1f;
-                if (aiGoalT <= 0f) aiGoalBanNow();
+                if (aiGoalT <= 0f) {
+                    // v2.3-beta26: a room prize that burned its whole
+                    // budget is an execution failure in the run memory
+                    if (inRoom && (aiGoalKind == AIG_CHEST || aiGoalKind == AIG_SHARD))
+                        aiRunNoteFail(aiGoalKey(aiGoalKind, aiGoalX, aiGoalY), false);
+                    aiGoalBanNow();
+                }
             }
         }
         if (inRoom && aiRoomT > 0f) {
             aiRoomT -= 0.1f;
             if (aiRoomT <= 0f && !aiRoomExpired) {
                 aiRoomExpired = true;
-                if (aiGoalKind != AIG_NONE && aiGoalKind != AIG_EXIT) aiGoalBanNow();
+                if (aiGoalKind != AIG_NONE && aiGoalKind != AIG_EXIT) {
+                    if (aiGoalKind == AIG_CHEST || aiGoalKind == AIG_SHARD)
+                        aiRunNoteFail(aiGoalKey(aiGoalKind, aiGoalX, aiGoalY), false);   // v2.3-beta26: the room clock is a failure witness too
+                    aiGoalBanNow();
+                }
             }
         }
         if (aiMountT > 0f) aiMountT -= 0.1f;
@@ -10819,18 +10940,37 @@ public class GameView extends View {
             // after a vault shard on the far side of the level.
             if (arenaWave >= 1 && arenaWave <= 8) return;
             if (!aiRoomExpired) {
-                ChestR bestC = null; float bd = 1e9f;
-                for (ChestR c : chests) {
-                    if (c.opened || c.x < roomX0 || aiGoalBan.contains(c)) continue;
-                    float d = Math.abs((c.x + 1.7f) - heroCx);
-                    if (d < bd) { bd = d; bestC = c; }
+                // v2.3-beta26: a room prize is only selected when the
+                // planner can route to it FROM HERE and the run memory
+                // hasn't retired it. An unroutable prize is retired for
+                // the whole run the moment the graph proves it — AUTO
+                // never burns the room budget discovering it.
+                ChestR bestC = null;
+                for (int pass = 0; pass < 8 && bestC == null; pass++) {
+                    ChestR cand = null; float bd = 1e9f;
+                    for (ChestR c : chests) {
+                        if (c.opened || c.x < roomX0 || aiGoalBan.contains(c)) continue;
+                        if (aiRunBanned(aiGoalKey(AIG_CHEST, c.x + 1.7f, c.y))) continue;
+                        float d = Math.abs((c.x + 1.7f) - heroCx);
+                        if (d < bd) { bd = d; cand = c; }
+                    }
+                    if (cand == null) break;
+                    if (aiPlanReachable(cand.x + 1.7f, cand.y)) bestC = cand;
+                    else { aiRunNoteFail(aiGoalKey(AIG_CHEST, cand.x + 1.7f, cand.y), true); aiGoalBan.add(cand); }
                 }
                 if (bestC != null) { aiSetGoal(AIG_CHEST, bestC, bestC.x + 1.7f, bestC.y, 20f); return; }
-                ShardR bestS = null; bd = 1e9f;
-                for (ShardR s : shardRs) {
-                    if (s.got || s.x < roomX0 || aiGoalBan.contains(s)) continue;
-                    float d = Math.abs((s.x + 1f) - heroCx);
-                    if (d < bd) { bd = d; bestS = s; }
+                ShardR bestS = null;
+                for (int pass = 0; pass < 8 && bestS == null; pass++) {
+                    ShardR cand = null; float bd = 1e9f;
+                    for (ShardR s : shardRs) {
+                        if (s.got || s.x < roomX0 || aiGoalBan.contains(s)) continue;
+                        if (aiRunBanned(aiGoalKey(AIG_SHARD, s.x + 1f, s.y))) continue;
+                        float d = Math.abs((s.x + 1f) - heroCx);
+                        if (d < bd) { bd = d; cand = s; }
+                    }
+                    if (cand == null) break;
+                    if (aiPlanReachable(cand.x + 1f, cand.y)) bestS = cand;
+                    else { aiRunNoteFail(aiGoalKey(AIG_SHARD, cand.x + 1f, cand.y), true); aiGoalBan.add(cand); }
                 }
                 if (bestS != null) { aiSetGoal(AIG_SHARD, bestS, bestS.x + 1f, bestS.y, 15f); return; }
                 if (aiDetourPlat != null) return;   // a heart detour in flight outranks leaving
@@ -10920,6 +11060,254 @@ public class GameView extends View {
             }
         }
         return false;
+    }
+
+    // ================= v2.3-beta26: the ROOM PLANNER =================
+    // The graph the header note describes. Built fresh from the live
+    // room on every plan (rooms are small; the build is a few dozen
+    // objects), searched with BFS, and driven one edge at a time.
+    // Mirrored by BrainNew's planner in hidden_files/ai_sim.py.
+    void aiPlanClear() {
+        aiPlanGoal = null; aiPlanForDetour = false;
+        aiPlanPath.clear(); aiPlanStep = 0; aiPlanEdgeT = 0f;
+    }
+    /** Jump budgets for the graph's edges — the same numbers the
+     *  ascent / guard machinery already trusts: a plain rise of 6.2,
+     *  Nando's double jump for the tall rises, hover / dash for the
+     *  wide gaps, and the guard's own Soles rise modifier (beta15). */
+    float aiPlanRiseMax() {
+        // Nando's graph budget is his SINGLE jump (8.3): a double-jump
+        // edge would need the gate/pit machinery to spend the second
+        // jump — the staircase's multi-hop routes are the honest path.
+        float r = heroChar == CH_PAX ? 8.3f : 6.2f;
+        if (gearOn(G_SOLES)) r *= 1.06f;
+        return r;
+    }
+    float aiPlanRangeMax() {
+        switch (heroChar) {
+            case CH_PAX: return 8f;
+            case CH_BOLT: return 14f;
+            case CH_VEX: return 12f;
+            default: return 6f;
+        }
+    }
+    void aiPlanBuildGraph() {
+        aiPNodes.clear(); aiPNodePlat.clear();
+        float x0 = roomX0, x1 = roomX0 + 54f;
+        List<float[]> spans = new ArrayList<>();
+        for (float[] sg : groundSegs) {
+            float a = Math.max(sg[0], x0), b = Math.min(sg[1], x1);
+            if (b - a > 0.5f) spans.add(new float[]{a, b});
+        }
+        // the floor is only standable where the spike beds are not:
+        // split the spans around every ground-level spike bed
+        for (Haz hz : hazards) {
+            if (hz.kind != 0 || Math.abs(hz.y - groundY) > 1.2f) continue;
+            if (hz.x + hz.w < x0 || hz.x > x1) continue;
+            List<float[]> out = new ArrayList<>();
+            for (float[] sp : spans) {
+                if (hz.x + hz.w <= sp[0] || hz.x >= sp[1]) { out.add(sp); continue; }
+                if (hz.x > sp[0]) out.add(new float[]{sp[0], hz.x});
+                if (hz.x + hz.w < sp[1]) out.add(new float[]{hz.x + hz.w, sp[1]});
+            }
+            spans = out;
+        }
+        for (float[] sp : spans) {
+            if (sp[1] - sp[0] < 1.5f) continue;
+            aiPNodes.add(new float[]{sp[0], sp[1], groundY, -1f});
+            aiPNodePlat.add(null);
+        }
+        for (Plat pl : plats) {
+            if (pl.dyn != 0 || pl.ghost || pl.cracked || pl.broken) continue;
+            if (pl.x < x0 - 0.5f || pl.x > x1 - 0.5f) continue;
+            if (pl.w >= 53f) continue;   // the room shell's ceiling is not a floor
+            aiPNodes.add(new float[]{pl.x, pl.x + pl.w, pl.y, -1f});
+            aiPNodePlat.add(pl);
+        }
+        for (Spring sp : springs) {
+            if (sp.x < x0 || sp.x > x1) continue;
+            for (int i = 0; i < aiPNodes.size(); i++) {
+                float[] nd = aiPNodes.get(i);
+                if (sp.x >= nd[0] - 0.5f && sp.x <= nd[1] + 0.5f && Math.abs(nd[2] - sp.y) <= 1.5f) { nd[3] = sp.x; break; }
+            }
+        }
+    }
+    /** Edge kinds: 0 none, 1 walk / drop, 2 jump, 3 spring ride. */
+    int aiPlanEdge(int a, int b) {
+        if (a == b) return 0;
+        if (aiPlanBanEdges.contains(a + ">" + b)) return 0;
+        float[] A = aiPNodes.get(a), B = aiPNodes.get(b);
+        float rise = A[2] - B[2];
+        float gap = Math.max(0f, Math.max(B[0] - A[1], A[0] - B[1]));
+        if (A[3] >= 0f) {
+            // a spring ride: the vault-mount's own proven envelope —
+            // the target's LEFT edge within [sp.x - 4, sp.x + 21] and
+            // its top inside the bounce's reach (rise ~16.3). A wider
+            // span test invents edges the bounce cannot execute (the
+            // hero leaves the pad with no run-up drift to spend).
+            float spx = A[3];
+            if (B[2] <= A[2] - 5f && B[2] >= A[2] - 16.2f && B[0] >= spx - 4f && B[0] <= spx + 21f) return 3;
+        }
+        if (rise <= 0.4f && gap <= 7f) return 1;
+        float rng = aiPlanRangeMax() - Math.max(0f, rise - 4f) * 0.5f;
+        if (rise > 0.4f && rise <= aiPlanRiseMax() && gap <= rng) return 2;
+        return 0;
+    }
+    /** Can the hero claim / collect the point standing on node n?
+     *  (The claim box and the loot-ledge float test, as the game's
+     *  own interactions measure them.) */
+    boolean aiPlanServes(int n, float tx, float ty) {
+        float[] N = aiPNodes.get(n);
+        if (tx < N[0] - 1.6f || tx > N[1] + 1.6f) return false;
+        return Math.abs(ty - N[2]) < 2.6f || Math.abs(ty - (N[2] - 1.4f)) < 2.2f;
+    }
+    int aiPlanHeroNode() {
+        if (standPlat != null) {
+            for (int i = 0; i < aiPNodePlat.size(); i++) if (aiPNodePlat.get(i) == standPlat) return i;
+            return -1;
+        }
+        if (!hOnGround) return -1;
+        float cx = hx + 1.3f;
+        int best = -1; float bd = 1e9f;
+        for (int i = 0; i < aiPNodes.size(); i++) {
+            if (aiPNodePlat.get(i) != null) continue;
+            float[] N = aiPNodes.get(i);
+            if (cx >= N[0] - 0.5f && cx <= N[1] + 0.5f) return i;
+            float d = Math.abs((N[0] + N[1]) / 2f - cx);
+            if (d < bd) { bd = d; best = i; }
+        }
+        return best;   // standing in a hazard span: the nearest honest floor
+    }
+    /** BFS over the room graph from the hero's surface to a surface
+     *  serving (tx, ty). Returns the node path (hero's node first) or
+     *  null when the graph proves there is no route. */
+    List<Integer> aiPlanFind(float tx, float ty) {
+        aiPlanBuildGraph();
+        int start = aiPlanHeroNode();
+        if (start < 0) return null;
+        int n = aiPNodes.size();
+        int[] prev = new int[n];
+        Arrays.fill(prev, -2);
+        prev[start] = -1;
+        ArrayDeque<Integer> q = new ArrayDeque<>();
+        q.add(start);
+        int found = -1;
+        while (!q.isEmpty()) {
+            int a = q.poll();
+            if (aiPlanServes(a, tx, ty)) { found = a; break; }
+            for (int b = 0; b < n; b++) {
+                if (prev[b] == -2 && aiPlanEdge(a, b) != 0) { prev[b] = a; q.add(b); }
+            }
+        }
+        if (found < 0) return null;
+        List<Integer> path = new ArrayList<>();
+        for (int c = found; c != -1; c = prev[c]) path.add(0, c);
+        return path;
+    }
+    boolean aiPlanReachable(float tx, float ty) { return aiPlanFind(tx, ty) != null; }
+    boolean aiPlanStart(Object goal, boolean forDetour, float tx, float ty, boolean replan) {
+        List<Integer> path = aiPlanFind(tx, ty);
+        if (path == null) return false;
+        if (!replan) { aiPlanBanEdges.clear(); aiPlanFails = 0; }
+        aiPlanPath.clear(); aiPlanPath.addAll(path);
+        aiPlanStep = aiPlanPath.size() > 1 ? 1 : 0;
+        aiPlanGoal = goal; aiPlanForDetour = forDetour;
+        aiPlanTx = tx; aiPlanTy = ty; aiPlanEdgeT = 0f;
+        return true;
+    }
+    /** Run memory: a PROOF (no path exists) retires a prize for the
+     *  whole run at once; an execution failure takes two strikes.
+     *  Run-scoped only — startAuto / startAutoCourse clear it, prefs
+     *  never see it. */
+    String aiGoalKey(int kind, float x, float y) {
+        return curLevel + ":" + kind + ":" + Math.round(x * 2) + ":" + Math.round(y * 2);
+    }
+    void aiRunNoteFail(String key, boolean proof) {
+        if (proof) { if (!aiRunBan.contains(key)) aiRunBan.add(key); return; }
+        int n = aiRunFails.containsKey(key) ? aiRunFails.get(key) + 1 : 1;
+        aiRunFails.put(key, n);
+        if (n >= 2 && !aiRunBan.contains(key)) aiRunBan.add(key);
+    }
+    boolean aiRunBanned(String key) { return aiRunBan.contains(key); }
+    /** The current plan's prize failed for good this attempt: record
+     *  it in the run memory, blacklist it for the attempt, and hand
+     *  control back to the keeper. */
+    void aiPlanFailGoal() {
+        if (aiPlanForDetour) {
+            Plat pl = (Plat) aiPlanGoal;
+            if (pl != null) {
+                if (!aiDetourBan.contains(pl)) aiDetourBan.add(pl);
+                aiRunNoteFail(aiGoalKey(9, pl.x + pl.w / 2f, pl.y), false);
+            }
+            if (aiDetourPlat == aiPlanGoal) { aiDetourPlat = null; aiDetourPw = null; }
+            aiPlanClear();
+        } else {
+            if (aiGoalObj != null && aiGoalObj == aiPlanGoal) {
+                aiRunNoteFail(aiGoalKey(aiGoalKind, aiGoalX, aiGoalY), false);
+                aiGoalBanNow();
+            }
+            aiPlanClear();
+        }
+    }
+    /** Drive the active plan one think tick. Fills aiOut and returns
+     *  true when the plan produced the tick's steering; returns false
+     *  when there is no plan, the hero is airborne (the air branch
+     *  steers to the target node), or the plan just completed (the
+     *  caller's own claim / cross logic resumes on the right
+     *  surface). Edge failures replan once with the failed edge
+     *  banned; the second failure retires the prize (aiPlanFailGoal). */
+    boolean aiPlanDrive() {
+        if (aiPlanGoal == null || aiPlanPath.isEmpty()) return false;
+        aiOut.goR = false; aiOut.goL = false; aiOut.jump = false; aiOut.full = true; aiOut.hold = false;
+        int cur = aiPlanHeroNode();
+        if (cur < 0) return false;   // airborne: the air branch steers
+        if (cur == aiPlanPath.get(aiPlanPath.size() - 1)) { aiPlanClear(); return false; }   // arrived
+        if (aiPlanStep >= aiPlanPath.size() || aiPlanPath.get(aiPlanStep - 1) != cur) {
+            // off the planned route (knocked off, a survival detour):
+            // replan from here, keeping the bans and the strike count
+            if (!aiPlanStart(aiPlanGoal, aiPlanForDetour, aiPlanTx, aiPlanTy, true)) { aiPlanFailGoal(); return true; }
+            if (aiPlanPath.size() <= 1) { aiPlanClear(); return false; }
+            cur = aiPlanPath.get(0);
+        }
+        int src = aiPlanPath.get(aiPlanStep - 1), dst = aiPlanPath.get(aiPlanStep);
+        aiPlanEdgeT += 0.1f;
+        if (aiPlanEdgeT > 4.5f) {
+            aiPlanBanEdges.add(src + ">" + dst);
+            aiPlanFails++;
+            aiPlanEdgeT = 0f;
+            if (aiPlanFails >= 2) { aiPlanFailGoal(); return true; }
+            if (!aiPlanStart(aiPlanGoal, aiPlanForDetour, aiPlanTx, aiPlanTy, true)) aiPlanFailGoal();
+            return true;
+        }
+        int kind = aiPlanEdge(src, dst);
+        float[] A = aiPNodes.get(src), B = aiPNodes.get(dst);
+        float heroCx = hx + 1.3f, dstCx = (B[0] + B[1]) / 2f;
+        if (kind == 3) {
+            float spx = A[3];
+            if (Math.abs(hx - spx) <= 1.0f) { aiOut.jump = true; aiOut.full = false; aiMountT = 0.9f; }
+            else if (hx < spx - 1.0f) aiOut.goR = true;
+            else aiOut.goL = true;
+        } else if (kind == 2) {
+            float rise = A[2] - B[2];
+            if (B[0] < A[1] && B[1] > A[0]) {
+                // overlapping spans: the target rides (partly) above
+                // this surface — hop from under its centre
+                if (Math.abs(heroCx - dstCx) > 1.5f) {
+                    if (dstCx > heroCx) aiOut.goR = true; else aiOut.goL = true;
+                } else { aiOut.jump = true; aiOut.full = rise > 3.4f; aiLandX = dstCx; }
+            } else if (dstCx > heroCx) {
+                if (hx >= A[1] - 3.0f) { aiOut.jump = true; aiOut.full = rise > 3.4f; aiLandX = dstCx; }
+                else aiOut.goR = true;
+            } else {
+                if (hx <= A[0] + 0.4f) { aiOut.jump = true; aiOut.full = rise > 3.4f; aiLandX = dstCx; }
+                else aiOut.goL = true;
+            }
+        } else {
+            if (dstCx > heroCx + 0.9f) aiOut.goR = true;
+            else if (dstCx < heroCx - 0.9f) aiOut.goL = true;
+            aiLandX = dstCx;
+        }
+        return true;
     }
 
     /** v2.2-beta4 SMARTER AUTO PLAY: a perception + behaviour layer over
@@ -11327,7 +11715,30 @@ public class GameView extends View {
             // snapshot/restore rules are unchanged.
             if (!jump && !hold) {
                 if (aiDetourPlat != null && !plats.contains(aiDetourPlat)) { aiDetourPlat = null; aiDetourPw = null; }   // stale ledge from another level
-                if (aiDetourPlat != null) {
+                boolean planDrove = false;
+                if (inRoom && aiPlanForDetour) {
+                    if (aiDetourPlat != null && aiPlanGoal == aiDetourPlat
+                            && (aiGoalKind == AIG_NONE || aiGoalPlat == aiDetourPlat)) {
+                        // v2.3-beta26: the planner drives the approach —
+                        // the detour's own clock is superseded by the
+                        // plan's edge budgets while it drives. One plan
+                        // slot, one driver: a detour only drives when no
+                        // goal owns the brain, or when it IS the goal's
+                        // own ledge hand-off.
+                        if (aiPlanDrive()) {
+                            planDrove = true;
+                            goR = aiOut.goR; goL = aiOut.goL; jump = aiOut.jump; full = aiOut.full;
+                            if (aiOut.hold) hold = true;
+                        }
+                        // a plan that completed this tick falls through
+                        // to the detour execution on the right surface
+                    } else if (aiGoalKind != AIG_NONE) {
+                        // a goal owns the brain: the detour yields (it
+                        // can re-acquire once the goal completes)
+                        aiDetourPlat = null; aiDetourPw = null; aiPlanClear();
+                    } else aiPlanClear();   // stale plan (its ledge went away)
+                }
+                if (!planDrove && aiDetourPlat != null) {
                     aiDetourT -= 0.1f;
                     Plat pl = aiDetourPlat;
                     if (aiDetourPw != null && aiDetourPw.got) {
@@ -11388,7 +11799,8 @@ public class GameView extends View {
                         }
                     }
                 }
-                if (aiDetourPlat == null && !jump && (foe == null || foeD >= 10f)) {
+                if (aiDetourPlat == null && !jump && (foe == null || foeD >= 10f)
+                        && !(inRoom && aiGoalKind != AIG_NONE)) {   // v2.3-beta26: in a room, no detour is acquired under an active goal (one plan slot)
                     // acquire: a power-up on a safe ledge first (a Heart
                     // Capsule at low hearts earns a wider search), then
                     // a coin cluster (2+ coins riding one ledge)
@@ -11397,12 +11809,13 @@ public class GameView extends View {
                         if (pw.got || pw.y >= groundY - 0.6f) continue;
                         float d = pw.x - heroCx;
                         float rng = (pw.kind == PW_HEART && hearts < 3) ? 22f : 15f;
-                        if (d < -2f || d > rng) continue;
+                        if (inRoom ? Math.abs(d) > 60f : (d < -2f || d > rng)) continue;   // v2.3-beta26: in a room the whole strip is in reach of a plan
                         Plat pl = null;
                         for (Plat p2 : plats) {
                             if (Math.abs(p2.y - pw.y) < 0.8f && pw.x > p2.x - 1f && pw.x < p2.x + p2.w + 1f) { pl = p2; break; }
                         }
-                        if (pl != null && !aiDetourBan.contains(pl) && !aiInBanZone(pl.x + pl.w / 2f) && aiDetourSafe(pl) && d < bestD) { bestD = d; bestPlat = pl; bestPw = pw; }
+                        if (pl != null && !aiDetourBan.contains(pl) && !aiInBanZone(pl.x + pl.w / 2f)
+                                && (inRoom ? !aiPlatHostile(pl) : aiDetourSafe(pl)) && Math.abs(d) < bestD) { bestD = Math.abs(d); bestPlat = pl; bestPw = pw; }
                     }
                     if (bestPlat == null) {
                         for (Plat pl : plats) {
@@ -11414,7 +11827,20 @@ public class GameView extends View {
                             }
                             if (n < 2) continue;
                             float d = (pl.x + pl.w / 2f) - heroCx;
-                            if (d > -2f && d < 15f && aiDetourSafe(pl)) { bestPlat = pl; bestPw = null; break; }
+                            // v2.3-beta26: in a room, the plan (checked
+                            // below) is the reachability proof, not the
+                            // single-hop safety test — the staircase
+                            // route is several hops the old test can't see
+                            if (inRoom ? (Math.abs(d) <= 60f && !aiPlatHostile(pl)) : (d > -2f && d < 15f && aiDetourSafe(pl))) { bestPlat = pl; bestPw = null; break; }
+                        }
+                    }
+                    if (bestPlat != null && inRoom && standPlat != bestPlat) {
+                        // v2.3-beta26: in a room a ledge is only chased
+                        // along a PLANNED route — no plan, no chase; a
+                        // run-banned ledge is never re-chased this run
+                        if (aiRunBanned(aiGoalKey(9, bestPlat.x + bestPlat.w / 2f, bestPlat.y))
+                                || !aiPlanStart(bestPlat, true, bestPlat.x + bestPlat.w / 2f, bestPlat.y, false)) {
+                            bestPlat = null; bestPw = null;
                         }
                     }
                     if (bestPlat != null) { aiDetourPlat = bestPlat; aiDetourPw = bestPw; aiDetourT = 6f; }
@@ -11445,7 +11871,33 @@ public class GameView extends View {
                         goR = false; goL = false; jump = false; hold = true;   // the claim consumes the tick
                     }
                 }
-                if (aiGoalKind != AIG_NONE && gdx < -1.2f) {
+                // v2.3-beta26: in a room, chest / shard / exit goals are
+                // routed by the PLANNER, not by beelining: the plan
+                // walks the staircase or rides the spring instead of
+                // steering at the prize through the ceiling. A plan is
+                // (re)built when the goal changes; if the graph can't
+                // route from here after all, the prize is retired on
+                // the spot (the selection filter normally proves this
+                // first). Survival pre-empts: while a foe forces a jump
+                // or a hold, the plan waits its turn.
+                boolean goalPlanDrove = false;
+                if (aiGoalKind != AIG_NONE && inRoom
+                        && (aiGoalKind == AIG_CHEST || aiGoalKind == AIG_SHARD || aiGoalKind == AIG_EXIT)) {
+                    if (aiPlanGoal != aiGoalObj) {
+                        if (aiPlanForDetour && aiGoalPlat != null && aiGoalPlat == aiPlanGoal) {
+                            goalPlanDrove = true;   // the goal's own hand-off detour is driving its plan (collecting, above)
+                        } else if (!aiPlanStart(aiGoalObj, false, aiGoalX, aiGoalY, false)) {
+                            aiRunNoteFail(aiGoalKey(aiGoalKind, aiGoalX, aiGoalY), true);
+                            aiGoalBanNow();
+                        }
+                    }
+                    if (aiGoalKind != AIG_NONE && aiPlanGoal == aiGoalObj && !jump && !hold && aiPlanDrive()) {
+                        goalPlanDrove = true;
+                        goR = aiOut.goR; goL = aiOut.goL; jump = aiOut.jump; full = aiOut.full;
+                        if (aiOut.hold) hold = true;
+                    }
+                }
+                if (!goalPlanDrove && aiGoalKind != AIG_NONE && gdx < -1.2f) {
                     // RETURN STEERING: walk back with mirrored survival —
                     // hop what blocks the way back, time the vents, stomp
                     // or leap what patrols into the path
@@ -11507,7 +11959,7 @@ public class GameView extends View {
                             else if (prevEnd > 0f) { goL = false; hold = true; }   // honestly too wide: never walk off backwards
                         }
                     }
-                } else if (aiGoalKind != AIG_NONE && (aiGoalKind == AIG_CHEST || aiGoalKind == AIG_SHARD)
+                } else if (!goalPlanDrove && aiGoalKind != AIG_NONE && (aiGoalKind == AIG_CHEST || aiGoalKind == AIG_SHARD)
                         && standPlat == null && Math.abs(hy - groundY) < 0.6f && aiGoalY < groundY - 1.2f) {
                     // VAULT MOUNT (v2.3-beta14): a prize beyond one jump's
                     // rise that rides a spring tower. A spring only fires
@@ -11589,7 +12041,15 @@ public class GameView extends View {
             }
             // steer onto an enemy below (the stomp landing); on a leap
             // (aiLandX well past the enemy) keep flying — never steer back
-            if (aiDetourPlat != null && hvy > 0f && hy > aiDetourPlat.y - 0.5f) {
+            if (aiPlanGoal != null && !aiPlanPath.isEmpty() && aiPlanStep < aiPlanPath.size() && hvy > 0f && aiMountT <= 0f) {
+                // v2.3-beta26: a planned flight — steer onto the target
+                // node's middle. aiMountT suppresses it: while a vault
+                // mount is pending the fall must stay neutral, or the
+                // steer drags him off the spring pad before it fires.
+                float[] B = aiPNodes.get(aiPlanPath.get(aiPlanStep));
+                float d = (B[0] + B[1]) / 2f - (hx + 1.3f);
+                if (Math.abs(d) > 0.9f) { goR = d > 0; goL = d < 0; }
+            } else if (aiDetourPlat != null && hvy > 0f && hy > aiDetourPlat.y - 0.5f) {
                 // v2.2-beta5: a loot detour in flight — aim for the ledge's middle
                 float d = (aiDetourPlat.x + aiDetourPlat.w / 2f) - (hx + 1.3f);
                 if (Math.abs(d) > 0.9f) { goR = d > 0; goL = d < 0; }
@@ -11838,6 +12298,7 @@ public class GameView extends View {
         resetForm();   // v2.3: a campaign starts SMALL like any fresh run (forms then persist level to level; a wipeout resets)
         aiCoinsSave = coins;
         for (int i = 0; i < 8; i++) aiRunGear[i] = false;   // v2.3-beta14: a run starts un-geared; what it earns, it earns hunting
+        aiRunBan.clear(); aiRunFails.clear();   // v2.3-beta26: the run memory starts empty with the run
         aiMode = AI_AUTO; demoMode = true; testMode = true;
         autoAttempt = 1; autoClearedN = 0; autoDeathsN = 0; autoAttemptsN = 0; autoFlawlessN = 0;
         autoEnd = 0; autoWall = -1; autoSpeed = autoPickSpeed; autoCard = false;
@@ -12116,6 +12577,7 @@ public class GameView extends View {
         resetForm();   // a fresh run starts SMALL, like any other
         aiCoinsSave = coins;
         for (int i = 0; i < 8; i++) aiRunGear[i] = false;   // v2.3-beta14: a run starts un-geared; what it earns, it earns hunting
+        aiRunBan.clear(); aiRunFails.clear();   // v2.3-beta26: the run memory starts empty with the run
         aiMode = AI_AUTO; demoMode = true; testMode = true;
         autoCustom = true;
         autoCourseIdx = idx; autoCourseHero = hero; autoReturn = returnTo; autoFromBuffer = fromBuffer;
