@@ -120,7 +120,7 @@ import java.util.Set;
 public class GameView extends View {
     // ---------- screens ----------
     static final int S_LOAD = 0, S_MAP = 1, S_LEVEL = 2, S_EDIT = 3;
-    static final String BUILD_VERSION = "2.3-beta11";   // v2.2: shown in Settings + HELP > ABOUT (build.sh stamps the same string)
+    static final String BUILD_VERSION = "2.3-beta12";   // v2.2: shown in Settings + HELP > ABOUT (build.sh stamps the same string)
     int screen = S_LOAD;
     float loadT = 0f;   // v0.6: start-screen clock (was the load timer; the start screen no longer auto-advances)
     static final String[] TIPS = {
@@ -524,6 +524,36 @@ public class GameView extends View {
     final RectF btnAutoPickStart = new RectF(), btnAutoPickCont = new RectF(),
             btnAutoPickSpeed = new RectF(), btnAutoPickBack = new RectF(),
             btnAutoCont = new RectF();   // the results card's CONTINUE (touch-interruptions only)
+
+    // ---------- v2.3-beta12 AUTO TAKES ON ANY COURSE ----------
+    // Jeff's core loop, stated 2026-12-08: the game is about BUILDING
+    // levels and letting AUTO take on the course you made — fix the map
+    // when AUTO can't get through, and let friends take on the same
+    // challenge. So the REAL AUTO (same brain, same 5-attempt discipline,
+    // same testMode/demoMode latch) also runs SINGLE courses: a made
+    // course from its launch card, a friend's course straight off an
+    // import, and the course open in the builder — unsaved edits and
+    // all. A course run is NOT a campaign: it never writes auto_best or
+    // auto_furthest, never advances, and its only persistence is the
+    // course's own verdict (fewest attempts AUTO has cleared THIS exact
+    // layout in — keyed to the slot + a layout fingerprint, so any edit
+    // retires the old number). endAuto/dismissAutoCard/tapAutoCard and
+    // the flag/death funnels branch on autoCustom; the campaign's code
+    // paths are untouched below those branches.
+    boolean autoCustom = false;      // a single-course run (or its results card) is live
+    int autoCourseIdx = -1;          // the slot the course lives in (the verdict's key)
+    String autoCourseName = "";      // the course's display name (meta name, else the slot's)
+    int autoCourseHero = 0;          // the hero this run uses (meta hero, else the launch pick)
+    int autoReturn = 0;              // where DONE lands: 0 = map, 1 = builder (buffer intact), 2 = import landing
+    boolean autoFromBuffer = false;  // the run was built from the editor's unsaved buffer
+    List<LObj> autoCourseObjs = null;   // the buffer snapshot a buffer run rebuilds from (attempts must face the SAME course)
+    List<LObj>[] autoCourseRooms = null;
+    float autoCourseW = 0f;
+    Meta autoCourseMeta = null;
+    int autoCourseFp = 0;            // fingerprint of the course as run (the verdict's anchor)
+    boolean autoCourseNewBest = false;
+    int pendingImportIdx = -1;       // the slot a finished import landed in (the "imported" modal)
+    final RectF btnCardAuto = new RectF(), edBtnAuto = new RectF();
 
     // ---------- v0.6 START SCREEN + INTRO CINEMATIC ----------
     // S_LOAD is now a game start screen: it never auto-advances. loadT is the
@@ -1442,7 +1472,7 @@ public class GameView extends View {
     LibItem dragLib = null; AppEntry dragApp = null; int dragObjIdx = -1;
     float dragPx = 0, dragPy = 0, dragOffX = 0, dragOffY = 0; boolean dragMoved = false;
     LibItem armedLib = null; AppEntry armedApp = null;   // tap-to-place arming
-    String modal = null;                  // "exit" | "reset" | null
+    String modal = null;                  // "exit" | "reset" | "draft" | "overwrite" | "imported" | null
     final RectF mBtn1 = new RectF(), mBtn2 = new RectF(), mBtn3 = new RectF();
     final RectF edBtnSave = new RectF(), edBtnTest = new RectF(), edBtnReset = new RectF(),
             edBtnExit = new RectF(), edBtnUndo = new RectF(), edBtnPrev = new RectF(), edBtnNext = new RectF();
@@ -1747,6 +1777,12 @@ public class GameView extends View {
             showToast("LEVEL IMPORTED TO SLOT " + (idx + 1) + "!");
             edTap();
             if (idx == editLevel) enterEditor(idx);
+            // v2.3-beta12: the import lands with its challenge attached —
+            // the modal offers PLAY / RUN AUTO / BUILD over the editor
+            // (enterEditor above already reloaded a same-slot buffer, so
+            // nothing stale sits under it).
+            pendingImportIdx = idx;
+            modal = "imported";
         } catch (Exception e) { showToast("IMPORT FAILED — NOTHING CHANGED"); }
     }
     /** Export (§3.12): MB1. + Base64(gzip(the level's own v4 JSON)). */
@@ -2273,6 +2309,16 @@ public class GameView extends View {
             if (on) { p.setColor(0xFFFFD23F); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(3.5f);
                 cv.drawRoundRect(r.left, r.top, r.right, r.bottom, C * 0.4f, C * 0.4f, p); p.setStyle(Paint.Style.FILL); }
         }
+        // v2.3-beta12: the AUTO verdict for the course IN THE BUFFER —
+        // keyed to the buffer's own fingerprint (the saveCustom source
+        // lists), so the first edit after a clear already reads UNBEATEN
+        // here: the old number described a course that no longer exists.
+        float vy = setHeroChips[0].bottom + C * 2.1f;
+        textPx(cv, "AUTO", px + C * 1.2f, vy + C * 1.55f, C * 1.25f, th().panelDim, Paint.Align.LEFT);
+        int bv = verdictFor(editLevel, courseFingerprint(edRoomMode ? edCourseStash : edObjs, editorRoomsSnapshot(), edRoomMode ? edCourseW : edWorldW));
+        textPx(cv, bv > 0 ? "CLEARED IN " + bv + " - THE SCOREBOARD FOR THIS EXACT COURSE"
+                        : "UNBEATEN - TAP AUTO \u25B6 IN THE DECK TO SEND AUTO IN",
+                px + C * 8.6f, vy + C * 1.55f, C * 1.15f, bv > 0 ? 0xFFFFD23F : th().panelText, Paint.Align.LEFT);
         // footer buttons + the mascot's explanation of the last row touched
         pixelButtonAt(cv, setBtnDup, "DUPLICATE", th().btnB, 0xFFFFFFFF);
         pixelButtonAt(cv, setBtnExport, "EXPORT CODE", th().btnOk, 0xFFFFFFFF);
@@ -2372,7 +2418,7 @@ public class GameView extends View {
             tp.setTextSize(C * 0.92f);
             while (tp.measureText(nm) > r.width() - 6 && nm.length() > 4) nm = nm.substring(0, nm.length() - 1);
             textPx(cv, nm, r.centerX(), r.top + r.height() * 0.80f, C * 0.92f, th().panelText, Paint.Align.CENTER);
-            String sub = (customSet.contains(i) ? "CUSTOM  " : "") + (bestStars(i) > 0 ? "★" + bestStars(i) : "");
+            String sub = (customSet.contains(i) ? "CUSTOM · " + (cavShown[i] > 0 ? "AUTO ✓" + cavShown[i] : "AUTO OPEN") + "  " : "") + (bestStars(i) > 0 ? "★" + bestStars(i) : "");   // v2.3-beta12: the picker carries the verdict too
             if (!sub.isEmpty()) textPx(cv, sub, r.centerX(), r.top + r.height() * 0.97f, C * 0.8f, th().accent2, Paint.Align.CENTER);
         }
         if (pickerMode == 0) pixelButtonAt(cv, pickerBtnImport, "IMPORT CODE", th().btnOk, 0xFFFFFFFF);
@@ -3989,6 +4035,7 @@ public class GameView extends View {
     void refreshCustomSet() {
         customSet.clear();
         for (int i = 0; i < 20; i++) if (customFile(i).exists()) customSet.add(i);
+        refreshVerdictCache();   // v2.3-beta12: the verdict cache rides the same funnel
     }
     boolean saveCustom(int idx, List<LObj> objs) { return saveCustom(idx, objs, COLS); }
     /** v0.5: custom JSON v2 — stores the world width so wide (270-cell) builder
@@ -4010,6 +4057,7 @@ public class GameView extends View {
             fos.write(json.getBytes("UTF-8"));
             fos.close();
             customSet.add(idx);
+            refreshVerdictCache();   // v2.3-beta12: a saved course re-reads its verdict (a changed layout retires the old one by fingerprint)
             return true;
         } catch (Exception e) { return false; }
     }
@@ -4192,6 +4240,7 @@ public class GameView extends View {
     void deleteCustom(int idx) {
         try { customFile(idx).delete(); } catch (Exception ignored) {}
         customSet.remove(idx);
+        refreshVerdictCache();   // v2.3-beta12: no file, no verdict on the map
     }
 
     // ---------- v1.8 autosave drafts (§3.13) ----------
@@ -7288,7 +7337,7 @@ public class GameView extends View {
                     else updateLevel(stepDt);
                 }
             }
-            if (cardActive) { cardT -= dt; if (cardT <= 0 && !cardBlocked()) cardActive = false; }   // v0.9: a blocked card waits for the right hero
+            if (cardActive) { cardT -= dt; if (cardT <= 0 && !cardBlocked() && !levelIsCustom) cardActive = false; }   // v0.9: a blocked card waits for the right hero (v2.3-beta12: a made course's card is a launch panel — it waits for a tap, not the timer)
             if (clearPanel) clearT += dt;
             // v0.6.1: attract switches teaser levels every ~60s too (a clear or
             // 3 fails inside updateLevel may already have advanced it).
@@ -10608,6 +10657,72 @@ public class GameView extends View {
      *  nothing, and the ONLY pref the start options add. */
     int autoFurthest() { return prefs.getInt("auto_furthest", 0); }
 
+    // ---------- v2.3-beta12: the per-course AUTO verdict ----------
+    /** The fingerprint a verdict is anchored to: the course's layout
+     *  (course + room objects, world width), coordinates quantised to
+     *  1/16 cell so the same course hashes identically from the editor
+     *  buffer and from its saved file. Change ANY object and the
+     *  fingerprint moves — the old verdict stops describing the course,
+     *  which is the reset-on-edit rule, enforced by arithmetic rather
+     *  than by remembering to clear anything. */
+    static int courseFingerprint(List<LObj> objs, List<LObj>[] rooms, float w) {
+        int h = 0x5EED;
+        h = 31 * h + Math.round(w * 16f);
+        if (objs != null) for (LObj o : objs) h = 31 * h + objHash(o);
+        if (rooms != null) for (List<LObj> rl : rooms) {
+            h = 31 * h + 0x1200;
+            if (rl != null) for (LObj o : rl) h = 31 * h + objHash(o);
+        }
+        return h;
+    }
+    private static int objHash(LObj o) {
+        int h = o.type * 131 + o.variant;
+        h = 31 * h + Math.round(o.x * 16f);
+        h = 31 * h + Math.round(o.y * 16f);
+        h = 31 * h + o.w;
+        h = 31 * h + (o.flip ? 1 : 0);
+        return h;
+    }
+    /** The fingerprint of the course SAVED in a slot, from the raw file
+     *  parse (never the migration path — a verdict lookup must not
+     *  delete or rewrite anything). 0 when the slot holds no file. */
+    int fileFingerprint(int idx) {
+        List<LObj> c = loadCustom(idx);
+        return c == null ? 0 : courseFingerprint(c, loadCustomRooms(idx), customWorldW(idx));
+    }
+    /** The standing verdict for one course identity: the attempts of
+     *  AUTO's best clear (1..5) when the record's fingerprint matches
+     *  THIS layout, else 0 — unbeaten, or beaten as some other course. */
+    int verdictFor(int idx, int fp) {
+        if (fp == 0) return 0;
+        return prefs.getInt("cav_fp_" + idx, 0) == fp ? prefs.getInt("cav_best_" + idx, 0) : 0;
+    }
+    /** The verdict for the course saved in a slot (0 for seeded slots —
+     *  verdicts belong to made courses). */
+    int courseVerdict(int idx) { return verdictFor(idx, fileFingerprint(idx)); }
+    /** Record a clear: a new fingerprint REPLACES the record (the old
+     *  number described another course); the same fingerprint only ever
+     *  improves it. The one pref family a course run may write — a
+     *  statistic about the course, read by no progression system. */
+    void recordVerdict(int idx, int fp, int attempts) {
+        if (fp == 0) return;
+        int before = verdictFor(idx, fp);
+        if (before == 0 || attempts < before)
+            prefs.edit().putInt("cav_fp_" + idx, fp).putInt("cav_best_" + idx, attempts).apply();
+        refreshVerdictCache();
+    }
+    /** The map, the launch card and the picker read verdicts from this
+     *  cache — refreshed at every mutation point (save / delete /
+     *  import / duplicate / a recorded clear), never parsed per frame. */
+    final int[] cavShown = new int[20];
+    void refreshVerdictCache() {
+        for (int i = 0; i < 20; i++) cavShown[i] = customSet.contains(i) ? courseVerdict(i) : 0;
+    }
+    String verdictText(int idx) {
+        int v = cavShown[idx];
+        return v > 0 ? "AUTO: CLEARED IN " + v : "AUTO: UNBEATEN";
+    }
+
     /** v2.3-beta6: tapping AUTO (either entry point) opens the start
      *  choice instead of launching: pick a start point, pick a speed,
      *  and the start-point tap itself is the GO. */
@@ -10727,6 +10842,13 @@ public class GameView extends View {
      *  skipping would falsify the answer to "can it get through ALL the
      *  levels?" */
     void autoAttemptFail() {
+        if (autoCustom) {   // v2.3-beta12: a course run retries ITS course build — never the campaign's next-level machinery, never the record
+            if (autoAttempt >= 5) { autoWall = curLevel; endAuto(2); return; }
+            autoAttempt++;
+            showToast("AUTO - ATTEMPT " + autoAttempt + " OF 5");
+            autoRunCourse();
+            return;
+        }
         if (autoAttempt >= 5) { autoWall = curLevel; endAuto(2); return; }
         autoAttempt++;
         showToast("AUTO - ATTEMPT " + autoAttempt + " OF 5");
@@ -10737,6 +10859,13 @@ public class GameView extends View {
      *  order. Clearing Level 20 — King Gear included, via aiBossDrive —
      *  finishes the campaign. */
     void autoLevelClear() {
+        if (autoCustom) {   // v2.3-beta12: the flag ends a course run — bank the verdict for THIS layout, then the course card (endAuto routes it)
+            int before = verdictFor(autoCourseIdx, autoCourseFp);
+            autoCourseNewBest = before == 0 || autoAttempt < before;
+            recordVerdict(autoCourseIdx, autoCourseFp, autoAttempt);
+            endAuto(1);
+            return;
+        }
         autoClearedN++;
         if (autoAttempt == 1) autoFlawlessN++;
         if (curLevel >= 19) { autoWall = 19; endAuto(1); return; }
@@ -10756,6 +10885,7 @@ public class GameView extends View {
      *  dismissAutoCard clears them; a player run clears them itself in
      *  buildLevel, so they can never leak into real play. */
     void endAuto(int kind) {
+        if (autoCustom) { endAutoCourse(kind); return; }   // v2.3-beta12: a course run ends on its own card — the campaign's books (auto_best included) stay shut
         autoEnd = kind;
         autoElapsedMs = System.currentTimeMillis() - autoStartMs;
         if (kind != 1 && autoWall < 0) autoWall = curLevel;
@@ -10775,6 +10905,7 @@ public class GameView extends View {
      *  cannot leak coins past the card — and the demo/test latches that
      *  endAuto deliberately kept are released. */
     void dismissAutoCard(boolean again) {
+        if (autoCustom) { dismissAutoCourseCard(again); return; }   // v2.3-beta12: a course card dismisses to its own landing (map / builder / import)
         coins = aiCoinsSave;
         prefs.edit().putInt("coins", coins).apply();
         autoCard = false;
@@ -10816,6 +10947,12 @@ public class GameView extends View {
      *  run — drawn, and live, only on a touch-interruption card
      *  (autoEnd == 3), where a frozen live state exists to resume. */
     void tapAutoCard(float x, float y) {
+        if (autoCustom) {   // v2.3-beta12: the course card's buttons — same rects, course landings
+            if (btnAutoAgain.contains(x, y)) { sfx(Snd.TAP); buzzMenu(); dismissAutoCourseCard(true); return; }
+            if (autoEnd == 3 && btnAutoCont.contains(x, y)) { sfx(Snd.TAP); buzzMenu(); resumeAutoCourse(); return; }
+            if (btnAutoDone.contains(x, y)) { sfx(Snd.TAP); buzzMenu(); dismissAutoCourseCard(false); return; }
+            return;
+        }
         if (btnAutoAgain.contains(x, y)) { sfx(Snd.TAP); buzzMenu(); dismissAutoCard(true); return; }
         if (autoEnd == 3 && btnAutoCont.contains(x, y)) { sfx(Snd.TAP); buzzMenu(); resumeAuto(); return; }
         if (btnAutoDone.contains(x, y)) { sfx(Snd.TAP); buzzMenu(); dismissAutoCard(false); return; }
@@ -10843,8 +10980,11 @@ public class GameView extends View {
         rect(cv, 0.3f, 4.95f, COLS - 0.6f, 3.15f, 0xD8101420);
         rect(cv, 0.3f, 4.95f, COLS - 0.6f, 0.28f, 0xFF2EC4B6);
         drawCharFigure(cv, heroChar, 2.5f, 7.95f, 2.7f, true);
-        text(cv, "AUTO " + (curLevel + 1) + "/20 - " + LEVELS[curLevel].name.toUpperCase(Locale.US)
-                + " - " + CAST_NAMES[heroChar], 4.6f, 6.35f, 1.15f, 0xFFFFFFFF, Paint.Align.LEFT);
+        if (autoCustom)   // v2.3-beta12: a course run's ribbon names the course under challenge, not a campaign leg
+            text(cv, "AUTO vs " + autoCourseName + " - " + CAST_NAMES[heroChar], 4.6f, 6.35f, 1.15f, 0xFFFFFFFF, Paint.Align.LEFT);
+        else
+            text(cv, "AUTO " + (curLevel + 1) + "/20 - " + LEVELS[curLevel].name.toUpperCase(Locale.US)
+                    + " - " + CAST_NAMES[heroChar], 4.6f, 6.35f, 1.15f, 0xFFFFFFFF, Paint.Align.LEFT);
         for (int i = 0; i < 5; i++)
             rect(cv, 4.6f + i * 1.15f, 6.85f, 0.85f, 0.85f, i < autoAttempt - 1 ? 0xFF4A5468 : 0xFFFFD23F);
         text(cv, "ATTEMPT " + autoAttempt + "/5    TIME " + autoTimeText(System.currentTimeMillis() - autoStartMs)
@@ -10859,6 +10999,7 @@ public class GameView extends View {
      *  AI-skill finding ("THIS ONE NEEDS A HUMAN"), never blamed on the
      *  level: the seeded levels are budget-proven clearable (§5). */
     void drawAutoCard(Canvas cv) {
+        if (autoCustom) { drawAutoCourseCard(cv); return; }   // v2.3-beta12: a course run gets its own card (verdict, not campaign tallies)
         rectPx(cv, 0, 0, W, H, 0xB3000000);
         float px = W * 0.06f, pw = W * 0.88f, py = H * 0.12f, ph = C * 37.5f;
         drawPanelFrame(cv, px, py, pw, ph, "AUTO CAMPAIGN");
@@ -10904,6 +11045,200 @@ public class GameView extends View {
             pixelButton(cv, btnAutoDone, px + pw - C * 1.2f - bw, by, bw, C * 3.8f, "DONE", th().accent2, th().inkOnAccent);
         } else {
             btnAutoCont.set(0, 0, 0, 0);   // a self-ended run has nothing to resume — no live rect, no button
+            pixelButton(cv, btnAutoAgain, px + C * 1.2f, py + ph - C * 5.4f, pw * 0.42f, C * 3.8f, "AGAIN", 0xFF2EC4B6, 0xFF06231F);
+            pixelButton(cv, btnAutoDone, px + pw - C * 1.2f - pw * 0.42f, py + ph - C * 5.4f, pw * 0.42f, C * 3.8f, "DONE", th().accent2, th().inkOnAccent);
+        }
+    }
+
+    // ================= v2.3-beta12 AUTO TAKES ON ANY COURSE =================
+    /** A course's display name: its author's meta name when it has one,
+     *  else the slot's own name (the pickerSlotName rule). */
+    String courseDisplayName(int idx, Meta m) {
+        if (m != null && !m.name.isEmpty()) return m.name.toUpperCase(Locale.US);
+        return LEVELS[idx].name.toUpperCase(Locale.US);
+    }
+
+    static List<LObj> copyObjs(List<LObj> src) {
+        List<LObj> s = new ArrayList<>();
+        if (src != null) for (LObj o : src) s.add(o.copy());
+        return s;
+    }
+
+    /** Start a single-course AUTO run — the REAL AUTO (aiMode AI_AUTO,
+     *  the same aiThink discipline, the same 5-attempt wall, the same
+     *  coin snapshot), aimed at ONE course instead of the campaign.
+     *  Entered from the course's launch card (returnTo 0), the builder's
+     *  deck (1 — fromBuffer, the unsaved buffer IS the course), or an
+     *  import's landing modal (2). The hero was resolved by the caller:
+     *  the course's meta hero when it carries one, else the player's
+     *  standing pick (the launch card's cast row — Nando by default).
+     *  Nothing here writes a campaign pref: autoRunLevel is never
+     *  called, so auto_furthest cannot move, and endAuto routes to
+     *  endAutoCourse, so auto_best cannot move either. */
+    void startAutoCourse(int idx, int hero, int returnTo, boolean fromBuffer) {
+        if (introActive) stopIntro();   // a course run from the start screen's orbit replaces the cinematic cleanly, like the campaign
+        resetForm();   // a fresh run starts SMALL, like any other
+        aiCoinsSave = coins;
+        aiMode = AI_AUTO; demoMode = true; testMode = true;
+        autoCustom = true;
+        autoCourseIdx = idx; autoCourseHero = hero; autoReturn = returnTo; autoFromBuffer = fromBuffer;
+        autoAttempt = 1; autoAttemptsN = 0; autoDeathsN = 0; autoClearedN = 0; autoFlawlessN = 0;
+        autoEnd = 0; autoWall = -1; autoSpeed = 1; autoCard = false;
+        autoCourseNewBest = false;
+        if (fromBuffer) {
+            if (edRoomMode) exitRoomEdit();   // the run faces the whole course, never one room
+            autoCourseObjs = snapshotObjs();
+            autoCourseRooms = editorRoomsSnapshot();
+            autoCourseW = edWorldW;
+            autoCourseMeta = edMeta != null ? edMeta.copy() : new Meta();
+            autoCourseName = courseDisplayName(idx, autoCourseMeta);
+            autoCourseFp = courseFingerprint(autoCourseObjs, autoCourseRooms, autoCourseW);
+        } else {
+            autoCourseObjs = null; autoCourseRooms = null; autoCourseMeta = null;
+            autoCourseName = courseDisplayName(idx, loadMeta(customFile(idx)));
+            autoCourseFp = fileFingerprint(idx);
+        }
+        autoStartMs = System.currentTimeMillis(); autoElapsedMs = 0;
+        autoRunCourse();
+        screen = S_LEVEL;
+        showToast("AUTO vs " + autoCourseName + " - " + CAST_NAMES[hero]);
+    }
+
+    /** The builder deck's RUN AUTO: the course in the buffer — unsaved
+     *  edits included — with the builder's own hero rule (the meta hero
+     *  when the author set one, else the selected character, TEST/WATCH's
+     *  rule). The fix loop stays tight: edit, run, read the card, land
+     *  back in the builder with the buffer untouched. */
+    void startAutoCourseFromBuilder() {
+        int hero = edMeta != null && edMeta.hero >= 0 ? edMeta.hero : selChar;
+        startAutoCourse(editLevel, hero, 1, true);
+    }
+
+    /** Build (or rebuild) the course for one attempt: the coin snapshot
+     *  is restored (the autoRunLevel pattern), the AI's within-level
+     *  learning is cleared, the attempt is counted. A buffer run rebuilds
+     *  from its start-of-run snapshot — every attempt faces the SAME
+     *  course, even though the editor buffer sits untouched behind it.
+     *  A file run goes through buildSeededRun, the one shared loader. */
+    void autoRunCourse() {
+        coins = aiCoinsSave;
+        prefs.edit().putInt("coins", coins).apply();
+        autoAttemptsN++;
+        aiFails = 0; aiStuckT = 0f; aiThinkT = 0f; aiSampleT = 0f;
+        aiDeathPits.clear(); aiHurtSpots.clear();
+        aiDetourBan.clear(); aiAscentBan.clear(); aiBanZones.clear(); aiLowRoute = false; aiAscentShiftPlat = null; aiAscentShiftBlock = null; aiProgX = -999f; aiProgT = 0f; aiEscapeT = 0f;
+        if (autoFromBuffer) {
+            srcRooms = autoCourseRooms;
+            runMeta = autoCourseMeta;
+            heroChar = autoCourseHero;
+            buildCustomRuntime(copyObjs(autoCourseObjs), autoCourseIdx, autoCourseW);
+        } else {
+            buildSeededRun(autoCourseIdx);   // heroChar resolves to autoCourseHero inside — autoCustom is live
+        }
+        hearts = 3; testMode = true; demoMode = true;
+        aiLastX = hx;
+    }
+
+    /** A course run's end (endAuto routes here while autoCustom): the
+     *  campaign end's shape — snapshot restored, pad cleared, card up,
+     *  latches held under the card — minus every campaign write. The
+     *  verdict was already banked by autoLevelClear on a clear. */
+    void endAutoCourse(int kind) {
+        autoEnd = kind;
+        autoElapsedMs = System.currentTimeMillis() - autoStartMs;
+        aiMode = 0;
+        autoHeldCoins = coins;   // a touch-interruption can be CONTINUEd, exactly like the campaign's
+        coins = aiCoinsSave;
+        prefs.edit().putInt("coins", coins).apply();
+        clearPad();
+        autoCard = true;
+    }
+
+    /** Leave the course card: AGAIN reruns the same course fresh; DONE
+     *  lands where the run was launched from. A builder landing rebuilds
+     *  the editor MIRROR only — the buffer itself was never touched, so
+     *  the edit session resumes exactly where it left off (no reload,
+     *  no draft modal). An import landing on the imported slot reloads
+     *  that slot (the import already replaced its buffer in doImport);
+     *  anywhere else it also just rebuilds the mirror. */
+    void dismissAutoCourseCard(boolean again) {
+        coins = aiCoinsSave;
+        prefs.edit().putInt("coins", coins).apply();
+        autoCard = false;
+        testMode = false; demoMode = false;
+        int idx = autoCourseIdx, hero = autoCourseHero, ret = autoReturn;
+        boolean fromBuf = autoFromBuffer;
+        autoCustom = false;
+        if (again) { startAutoCourse(idx, hero, ret, fromBuf); return; }
+        if (ret == 1 || ret == 2) {
+            if (ret == 2 && idx == editLevel) { enterEditor(idx); return; }
+            srcRooms = edRooms;
+            editorRebuild();
+            screen = S_EDIT;
+        } else screen = S_MAP;
+    }
+
+    /** v2.3-beta12: CONTINUE for a course run — the resumeAuto contract
+     *  verbatim: the frozen level unfreezes, attempts/tallies/speed and
+     *  the cap clock are all kept, the held coins are spent back. */
+    void resumeAutoCourse() {
+        coins = autoHeldCoins;
+        prefs.edit().putInt("coins", coins).apply();
+        autoCard = false;
+        aiMode = AI_AUTO;
+        showToast("AUTO RESUMED - " + autoCourseName + ", ATTEMPT " + autoAttempt + " OF 5");
+    }
+
+    /** v2.3-beta12: the course results card — the campaign card's kit
+     *  and honesty, reporting on ONE course: its name, the hero, the
+     *  attempts and deaths it took, the time, and the verdict line that
+     *  is the friends-challenge scoreboard. */
+    void drawAutoCourseCard(Canvas cv) {
+        rectPx(cv, 0, 0, W, H, 0xB3000000);
+        float px = W * 0.06f, pw = W * 0.88f, py = H * 0.12f, ph = C * 34.5f;
+        drawPanelFrame(cv, px, py, pw, ph, "AUTO CHALLENGE");
+        drawCharFigure(cv, heroChar, (px + C * 5.4f) / C, (py + C * 11.4f) / C, 5.6f, true);
+        String head = autoEnd == 1 ? "AUTO CLEARED IT!"
+                : autoEnd == 2 ? "AUTO COULDN'T GET THROUGH"
+                : autoEnd == 4 ? "TIME - AUTO RESTS"
+                : "STOPPED BY YOU";
+        textPx(cv, head, px + C * 9.4f, py + C * 8.2f, C * 1.7f, 0xFFFFD23F, Paint.Align.LEFT);
+        float ly = py + C * 14.6f;
+        textPx(cv, autoCourseName, W / 2f, ly, C * 1.5f, th().panelText, Paint.Align.CENTER);
+        ly += C * 2.5f;
+        textPx(cv, "HERO " + CAST_NAMES[autoCourseHero] + "    ATTEMPTS " + autoAttemptsN + "    DEATHS " + autoDeathsN,
+                W / 2f, ly, C * 1.3f, th().panelText, Paint.Align.CENTER);
+        ly += C * 2.5f;
+        textPx(cv, "TIME " + autoTimeText(autoElapsedMs), W / 2f, ly, C * 1.3f, th().panelText, Paint.Align.CENTER);
+        ly += C * 2.9f;
+        if (autoEnd == 1) {
+            textPx(cv, "AUTO: CLEARED IN " + autoAttempt + (autoCourseNewBest ? " - NEW BEST!" : ""),
+                    W / 2f, ly, C * 1.5f, 0xFFFFD23F, Paint.Align.CENTER);
+            ly += C * 2.7f;
+        } else if (autoEnd == 2) {
+            textPx(cv, "AUTO: UNBEATEN.", W / 2f, ly, C * 1.4f, 0xFFFF9F1C, Paint.Align.CENTER);
+            ly += C * 2.2f;
+            textPx(cv, "THIS ONE NEEDS A HUMAN - OR A FIX IN THE BUILDER.", W / 2f, ly, C * 1.25f, 0xFFFF9F1C, Paint.Align.CENTER);
+            ly += C * 2.7f;
+        } else {
+            int standing = verdictFor(autoCourseIdx, autoCourseFp);
+            textPx(cv, standing > 0 ? "AUTO'S BEST HERE: CLEARED IN " + standing : "AUTO: UNBEATEN SO FAR",
+                    W / 2f, ly, C * 1.25f, th().panelDim, Paint.Align.CENTER);
+            ly += C * 2.7f;
+        }
+        if (autoFromBuffer) {
+            textPx(cv, "THE VERDICT COUNTS FOR THE COURSE AS IT STANDS - EDIT IT AND IT RESETS.",
+                    W / 2f, ly, C * 1.0f, th().panelDim, Paint.Align.CENTER);
+            ly += C * 2.1f;
+        }
+        textPx(cv, "AUTO SAVES NOTHING - YOUR PROGRESS IS UNTOUCHED.", W / 2f, ly, C * 1.15f, 0xFF2EC4B6, Paint.Align.CENTER);
+        if (autoEnd == 3) {
+            float bw = pw * 0.295f, by = py + ph - C * 5.4f;
+            pixelButton(cv, btnAutoAgain, px + C * 1.2f, by, bw, C * 3.8f, "AGAIN", 0xFF2EC4B6, 0xFF06231F);
+            pixelButton(cv, btnAutoCont, px + (pw - bw) / 2f, by, bw, C * 3.8f, "CONTINUE", 0xFFFFD23F, 0xFF5A3400);
+            pixelButton(cv, btnAutoDone, px + pw - C * 1.2f - bw, by, bw, C * 3.8f, "DONE", th().accent2, th().inkOnAccent);
+        } else {
+            btnAutoCont.set(0, 0, 0, 0);
             pixelButton(cv, btnAutoAgain, px + C * 1.2f, py + ph - C * 5.4f, pw * 0.42f, C * 3.8f, "AGAIN", 0xFF2EC4B6, 0xFF06231F);
             pixelButton(cv, btnAutoDone, px + pw - C * 1.2f - pw * 0.42f, py + ph - C * 5.4f, pw * 0.42f, C * 3.8f, "DONE", th().accent2, th().inkOnAccent);
         }
@@ -12417,6 +12752,17 @@ public class GameView extends View {
             textPx(cv, "RECOMMENDED: " + CAST_NAMES[rec] + " — " + CAST_ABIL[rec], W / 2f, py + C * 13.4f, C * 1.3f, 0xFF9FD8FF, Paint.Align.CENTER);
         else
             textPx(cv, "ANY HERO WORKS HERE", W / 2f, py + C * 13.4f, C * 1.3f, 0xFF9FD8FF, Paint.Align.CENTER);
+        if (levelIsCustom) {
+            // v2.3-beta12: a made course's launch card is a real launch
+            // panel — it carries the course's AUTO verdict and the
+            // RUN AUTO challenge button (the cast row above is the hero
+            // pick when the course carries no meta hero of its own).
+            int v = cavShown[curLevel];
+            textPx(cv, v > 0 ? "AUTO: CLEARED IN " + v : "AUTO: UNBEATEN", W / 2f, py + C * 16.4f, C * 1.25f,
+                    v > 0 ? 0xFFFFD23F : 0xFFB8C4D4, Paint.Align.CENTER);
+            pixelButton(cv, btnCardAuto, W / 2f - pw * 0.26f, py + C * 18.8f, pw * 0.52f, C * 3.8f,
+                    "RUN AUTO \u25B6", 0xFF2EC4B6, 0xFF06231F);
+        } else btnCardAuto.set(0, 0, 0, 0);
         float rowBase = py + ph - C * 6.4f;
         for (int i = 0; i < 5; i++) {
             float cx = W / 2f + (i - 2) * C * 6.6f;
@@ -13123,6 +13469,16 @@ public class GameView extends View {
             return;
         }
         if (cardActive) {
+            // v2.3-beta12: RUN AUTO on a made course's launch card — the
+            // hero is the course's meta hero when it carries one, else
+            // the card's own cast-row pick (selChar)
+            if (levelIsCustom && btnCardAuto.contains(x, y)) {
+                int hero = runMeta != null && runMeta.hero >= 0 ? runMeta.hero : selChar;
+                cardActive = false;
+                sfx(Snd.TAP); buzzMenu();
+                startAutoCourse(curLevel, hero, 0, false);
+                return;
+            }
             // v0.9: the mini cast row selects; a required mismatch keeps the card up
             for (int i = 0; i < 5; i++) {
                 if (cardCastRects[i].contains(x, y)) {
@@ -14062,9 +14418,11 @@ public class GameView extends View {
             for (int i = 0; i < 5; i++) tb[i].set(C * 0.6f + i * (bwM + C * 0.45f), r1, C * 0.6f + i * (bwM + C * 0.45f) + bwM, r1 + bhh);
             tbVar.set(0, 0, 0, 0); tbWm.set(0, 0, 0, 0); tbWp.set(0, 0, 0, 0); tbRoom.set(0, 0, 0, 0);
             edBtnPaste.set(0, 0, 0, 0);
-            edBtnLib.set(C * 0.6f, r2, W * 0.45f, r2 + bhh);
-            edBtnTest.set(W * 0.45f + C * 0.5f, r2, W * 0.72f, r2 + bhh);
-            edBtnWatch.set(W * 0.72f + C * 0.5f, r2, W - C * 0.6f, r2 + bhh);
+            float bwQ = (W - C * 1.2f - 3 * C * 0.5f) / 4f;   // v2.3-beta12: the deck's main row goes four-wide — RUN AUTO joins LIBRARY/TEST/WATCH in every state
+            edBtnLib.set(C * 0.6f, r2, C * 0.6f + bwQ, r2 + bhh);
+            edBtnTest.set(C * 0.6f + bwQ + C * 0.5f, r2, C * 0.6f + bwQ * 2 + C * 0.5f, r2 + bhh);
+            edBtnWatch.set(C * 0.6f + bwQ * 2 + C * 1.0f, r2, C * 0.6f + bwQ * 3 + C * 1.0f, r2 + bhh);
+            edBtnAuto.set(C * 0.6f + bwQ * 3 + C * 1.5f, r2, W - C * 0.6f, r2 + bhh);
         } else if (!trayOpen && edSel >= 0 && edSel < edObjs.size()) {
             // selection actions row (8 big buttons; 9 with a door selected
             // or in ROOM mode — the ROOM/EXIT button joins, §3.5; COPY is
@@ -14080,9 +14438,11 @@ public class GameView extends View {
             if (!hasVariant(selO)) tbVar.set(0, 0, 0, 0);
             if (!resizable(selO)) { tbWm.set(0, 0, 0, 0); tbWp.set(0, 0, 0, 0); }
             edBtnPaste.set(0, 0, 0, 0);
-            edBtnLib.set(C * 0.6f, r2, W * 0.45f, r2 + bhh);
-            edBtnTest.set(W * 0.45f + C * 0.5f, r2, W * 0.72f, r2 + bhh);
-            edBtnWatch.set(W * 0.72f + C * 0.5f, r2, W - C * 0.6f, r2 + bhh);
+            float bwQ = (W - C * 1.2f - 3 * C * 0.5f) / 4f;   // v2.3-beta12: four-wide (see MULTI)
+            edBtnLib.set(C * 0.6f, r2, C * 0.6f + bwQ, r2 + bhh);
+            edBtnTest.set(C * 0.6f + bwQ + C * 0.5f, r2, C * 0.6f + bwQ * 2 + C * 0.5f, r2 + bhh);
+            edBtnWatch.set(C * 0.6f + bwQ * 2 + C * 1.0f, r2, C * 0.6f + bwQ * 3 + C * 1.0f, r2 + bhh);
+            edBtnAuto.set(C * 0.6f + bwQ * 3 + C * 1.5f, r2, W - C * 0.6f, r2 + bhh);
         } else if (!trayOpen && edRoomMode) {
             // v1.3: in ROOM mode with nothing selected, EXIT ROOM owns r1.
             // v2.3-beta8: LIBRARY/TEST/WATCH share r1 beside it (the same
@@ -14091,11 +14451,12 @@ public class GameView extends View {
             // room, so the builder's library vanished inside door rooms.
             // The tray edits edObjs, which in ROOM mode IS the room's
             // list; TEST/WATCH exit room mode first, as they always did.
-            float bwR = (W - C * 1.2f - 3 * C * 0.45f) / 4f;
+            float bwR = (W - C * 1.2f - 4 * C * 0.45f) / 5f;   // v2.3-beta12: five-wide — RUN AUTO joins the room row too (it exits room mode first, like TEST/WATCH)
             tbRoom.set(C * 0.6f, r1, C * 0.6f + bwR, r1 + bhh);
             edBtnLib.set(C * 0.6f + bwR + C * 0.45f, r1, C * 0.6f + bwR * 2 + C * 0.45f, r1 + bhh);
             edBtnTest.set(C * 0.6f + bwR * 2 + C * 0.9f, r1, C * 0.6f + bwR * 3 + C * 0.9f, r1 + bhh);
             edBtnWatch.set(C * 0.6f + bwR * 3 + C * 1.35f, r1, C * 0.6f + bwR * 4 + C * 1.35f, r1 + bhh);
+            edBtnAuto.set(C * 0.6f + bwR * 4 + C * 1.8f, r1, W - C * 0.6f, r1 + bhh);
             edBtnPaste.set(0, 0, 0, 0);
             edBtnSave.set(C * 0.6f, r2, W / 2f - C * 0.3f, r2 + bhh);
             edBtnExit.set(W / 2f + C * 0.3f, r2, W - C * 0.6f, r2 + bhh);
@@ -14103,17 +14464,21 @@ public class GameView extends View {
             tbRoom.set(0, 0, 0, 0);
             if (!edClip.isEmpty()) {
                 // v1.8 (§3.3): PASTE joins the BROWSE row while the clipboard lives
-                float avail = W - C * 1.2f - 3 * C * 0.5f;
-                float w0 = avail * 0.34f, wN = avail * 0.22f;
+                // v2.3-beta12: RUN AUTO joins too — five across, LIBRARY keeps the wide share
+                float avail = W - C * 1.2f - 4 * C * 0.5f;
+                float w0 = avail * 0.28f, wN = avail * 0.18f;
                 edBtnLib.set(C * 0.6f, r1, C * 0.6f + w0, r1 + bhh);
                 edBtnTest.set(C * 0.6f + w0 + C * 0.5f, r1, C * 0.6f + w0 + C * 0.5f + wN, r1 + bhh);
                 edBtnWatch.set(C * 0.6f + w0 + wN + C * 1.0f, r1, C * 0.6f + w0 + wN * 2 + C * 1.0f, r1 + bhh);
+                edBtnAuto.set(C * 0.6f + w0 + wN * 2 + C * 1.5f, r1, W - C * 0.6f - wN - C * 0.5f, r1 + bhh);
                 edBtnPaste.set(W - C * 0.6f - wN, r1, W - C * 0.6f, r1 + bhh);
             } else {
                 edBtnPaste.set(0, 0, 0, 0);
-                edBtnLib.set(C * 0.6f, r1, W * 0.45f, r1 + bhh);
-                edBtnTest.set(W * 0.45f + C * 0.5f, r1, W * 0.72f, r1 + bhh);
-                edBtnWatch.set(W * 0.72f + C * 0.5f, r1, W - C * 0.6f, r1 + bhh);
+                float bwQ = (W - C * 1.2f - 3 * C * 0.5f) / 4f;   // v2.3-beta12: four-wide (see MULTI)
+                edBtnLib.set(C * 0.6f, r1, C * 0.6f + bwQ, r1 + bhh);
+                edBtnTest.set(C * 0.6f + bwQ + C * 0.5f, r1, C * 0.6f + bwQ * 2 + C * 0.5f, r1 + bhh);
+                edBtnWatch.set(C * 0.6f + bwQ * 2 + C * 1.0f, r1, C * 0.6f + bwQ * 3 + C * 1.0f, r1 + bhh);
+                edBtnAuto.set(C * 0.6f + bwQ * 3 + C * 1.5f, r1, W - C * 0.6f, r1 + bhh);
             }
             edBtnSave.set(C * 0.6f, r2, W / 2f - C * 0.3f, r2 + bhh);
             edBtnExit.set(W / 2f + C * 0.3f, r2, W - C * 0.6f, r2 + bhh);
@@ -14296,6 +14661,7 @@ public class GameView extends View {
                 if (edBtnLib.contains(x, y)) { trayOpen = true; edTap(); return true; }
                 if (edBtnTest.contains(x, y)) { edTestHeld = true; edTestLpFired = false; edTestDownMs = System.currentTimeMillis(); return true; }   // v1.9 (§3.7): tap fires on release; a 600ms hold arms TEST FROM HERE (frame-checked in drawEditor)
                 if (edBtnWatch.contains(x, y)) { edTap(); startWatch(); return true; }
+                if (edBtnAuto.contains(x, y)) { edTap(); startAutoCourseFromBuilder(); return true; }   // v2.3-beta12: the real AUTO takes on the buffer — unsaved edits included
                 if (edSelSet.size() < 2 && edBtnPaste.width() > 0 && edBtnPaste.contains(x, y)) {
                     pasteArmed = true; edTap();
                     showToast("PASTE ARMED — TAP THE LEVEL TO STAMP ×" + edClip.size());
@@ -14630,6 +14996,23 @@ public class GameView extends View {
             } else if (mBtn3.contains(x, y)) { modal = null; pendingDupTarget = -1; pendingImportTarget = -1; }
             return;
         }
+        if ("imported".equals(modal)) {   // v2.3-beta12: PLAY it, let AUTO test it, or open the builder
+            int idx = pendingImportIdx;
+            if (mBtn1.contains(x, y)) {
+                modal = null; pendingImportIdx = -1;
+                pendingCard = true; buildLevel(idx); screen = S_LEVEL;   // the map-tap entry, card and all
+            } else if (mBtn2.contains(x, y)) {
+                modal = null; pendingImportIdx = -1;
+                Meta fm = loadMeta(customFile(idx));
+                int hero = fm != null && fm.hero >= 0 ? fm.hero : selChar;   // the code's hero when it carries one, else the standing pick
+                startAutoCourse(idx, hero, 2, false);
+            } else if (mBtn3.contains(x, y)) {
+                modal = null; pendingImportIdx = -1;
+                if (idx != editLevel && !edDirty) enterEditor(idx);
+                else if (idx != editLevel) showToast("SAVE OR EXIT FIRST — THEN SWITCH");
+            }
+            return;
+        }
         if ("exit".equals(modal)) {
             if (mBtn1.contains(x, y)) { saveEditor(); modal = null; screen = S_MAP; }
             else if (mBtn2.contains(x, y)) { modal = null; edDirty = false; deleteDraft(editLevel); screen = S_MAP; }   // v1.8: an explicit DISCARD buries the draft too
@@ -14863,7 +15246,7 @@ public class GameView extends View {
         List<LObj> custom = loadCustomOrSeeded(idx);
         if (custom != null) {
             runMeta = loadMeta(customFile(idx));   // v1.9: the override's meta rides along
-            heroChar = runMeta != null && runMeta.hero >= 0 ? runMeta.hero : designChar(idx);
+            heroChar = autoCustom ? autoCourseHero : (runMeta != null && runMeta.hero >= 0 ? runMeta.hero : designChar(idx));   // v2.3-beta12: a course run's hero was resolved at its launch panel (meta hero, else the player's pick) — the campaign/teaser keep the designed-hero rule
             srcRooms = loadCustomRooms(idx);
             // the gates/boss spec is genWide side-state, never stored
             // in the file: arm the CURRENT one (generated objects
@@ -14875,7 +15258,7 @@ public class GameView extends View {
             return;
         }
         runMeta = null;   // v1.9: a seeded run carries no meta
-        heroChar = designChar(idx);   // v0.9: teasers run the designed character
+        heroChar = autoCustom ? autoCourseHero : designChar(idx);   // v0.9: teasers run the designed character (v2.3-beta12: a course run keeps its launch hero)
         srcRooms = seededRooms(idx); curCustom = false;   // mirror buildForPlay's seeded branch (was: left stale from the previous build)
         List<LObj> wide = genWide(idx);
         verifyRoute(wideSegs, wide);
@@ -15256,6 +15639,11 @@ public class GameView extends View {
             int bst = bestStars(i);
             for (int k = 0; k < bst; k++)
                 drawStarShape(cv, nodeX[i] + (k - 1) * C * 1.15f, nodeY[i] + rad + C * 2.9f, C * 0.52f, 0xFFFFD23F);
+            // v2.3-beta12: a made course wears its AUTO verdict under its
+            // name — the friends-challenge scoreboard, readable at a glance
+            if (customSet.contains(i))
+                textPx(cv, verdictText(i), nodeX[i], nodeY[i] + rad + C * 4.35f, C * 0.78f,
+                        cavShown[i] > 0 ? 0xFFFFD23F : 0xFFB8C4D4, Paint.Align.CENTER);
             // v1.3 (§4.3): the shard tell — a slate shard beside the name
             // while this level still hides one, gold once all are found.
             int sb = levelShardBits(i);
@@ -18336,6 +18724,7 @@ public class GameView extends View {
         pixelButtonAt(cv, edBtnLib, "+ LIBRARY", th().accent, th().inkOnAccent);
         pixelButtonAt(cv, edBtnTest, spawnPlacing ? "TAP LEVEL…" : testSpawnSet ? "TEST ▶ HERE" : "TEST", th().btnOk, 0xFFFFFFFF);   // v1.9 (§3.7)
         pixelButtonAt(cv, edBtnWatch, "WATCH", th().btnA, 0xFFFFFFFF);
+        pixelButtonAt(cv, edBtnAuto, "AUTO \u25B6", 0xFF2EC4B6, 0xFF06231F);   // v2.3-beta12: the REAL AUTO, on the course in the buffer (campaign teal — it is the same AUTO)
         if (!edClip.isEmpty() && edSelSet.size() < 2 && (edSel < 0 || edSel >= edObjs.size()))
             pixelButtonAt(cv, edBtnPaste, pasteArmed ? "PASTE ●" : "PASTE", th().btnB, 0xFFFFFFFF);
     }
@@ -18528,23 +18917,27 @@ public class GameView extends View {
         boolean isExit = "exit".equals(modal);
         boolean isDraft = "draft".equals(modal);   // v1.8 (§3.13)
         boolean isOver = "overwrite".equals(modal);   // v1.9 (§3.11/§3.12)
-        boolean isReset = !isExit && !isDraft && !isOver;
+        boolean isImported = "imported".equals(modal);   // v2.3-beta12: an import lands with PLAY / RUN AUTO / BUILD on offer
+        boolean isReset = !isExit && !isDraft && !isOver && !isImported;
         // v1.0 kit frame; the question moves up into the ribbon.
-        drawPanelFrame(cv, px, py, pw, ph, isDraft ? "UNSAVED DRAFT" : isExit ? "UNSAVED CHANGES" : isOver ? "SLOT TAKEN" : "RESET LEVEL?");
+        drawPanelFrame(cv, px, py, pw, ph, isDraft ? "UNSAVED DRAFT" : isExit ? "UNSAVED CHANGES" : isOver ? "SLOT TAKEN" : isImported ? "LEVEL IMPORTED!" : "RESET LEVEL?");
         textPx(cv, isDraft ? "THE MASCOT FOUND UNSAVED WORK FROM LAST TIME"
                 : isExit ? "SAVE BEFORE LEAVING THE BUILDER?" : isOver ? "THIS SLOT ALREADY HAS A CUSTOM LEVEL."
+                : isImported ? "SLOT " + (pendingImportIdx + 1) + " NOW HOLDS " + pickerSlotName(pendingImportIdx) + "."
                 : "RESTORE THE ORIGINAL SEEDED LAYOUT?",
                 W / 2f, py + C * 4.4f, C * 1.0f, th().panelDim, Paint.Align.CENTER);
         if (isDraft) textPx(cv, "RESUME IT, OR THROW IT AWAY?", W / 2f, py + C * 5.9f, C * 1.0f, th().panelDim, Paint.Align.CENTER);
         if (isOver) textPx(cv, "REPLACE IT? THE OLD ONE IS GONE FOR GOOD.", W / 2f, py + C * 5.9f, C * 1.0f, th().panelDim, Paint.Align.CENTER);
+        if (isImported) textPx(cv, "PLAY IT, LET AUTO TEST IT, OR OPEN THE BUILDER.", W / 2f, py + C * 5.9f, C * 1.0f, th().panelDim, Paint.Align.CENTER);
         if (isReset) textPx(cv, "YOUR EDIT IS DELETED — PLAY AND AUTO USE THE ORIGINAL AGAIN.", W / 2f, py + C * 5.9f, C * 0.92f, th().panelDim, Paint.Align.CENTER);   // v2.3-beta11: an override is THE level everywhere, so RESET says what restoring means everywhere
         float bw = pw * 0.28f, bh = C * 3.2f, byy = py + ph - bh - C * 1.1f;
-        pixelButton(cv, mBtn1, px + pw * 0.04f, byy, bw, bh, isDraft ? "RESUME" : isExit ? "SAVE+EXIT" : isOver ? "REPLACE" : "RESET", isDraft || isOver ? th().btnOk : 0xFFE63946, 0xFFFFFFFF);
+        pixelButton(cv, mBtn1, px + pw * 0.04f, byy, bw, bh, isDraft ? "RESUME" : isExit ? "SAVE+EXIT" : isOver ? "REPLACE" : isImported ? "PLAY" : "RESET", isDraft || isOver || isImported ? th().btnOk : 0xFFE63946, 0xFFFFFFFF);
         if (isExit) pixelButton(cv, mBtn2, px + pw * 0.36f, byy, bw, bh, "DISCARD", 0xFF5A6272, 0xFFFFFFFF);
         else if (isDraft) pixelButton(cv, mBtn2, px + pw * 0.36f, byy, bw, bh, "DISCARD", 0xFF5A6272, 0xFFFFFFFF);
+        else if (isImported) pixelButton(cv, mBtn2, px + pw * 0.36f, byy, bw, bh, "RUN AUTO", 0xFF2EC4B6, 0xFF06231F);
         else mBtn2.set(0, 0, 0, 0);
         if (isDraft) mBtn3.set(0, 0, 0, 0);
-        else pixelButton(cv, mBtn3, px + pw * 0.68f, byy, bw, bh, "CANCEL", 0xFF2EC4B6, 0xFF062A28);
+        else pixelButton(cv, mBtn3, px + pw * 0.68f, byy, bw, bh, isImported ? "BUILD" : "CANCEL", 0xFF2EC4B6, 0xFF062A28);
     }
 
     // ================= APPS OVERLAY (v0.6: in-game SELECT MENU) =================

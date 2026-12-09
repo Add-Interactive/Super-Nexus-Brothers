@@ -2166,6 +2166,59 @@ read-only: its only state is view state, and it touches no gameplay
 code path. All nine harnesses pass (gen / ai / migration / enemy
 physics / gear / boot / editor / beatability / help).
 
+## v2.3-beta12 — AUTO TAKES ON ANY COURSE (2026-12-08)
+
+Jeff, on where this game is really headed: "The real goal of the game
+is more about building levels and letting the auto play take on the
+course made — so a user can fix the map if they make it impossible to
+get through. Plus friends can take on the challenge." Beta11 made your
+edits the level; this build points the AUTO at *any single course* —
+yours, a friend's, or the one still open in front of you in the
+builder — and lets it have a proper go. It's the same AUTO as the
+campaign: same brain, same five attempts, same honesty. It just
+doesn't need the whole campaign to test one course any more.
+
+- **From the course's own launch card.** Tap a level you've made on
+  the map and its card now stays up like a real launch panel: pick a
+  hero on the card's cast row (unless the course's author already
+  chose one in its settings — then that hero runs), and hit
+  **RUN AUTO ▶**. AUTO takes the course on from the start flag.
+- **From a friend's code.** Import a level by its MB1. code and the
+  import now lands with three choices: **PLAY**, **RUN AUTO**, or
+  **BUILD**. Send AUTO in first if you want to know whether your
+  friend's course can be beaten at all before you spend your own
+  lives on it.
+- **From inside the builder — no saving first.** The deck has a new
+  **AUTO ▶** button next to TEST and WATCH. It runs AUTO on the course
+  exactly as it stands in the editor, *unsaved edits included* — that's
+  the fix loop this game is about: edit, run AUTO, watch where it gets
+  stuck, tap DONE, and you're back in the builder with your work
+  untouched, ready to fix the spot and run it again. No save
+  round-trip, ever.
+- **The verdict — your scoreboard.** Every made course keeps an AUTO
+  verdict: **AUTO: CLEARED IN 3** once AUTO has beaten it (the fewest
+  attempts it ever needed), **AUTO: UNBEATEN** until then. You'll see
+  it on the map under the course's name, in the level picker, on the
+  launch card, and in the builder's settings. That's the challenge to
+  hand a friend: *my course is AUTO-unbeaten — can you do better?*
+- **Edit a course and its verdict resets.** The number belongs to the
+  course AUTO actually ran. Change so much as one block and the old
+  verdict no longer describes what's there, so it goes back to
+  UNBEATEN until AUTO clears the new version. The builder's settings
+  panel shows the verdict for the course as it stands *right now*, so
+  you can watch it reset the moment you change something.
+- **The results card tells the story.** Course name, the hero who ran
+  it, attempts, deaths, time — and the verdict line, with
+  **NEW BEST!** when AUTO just beat its own record. Five failed
+  attempts and it stops with the campaign's own words: *this one needs
+  a human* — or a fix in the builder. Touch mid-run and you get the
+  same card with **CONTINUE**, resuming exactly where it stopped.
+- **Your game is untouched.** A course run is a test, like TEST and
+  WATCH: it can't earn coins, stars, gear or progress, and it never
+  moves the campaign AUTO's own records (its furthest level and best
+  run are the campaign's business alone). The only thing a course run
+  ever writes down is the course's verdict.
+
 ## v2.3-beta11 — BUILDER EDITS ARE THE LEVEL (2026-12-08)
 
 Jeff, from the builder: "I changed level 12 and saved, but it didn't

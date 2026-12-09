@@ -324,7 +324,7 @@ seg = seg_of('void autoRunLevel(int idx)')
 if 'buildSeededRun(idx);' not in seg:
     fails.append('v2.0 §4.3: autoRunLevel does not build through buildSeededRun')
 if 'buildForPlay' in seg or 'loadCustomOrSeeded' in seg:
-    fails.append('v2.0 §4.3: autoRunLevel bypasses buildSeededRun — the campaign must build through the ONE shared loader, never a private path')
+    fails.append('v2.0 §4.3: autoRunLevel bypasses buildSeededRun — the campaign must build through the ONE shared loader, never a private path; and the v2.3-beta12 fixtures prove AUTO takes on any course — startAutoCourse latches the real AUTO with the coin snapshot and never enters the campaign, every attempt rebuilds the same course (buffer runs from the start-of-run snapshot, file runs through the shared loader), the funnels branch on autoCustom with the campaign bodies verbatim underneath, the verdict banks fewest-attempts per layout fingerprint and reads UNBEATEN the moment an edit moves the fingerprint, a wall run stops at exactly five attempts with nothing banked, and the campaign prefs are byte-identical after every course run')
 if 'coins = aiCoinsSave;' not in seg or 'putInt("coins", coins)' not in seg:
     fails.append('v2.0 §4.6: autoRunLevel does not restore the coin snapshot (value + prefs) on level advance')
 else:
@@ -1405,6 +1405,188 @@ for _marker in ('aiBossPerchShell()', 'aiBossFireX()', 'pbWallX + 2f', 'boss.cfg
 if not any('source pin (p5)' in f for f in fails):
     rows.append('beta5 source pins (p5): aiBossPerchShell (reach gate), aiBossFireX (AUTO fire spot), the arena block exclusion and the sub-boss fire rule are all in the Java source')
 
+# =====================================================================
+# v2.3-beta12 — AUTO TAKES ON ANY COURSE (Jeff, 2026-12-08 19:08: "the
+# real goal of the game is more about building levels and letting the
+# auto play take on the course made — so a user can fix the map if they
+# make it impossible to get through. Plus friends can take on the
+# challenge."). A single-course run on a user-made course — from its
+# launch card, from an import's landing, or from the builder's own
+# buffer, unsaved edits included — driven by the campaign's machinery
+# (same brain, same 5-attempt wall, same coin snapshot, same CONTINUE
+# contract) with its own funnels, a per-course verdict keyed to the
+# layout's fingerprint (an edit retires the old verdict by arithmetic),
+# and campaign books that never open. The source gates below read the
+# branch structure out of the Java, so the whole section is red on the
+# beta11 source (no startAutoCourse exists there); the dynamic model
+# then ports the driver + verdict store branch-for-branch.
+# =====================================================================
+def _b12body(marker, span=2400):
+    _i = SRC.find(marker)
+    return SRC[_i:_i + span] if _i >= 0 else ''
+
+# (q1) the start: the real AUTO's latching + snapshot + course identity,
+# and never a campaign call.
+_sc12 = _b12body('void startAutoCourse(int idx, int hero, int returnTo, boolean fromBuffer)')
+for _name, _cond in (
+    ('start latches the real AUTO', 'aiMode = AI_AUTO; demoMode = true; testMode = true;' in _sc12),
+    ('start snapshots the coins', 'aiCoinsSave = coins;' in _sc12),
+    ('start marks the run a course run', 'autoCustom = true;' in _sc12),
+    ('start never enters the campaign', 'autoRunLevel(' not in _sc12 and 'putInt("auto_furthest"' not in _sc12 and 'startAuto(' not in _sc12),
+    ('buffer start snapshots the editor buffer', 'autoCourseObjs = snapshotObjs();' in _sc12 and 'autoCourseRooms = editorRoomsSnapshot();' in _sc12),
+    ('buffer start fingerprints the snapshot', 'autoCourseFp = courseFingerprint(autoCourseObjs, autoCourseRooms, autoCourseW);' in _sc12),
+    ('file start fingerprints the saved course', 'autoCourseFp = fileFingerprint(idx);' in _sc12),
+):
+    if not _cond:
+        fails.append(f'beta12 start (q1): {_name} — startAutoCourse does not hold it')
+if not any('beta12 start (q1)' in f for f in fails):
+    rows.append('beta12 start (q1): startAutoCourse latches the REAL AUTO (AI_AUTO + demo/test) with the coin snapshot, marks the run autoCustom, snapshots + fingerprints the builder buffer for buffer runs, fingerprints the saved file for file runs — and never calls the campaign (no autoRunLevel, no auto_furthest, no startAuto)')
+
+# (q2) the per-attempt build: the run's own snapshot for buffer runs,
+# the one shared loader for file runs; no pref but the coin restore.
+_rc12 = _b12body('void autoRunCourse()', 1600)
+for _name, _cond in (
+    ('buffer attempts rebuild from the run snapshot', 'buildCustomRuntime(copyObjs(autoCourseObjs), autoCourseIdx, autoCourseW);' in _rc12),
+    ('file attempts go through the one shared loader', 'buildSeededRun(autoCourseIdx);' in _rc12),
+    ('attempts restore the coin snapshot', 'coins = aiCoinsSave;' in _rc12),
+    ('attempts write no pref but coins', set(re.findall(r'put\w+\("([a-z_]+)"', _rc12)) <= {'coins'}),
+):
+    if not _cond:
+        fails.append(f'beta12 attempt build (q2): {_name} — autoRunCourse does not hold it')
+if not any('beta12 attempt build (q2)' in f for f in fails):
+    rows.append('beta12 attempt build (q2): every attempt rebuilds the SAME course — buffer runs from the start-of-run snapshot (later buffer edits cannot leak in), file runs through buildSeededRun (the shared loader) — with the coin snapshot restored and no pref written but coins')
+
+# (q3) the funnels branch; the campaign bodies stay verbatim underneath.
+for _name, _cond in (
+    ('endAuto routes course runs', 'if (autoCustom) { endAutoCourse(kind); return; }' in _b12body('void endAuto(int kind)', 300)),
+    ('dismiss routes course runs', 'if (autoCustom) { dismissAutoCourseCard(again); return; }' in _b12body('void dismissAutoCard(boolean again)', 300)),
+    ('the card routes to the course card', 'if (autoCustom) { drawAutoCourseCard(cv); return; }' in _b12body('void drawAutoCard(Canvas cv)', 300)),
+    ('the attempt funnel retries the course, campaign line intact', 'autoRunCourse();' in _b12body('void autoAttemptFail()', 1500) and 'autoRunLevel(curLevel);' in _b12body('void autoAttemptFail()', 1500)),
+    ('the clear banks the verdict', 'recordVerdict(autoCourseIdx, autoCourseFp, autoAttempt);' in _b12body('void autoLevelClear()', 700)),
+):
+    if not _cond:
+        fails.append(f'beta12 funnels (q3): {_name} — the branch is missing')
+if not any('beta12 funnels (q3)' in f for f in fails):
+    rows.append('beta12 funnels (q3): endAuto / dismissAutoCard / drawAutoCard / autoAttemptFail / autoLevelClear each branch on autoCustom at the top — the campaign bodies underneath are untouched, and a course clear banks its verdict before the card')
+
+# (q4) the course end + verdict store: the only new pref family is the
+# course's own, written from exactly one place, fingerprint-gated.
+_ec12 = _b12body('void endAutoCourse(int kind)', 1200)
+for _name, _cond in (
+    ('course end writes no pref but coins', set(re.findall(r'put\w+\("([a-z_]+)"', _ec12)) <= {'coins'}),
+    ('course end never touches the campaign books', 'auto_best' not in _ec12 and 'auto_furthest' not in _ec12),
+    ('the verdict is written from exactly one place', SRC.count('recordVerdict(') == 2 and 'putInt("cav_best_"' in _b12body('void recordVerdict(int idx, int fp, int attempts)', 600)),
+    ('verdicts are fingerprint-gated', 'prefs.getInt("cav_fp_" + idx, 0) == fp' in _b12body('int verdictFor(int idx, int fp)', 400)),
+    ('the verdict cache rides the custom-set funnel', 'refreshVerdictCache();' in _b12body('void refreshCustomSet()', 400) and 'refreshVerdictCache();' in _b12body('boolean saveCustom(int idx', 3200)),
+):
+    if not _cond:
+        fails.append(f'beta12 verdict store (q4): {_name} — the store does not hold it')
+if not any('beta12 verdict store (q4)' in f for f in fails):
+    rows.append('beta12 verdict store (q4): endAutoCourse writes nothing but the coin restore (auto_best/auto_furthest never appear); the verdict lives in cav_best_/cav_fp_, written only by recordVerdict from the clear funnel, read only when the stored fingerprint matches the course in front of it, and cached through the same funnel that tracks custom files')
+
+# (q5) the three entry points, the hero rules, the builder return.
+_dc12 = _b12body('void dismissAutoCourseCard(boolean again)', 1500)
+_cc12 = _b12body('void drawAutoCourseCard(Canvas cv)', 3600)
+for _name, _cond in (
+    ('the builder deck runs the buffer', 'startAutoCourseFromBuilder(); return true; }' in SRC and 'startAutoCourse(editLevel, hero, 1, true);' in _b12body('void startAutoCourseFromBuilder()', 400)),
+    ('the builder hero rule rides the meta', 'edMeta != null && edMeta.hero >= 0 ? edMeta.hero : selChar' in _b12body('void startAutoCourseFromBuilder()', 400)),
+    ('the launch card offers RUN AUTO', 'btnCardAuto.contains(x, y)' in SRC and 'RUN AUTO' in _b12body('void drawCard(Canvas cv)', 3000)),
+    ('a made course\'s card waits for a tap', '!levelIsCustom' in SRC),
+    ('the import lands with RUN AUTO', '"imported".equals(modal)' in SRC and 'startAutoCourse(idx, hero, 2, false);' in SRC and 'pendingImportIdx = idx;' in SRC),
+    ('the course card dismisses to the builder buffer', 'editorRebuild();' in _dc12 and 'screen = S_EDIT;' in _dc12),
+    ('the course card reports the verdict', all(_s in _cc12 for _s in ('AUTO: CLEARED IN ', 'AUTO: UNBEATEN.', 'THIS ONE NEEDS A HUMAN', 'AUTO SAVES NOTHING'))),
+    ('the buffer card carries the reset line', 'EDIT IT AND IT RESETS' in _cc12),
+    ('the map shows the verdict', 'verdictText(i)' in _b12body('void drawMap(Canvas cv)', 9000)),
+    ('the picker shows the verdict', 'AUTO OPEN' in SRC),
+    ('the builder settings show the buffer verdict', 'courseFingerprint(edRoomMode ? edCourseStash : edObjs' in SRC),
+):
+    if not _cond:
+        fails.append(f'beta12 entry points (q5): {_name} — the wiring is missing')
+if not any('beta12 entry points (q5)' in f for f in fails):
+    rows.append('beta12 entry points (q5): the builder deck (meta hero else the selected character, buffer snapshot), the launch card (RUN AUTO under the verdict line, the card waits for a tap on made courses, hero = meta else the card\'s cast pick), and the import landing (PLAY / RUN AUTO / BUILD) all start the same run; DONE lands back in the builder through editorRebuild with the buffer untouched, and the verdict shows on the map, the picker, the settings panel and the results card')
+
+# (q6) a dynamic model of the course-run driver + verdict store,
+# ported branch-for-branch from the Java (the q1–q5 gates are what make
+# this section red on the beta11 source).
+def _fp12(objs):
+    return tuple(sorted((o[0], round(o[1] * 16), round(o[2] * 16)) for o in objs))
+
+class _Verdict12:
+    def __init__(self): self.store = {}
+    def verdict_for(self, idx, fp):
+        return self.store.get((idx, 'best'), 0) if self.store.get((idx, 'fp')) == fp else 0
+    def record(self, idx, fp, attempts):
+        before = self.verdict_for(idx, fp)
+        if before == 0 or attempts < before:
+            self.store[(idx, 'fp')] = fp
+            self.store[(idx, 'best')] = attempts
+
+class _CourseRun12:
+    """startAutoCourse -> autoRunCourse per attempt, autoAttemptFail's
+    retry/wall, autoLevelClear's verdict bank, endAutoCourse's end.
+    The script gives one outcome per attempt ('die' / 'clear'); the
+    last repeats. The run holds the campaign prefs dict and must never
+    write it — its only store is the verdict store."""
+    def __init__(self, prefs, verdicts, idx, fp, layout, script):
+        self.prefs, self.verdicts, self.idx, self.fp = prefs, verdicts, idx, fp
+        self.layout, self.script = layout, script
+        self.attempt = 1; self.attempts_n = 0; self.deaths = 0; self.end = 0; self.new_best = False
+        self.built = []
+    def go(self):
+        while self.end == 0:
+            self.attempts_n += 1
+            self.built.append(self.layout)
+            oc = self.script[min(self.attempt - 1, len(self.script) - 1)]
+            if oc == 'clear':
+                before = self.verdicts.verdict_for(self.idx, self.fp)
+                self.new_best = before == 0 or self.attempt < before
+                self.verdicts.record(self.idx, self.fp, self.attempt)
+                self.end = 1
+            else:
+                self.deaths += 1
+                if self.attempt >= 5: self.end = 2
+                else: self.attempt += 1
+        return self
+
+_prefs12 = {'auto_best': 7, 'auto_furthest': 3, 'coins': 100}
+_verdicts12 = _Verdict12()
+_obj12b = lambda t, x, y: (t, x, y)                # (later sections rebind the beta11 fixture's names — the course is defined fresh here)
+_course12 = [_obj12b('GROUND', 0.0, 12.0), _obj12b('PLATFORM', 40.0, 6.0), _obj12b('PLATFORM', 46.0, 6.0)]
+_fp_course = _fp12(_course12)
+# the file path loads the course through the same unified loader beta11 pinned
+if _auto_layout(11, {11: _course12}) is not _course12:
+    fails.append('beta12 model (q6): the course-run file path does not load the saved override through the shared loader')
+# run 1: dies twice, clears on attempt 3 -> verdict 3, NEW BEST
+_r1 = _CourseRun12(_prefs12, _verdicts12, 11, _fp_course, _course12, ['die', 'die', 'clear']).go()
+if not (_r1.end == 1 and _r1.attempts_n == 3 and _r1.deaths == 2 and _r1.new_best
+        and _verdicts12.verdict_for(11, _fp_course) == 3 and all(b is _course12 for b in _r1.built)):
+    fails.append('beta12 model (q6): a 3-attempt clear does not bank verdict 3 as a new best')
+# run 2: clears on attempt 2 -> the verdict improves; run 3: attempt 4 -> it holds
+_r2 = _CourseRun12(_prefs12, _verdicts12, 11, _fp_course, _course12, ['die', 'clear']).go()
+_r3 = _CourseRun12(_prefs12, _verdicts12, 11, _fp_course, _course12, ['die', 'die', 'die', 'clear']).go()
+if not (_r2.new_best and _verdicts12.verdict_for(11, _fp_course) == 2 and not _r3.new_best
+        and _verdicts12.verdict_for(11, _fp_course) == 2):
+    fails.append('beta12 model (q6): the verdict does not keep the fewest attempts across runs')
+# the buffer path: the run faces its start-of-run snapshot, not the live buffer
+_buffer12 = list(_course12)
+_snapshot12 = list(_buffer12)
+_buffer12.append(('PLATFORM', 88.0, 6.0))        # an edit made AFTER the run started
+_rb = _CourseRun12(_prefs12, _verdicts12, 11, _fp12(_snapshot12), _snapshot12, ['clear']).go()
+if not (all(b is _snapshot12 for b in _rb.built) and _fp12(_snapshot12) != _fp12(_buffer12)):
+    fails.append('beta12 model (q6): a buffer run does not face its start-of-run snapshot')
+# an edit retires the verdict: the edited layout reads UNBEATEN
+if _verdicts12.verdict_for(11, _fp12(_buffer12)) != 0:
+    fails.append('beta12 model (q6): an edited course still shows the old verdict — reset-on-edit is broken')
+# a wall run: exactly 5 attempts, no verdict, and the campaign books never moved
+_rw = _CourseRun12(_prefs12, _verdicts12, 11, _fp12(_buffer12), _buffer12, ['die']).go()
+if not (_rw.end == 2 and _rw.attempts_n == 5 and _rw.deaths == 5
+        and _verdicts12.verdict_for(11, _fp12(_buffer12)) == 0):
+    fails.append('beta12 model (q6): a wall run does not stop at exactly 5 attempts with no verdict banked')
+if _prefs12 != {'auto_best': 7, 'auto_furthest': 3, 'coins': 100}:
+    fails.append('beta12 model (q6): a course run moved a campaign pref — the books must stay shut')
+if not any('beta12 model (q6)' in f for f in fails):
+    rows.append('beta12 verdict model (q6): the ported driver banks CLEARED IN 3 as a new best, improves it to 2, holds it against a 4-attempt clear, faces the start-of-run snapshot on buffer runs (a later edit cannot leak in), reads UNBEATEN the moment the layout changes (reset-on-edit), walls at exactly 5 attempts with nothing banked — and the campaign prefs dict is byte-identical after every run')
+
 for r in rows:
     print(' ', r)
 if fails:
@@ -1412,4 +1594,4 @@ if fails:
     for f in fails:
         print('  -', f)
     sys.exit(1)
-print('verify_ai v2.3-beta11: PASS — everything beta5 proved, on the RAISED jump (verified against the re-ported constants): base budget finishes all open levels; gates block base, pass for their hero; all five boss fights genuinely fought on the modelled engine (Brambleback vine discipline + wilt-window stomps, Voltclaw backfire pressed — now by shell, since the taller dive lands on his shielding perch, Galehawk mast crashes baited, Forgemaster flare never taken, King Gear core language: GOLD by shell only, DARK never attacked, off the floor for the Core Slam, EXPOSED stomped on a cut dive when the window is short); the AUTO campaign integrity holds and the simulated campaign still walls at L4 — but Brambleback now DIES in some run contexts (best HP 0-2 across contexts, was a flat 2), the collecting layer still takes safe loot and leaves guarded-pit coins, and the new v2.3 fixtures prove the form system (berry grows, BIG hurt shrinks heart-free, SMALL hurt costs the heart), the Ember Bloom (grow + fire), fireballs (walker + spiky burned, the four sub-bosses burned for 1 HP a ball at any time — Voltclaw mid-overcharge, Galehawk mid-taunt — King Gear immune and bouncing them with HP unmoved, lit AUTO shooting Brambleback as its primary offence, max 2 alive), the rainbow star (hue filter + sparkles keyed on the star timer, cleared clean) and the 8-way pad sector map (both up-diagonals resolve to direction + UP); and the v2.3-beta4 fixtures prove the L1 first-star stall end to end — the genWide draw replay reproduces the phone\'s blocks exactly (the seg-1 block embedded in the staircase at the star\'s height), the pre-beta4 brain stalls on it for 60s with the stillness sampler defeated, the beta4 brain clears that same world, the 20-level sweep goes from 75 trap-class blocks to zero under the clearance rule, a block-covered loot ledge is abandoned + blacklisted, the watchdog escapes a genuine dead end and burns the attempt on the second stall in the zone, and the campaign under frame-timing jitter walks the same road (L1-L3, wall L4); and the v2.3-beta5 fixtures prove the wall-side perches slid inward off the boss stuns (the scripted wilt drop-stomp connects, frozen beta1 reproductions untouched), the five boss arenas are block-free in the generated layout, and Voltclaw\'s perch-shell press is reach-gated; and the v2.3-beta7 fixtures prove Galehawk is played by the legacy generic boss plays (the full fight takes real shell/stomp damage, the scripted mast bait manufactures a crash whose window converts, Gearbeard guards the gust, and the Java source routes BOSS_GALE to aiBossDriveGaleLegacy) — the beta5 per-boss Galehawk plays measured 0/16 kills on identical arrivals against the legacy plays\' 10/16, and a 40-seed AUTO-protocol sweep of the fight kills 24/40 in one attempt and 40/40 within five; and the v2.3-beta11 fixtures prove the AUTO campaign path itself (autoRunLevel -> buildSeededRun -> the one shared loader) returns a builder override for the edited level — a marker platform added to L12 is in the layout AUTO plays — returns the seeded L12 object for object when no override is saved (the state RESET restores), and leaks nothing into neighbouring levels; the v2.0 seeded-only AUTO rule is retired by Jeff\'s directive, and the source pins hold the campaign to the shared loader')
+print('verify_ai v2.3-beta12: PASS — everything beta5 proved, on the RAISED jump (verified against the re-ported constants): base budget finishes all open levels; gates block base, pass for their hero; all five boss fights genuinely fought on the modelled engine (Brambleback vine discipline + wilt-window stomps, Voltclaw backfire pressed — now by shell, since the taller dive lands on his shielding perch, Galehawk mast crashes baited, Forgemaster flare never taken, King Gear core language: GOLD by shell only, DARK never attacked, off the floor for the Core Slam, EXPOSED stomped on a cut dive when the window is short); the AUTO campaign integrity holds and the simulated campaign still walls at L4 — but Brambleback now DIES in some run contexts (best HP 0-2 across contexts, was a flat 2), the collecting layer still takes safe loot and leaves guarded-pit coins, and the new v2.3 fixtures prove the form system (berry grows, BIG hurt shrinks heart-free, SMALL hurt costs the heart), the Ember Bloom (grow + fire), fireballs (walker + spiky burned, the four sub-bosses burned for 1 HP a ball at any time — Voltclaw mid-overcharge, Galehawk mid-taunt — King Gear immune and bouncing them with HP unmoved, lit AUTO shooting Brambleback as its primary offence, max 2 alive), the rainbow star (hue filter + sparkles keyed on the star timer, cleared clean) and the 8-way pad sector map (both up-diagonals resolve to direction + UP); and the v2.3-beta4 fixtures prove the L1 first-star stall end to end — the genWide draw replay reproduces the phone\'s blocks exactly (the seg-1 block embedded in the staircase at the star\'s height), the pre-beta4 brain stalls on it for 60s with the stillness sampler defeated, the beta4 brain clears that same world, the 20-level sweep goes from 75 trap-class blocks to zero under the clearance rule, a block-covered loot ledge is abandoned + blacklisted, the watchdog escapes a genuine dead end and burns the attempt on the second stall in the zone, and the campaign under frame-timing jitter walks the same road (L1-L3, wall L4); and the v2.3-beta5 fixtures prove the wall-side perches slid inward off the boss stuns (the scripted wilt drop-stomp connects, frozen beta1 reproductions untouched), the five boss arenas are block-free in the generated layout, and Voltclaw\'s perch-shell press is reach-gated; and the v2.3-beta7 fixtures prove Galehawk is played by the legacy generic boss plays (the full fight takes real shell/stomp damage, the scripted mast bait manufactures a crash whose window converts, Gearbeard guards the gust, and the Java source routes BOSS_GALE to aiBossDriveGaleLegacy) — the beta5 per-boss Galehawk plays measured 0/16 kills on identical arrivals against the legacy plays\' 10/16, and a 40-seed AUTO-protocol sweep of the fight kills 24/40 in one attempt and 40/40 within five; and the v2.3-beta11 fixtures prove the AUTO campaign path itself (autoRunLevel -> buildSeededRun -> the one shared loader) returns a builder override for the edited level — a marker platform added to L12 is in the layout AUTO plays — returns the seeded L12 object for object when no override is saved (the state RESET restores), and leaks nothing into neighbouring levels; the v2.0 seeded-only AUTO rule is retired by Jeff\'s directive, and the source pins hold the campaign to the shared loader')

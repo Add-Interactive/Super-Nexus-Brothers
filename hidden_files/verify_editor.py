@@ -287,7 +287,7 @@ check("layoutEditor found", lay != "")
 # No branch of the single geometry source may zero the deck's entry
 # points — beta7's room branch did exactly that to LIBRARY/TEST/WATCH
 # and Jeff's builder lost its library inside door rooms.
-for btn in ["edBtnLib", "edBtnTest", "edBtnWatch"]:
+for btn in ["edBtnLib", "edBtnTest", "edBtnWatch", "edBtnAuto"]:
     check("layoutEditor never zeroes " + btn, btn + ".set(0, 0, 0, 0)" not in lay)
 
 MATRIX = [
@@ -299,7 +299,7 @@ MATRIX = [
 for name, guard in MATRIX:
     bb = branch_body(lay, guard)
     check("matrix branch exists: " + name, bb != "")
-    for btn in ["edBtnLib", "edBtnTest", "edBtnWatch"]:
+    for btn in ["edBtnLib", "edBtnTest", "edBtnWatch", "edBtnAuto"]:
         i = bb.find(btn + ".set(")
         args = bb[i + len(btn) + 5:bb.find(")", i)] if i >= 0 else ""
         check("matrix %s: %s gets a real rect" % (name, btn),
@@ -308,6 +308,19 @@ for name, guard in MATRIX:
 room_bb = branch_body(lay, "else if (!trayOpen && edRoomMode)")
 check("matrix ROOM: EXIT ROOM (tbRoom) still laid out", "tbRoom.set(" in room_bb and "tbRoom.set(0, 0, 0, 0)" not in room_bb)
 check("matrix ROOM: SAVE/EXIT stay on the second row", "edBtnSave.set(" in room_bb and "edBtnExit.set(" in room_bb)
+
+print("== AUTO in the deck (v2.3-beta12): RUN AUTO can never vanish either ==")
+# The BROWSE branch splits in two (clipboard live / not) — AUTO must be
+# laid out in BOTH sub-cases, or the button vanishes the moment a copy
+# is made (the beta8 lesson, one row over).
+browse_bb = branch_body(lay, "else if (!trayOpen) {")
+check("matrix BROWSE: edBtnAuto laid out in both sub-cases (clipboard + plain)",
+      browse_bb.count("edBtnAuto.set(") >= 2,
+      "count=%d" % browse_bb.count("edBtnAuto.set("))
+deck = body(GV, "void drawEditorDeck(Canvas cv)")
+check("the deck draws the AUTO button", "edBtnAuto" in deck and "AUTO" in deck)
+touch_ed = body(GV, "boolean touchEditor(")
+check("the deck's AUTO button starts the course run", "edBtnAuto.contains(x, y)" in touch_ed and "startAutoCourseFromBuilder()" in touch_ed)
 
 print("== fresh library on builder entry (v2.3-beta8) ==")
 ee = body(GV, "void enterEditor(int idx)")
