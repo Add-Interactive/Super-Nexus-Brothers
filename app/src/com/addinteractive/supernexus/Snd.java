@@ -55,7 +55,25 @@ import java.util.Random;
  *  with wrap, music gain applied, SFX voices mixed on top exactly as
  *  before. One audio track total; playMusic() only swaps a loop
  *  pointer the mixer picks up at the next chunk boundary. There is
- *  no music-side track left to fail initialization. */
+ *  no music-side track left to fail initialization.
+ *
+ *  v2.3-beta22 THE MAIN THEME, ORCHESTRATED — Jeff's beta21 verdict:
+ *  the volume is right, now the main theme needs DEPTH — "more
+ *  instruments like harp and violins, a slow intro with a build up,
+ *  more of a Final Fantasy sound" (the classics stay a bar, never a
+ *  source: the melody is the same original main theme, untouched).
+ *  Track 5 only, zone() adds an ORCHESTRA LAYER and a staged build:
+ *  bars 1–2 harp arpeggios alone (chord tones of the theme's own
+ *  progression), violins entering underneath; bars 3–4 harmony joins
+ *  softly; bars 5–8 the lead states the theme over half drums and a
+ *  gentler bass; bars 9–16 the full arrangement — lead, harmony,
+ *  bounce bass, full kit, harp still sparkling under it, violins
+ *  sustaining the chords AND doubling the lead line, plus a touch of
+ *  wrap echo for space. The staging lives in envLead/envHarm/envBass
+ *  and the drum gates inside zone(); every other track renders
+ *  exactly as before. (The drum gates change rnd consumption for
+ *  track 5, so render_score.py's sample-parity note now holds for
+ *  tracks 0–4 and 6.) */
 public class Snd {
     /** The PREFERRED sample rate — the rate the score was composed and
      *  proven at (hidden_files/render_score.py renders at this rate and
@@ -547,7 +565,7 @@ public class Snd {
     private static final int[] T_BASS_STYLE = {BASS_CLASSIC, BASS_HALF, BASS_BOUNCE, BASS_DRIVE, BASS_CLASSIC, BASS_BOUNCE, BASS_DRIVE};
     private static final int DRUM_FULL = 2, DRUM_SOFT = 3;
     private static final int[] T_DRUM = {DRUM_FULL, DRUM_SOFT, DRUM_FULL, DRUM_FULL, DRUM_FULL, DRUM_FULL, DRUM_FULL};
-    private static final float[] T_ECHO = {0f, 0.25f, 0.12f, 0f, 0.15f, 0f, 0f};
+    private static final float[] T_ECHO = {0f, 0.25f, 0.12f, 0f, 0.15f, 0.18f, 0f};   // index 5 (main theme) gained its space in beta22
     private static final int[] T_ECHO_STEPS = {3, 3, 2, 3, 3, 3, 3};
     private static final int[] T_LEAD_WAVE = {0, 0, 0, 0, 1, 0, 0};   // 0 soft square, 1 saw (the castle)
     private static final float[] T_LEAD_GAIN = {0.34f, 0.32f, 0.34f, 0.34f, 0.26f, 0.34f, 0.33f};
@@ -819,6 +837,47 @@ public class Snd {
         },
     };
 
+    // v2.3-beta22: the main theme's build-up staging (see header).
+    // Every other track gets a flat 1 — these are only consulted with
+    // the step/bar already known, so non-orchestrated tracks render
+    // byte-identically to before.
+    private static float envLead(int t, int s) {
+        if (t != MUSIC_MAIN) return 1f;
+        if (s < 16) return 0f;        // harp + violins alone
+        if (s < 32) return 0.55f;     // the theme, stated softly
+        if (s < 64) return 0.8f;
+        return 1f;                    // full statement
+    }
+    private static float envHarm(int t, int s) {
+        if (t != MUSIC_MAIN) return 1f;
+        if (s < 16) return 0f;
+        if (s < 32) return 0.5f;
+        return 1f;
+    }
+    private static float envBass(int t, int bar) {
+        if (t != MUSIC_MAIN) return 1f;
+        if (bar < 2) return 0f;
+        if (bar < 4) return 0.5f;
+        if (bar < 8) return 0.75f;
+        return 1f;
+    }
+
+    /** v2.3-beta22: one sustained violin note into the mix — softened
+     *  saw with a slow bow attack, a short release, and vibrato that
+     *  blooms in after the attack, the way a string line sings. */
+    private static void addViolin(double[] mix, int total, int start, int len, double f, float gain, int sr) {
+        double phase = 0;
+        for (int i = 0; i < len; i++) {
+            double tt = i / (double) sr;
+            double vib = tt > 0.25 ? 1.0 + 0.0045 * Math.sin(2 * Math.PI * 5.2 * (tt - 0.25)) : 1.0;
+            phase += f * vib / sr;
+            double ph = phase - Math.floor(phase);
+            double saw = Math.tanh(1.5 * (ph * 2 - 1));
+            double env = Math.min(1, tt / 0.22) * Math.min(1, (len - i) / (sr * 0.12));
+            mix[(start + i) % total] += saw * env * gain;
+        }
+    }
+
     // v2.2 (CODE_REVIEW SHOULD-4): synchronized — the snb-music-gen thread
     // and playMusic can both reach zone() for the same buffer; without the
     // guard they could double-render it concurrently. The loser now just
@@ -844,7 +903,7 @@ public class Snd {
                         ? Math.tanh(1.6 * (ph * 2 - 1))
                         : Math.tanh(2.0 * Math.sin(2 * Math.PI * ph));
                 double env = Math.min(1, i / (sr * 0.01)) * (1 - 0.45 * (i / (double) len));
-                mix[(s * per + i) % total] += v * env * T_LEAD_GAIN[t];
+                mix[(s * per + i) % total] += v * env * T_LEAD_GAIN[t] * envLead(t, s);
             }
         }
         // harmony: triangle counterline; rings for T_HARM_LEN steps with
@@ -858,11 +917,13 @@ public class Snd {
                 double ph = (i * f / sr) % 1.0;
                 double tri = ph < 0.5 ? (ph * 4 - 1) : (3 - ph * 4);
                 double env = Math.min(1, i / (sr * 0.02)) * Math.min(1, (len - i) / (sr * 0.05));
-                mix[(s * per + i) % total] += tri * env * T_HARM_GAIN[t];
+                mix[(s * per + i) % total] += tri * env * T_HARM_GAIN[t] * envHarm(t, s);
             }
         }
         // bass: per-bar roots in the track's style
         for (int bar = 0; bar < bars; bar++) {
+            float bGain = envBass(t, bar);
+            if (bGain <= 0f) continue;   // beta22: the main theme's first two bars have no bass
             int root = T_BASS[t][bar] - 12;
             int[] at, offs;
             float bLen;
@@ -881,7 +942,7 @@ public class Snd {
                     double tri = ph < 0.5 ? (ph * 4 - 1) : (3 - ph * 4);
                     double sq = Math.tanh(2.0 * Math.sin(2 * Math.PI * ph));
                     double env = Math.min(1, i / (sr * 0.008)) * (1 - 0.3 * (i / (double) len));
-                    mix[(s * per + i) % total] += (tri * 0.7 + sq * 0.3) * env * 0.30;
+                    mix[(s * per + i) % total] += (tri * 0.7 + sq * 0.3) * env * 0.30 * bGain;
                 }
             }
         }
@@ -889,10 +950,11 @@ public class Snd {
         // the ONLY consumer of rnd, in step order, so the offline port
         // in render_score.py reproduces the noise sample-for-sample.
         Random rnd = new Random(4242 + t);
+        boolean orch = (t == MUSIC_MAIN);   // beta22 build-up gates, main theme only
         for (int s = 0; s < steps; s++) {
             int kit = T_DRUM[t];
             int inBar = s % 8;
-            if (inBar == 0 || (kit != DRUM_SOFT && inBar == 4)) {
+            if ((inBar == 0 || (kit != DRUM_SOFT && inBar == 4)) && (!orch || s >= 32)) {
                 int len = (int) (sr * 0.09);
                 double ph = 0;
                 for (int i = 0; i < len; i++) {
@@ -901,7 +963,7 @@ public class Snd {
                     mix[(s * per + i) % total] += Math.sin(2 * Math.PI * ph) * (1 - i / (double) len) * (kit == DRUM_SOFT ? 0.28 : 0.32);
                 }
             }
-            if (kit == DRUM_FULL && (inBar == 2 || inBar == 6)) {
+            if (kit == DRUM_FULL && (inBar == 2 || inBar == 6) && (!orch || s >= 64)) {
                 int len = (int) (sr * 0.07);
                 double ph = 0;
                 for (int i = 0; i < len; i++) {
@@ -911,10 +973,47 @@ public class Snd {
                             + Math.sin(2 * Math.PI * ph) * d * 0.10;
                 }
             }
-            if (s % 2 == 1) {
+            if (s % 2 == 1 && (!orch || s >= 16)) {
                 int len = (int) (sr * 0.03);
                 for (int i = 0; i < len; i++)
-                    mix[(s * per + i) % total] += (rnd.nextDouble() * 2 - 1) * (1 - i / (double) len) * (kit == DRUM_SOFT ? 0.05 : 0.10);
+                    mix[(s * per + i) % total] += (rnd.nextDouble() * 2 - 1) * (1 - i / (double) len) * (kit == DRUM_SOFT ? 0.05 : 0.10) * (orch && s < 64 ? 0.6 : 1.0);
+            }
+        }
+        // v2.3-beta22 ORCHESTRA LAYER — main theme only: a harp and a
+        // violin section join the chiptune band. The harp arpeggiates
+        // the theme's own chord progression (T_BASS[5]; bar 9 is the
+        // A-minor bar, third flattened) in a flowing up-and-over
+        // pattern; the violins sustain each bar's third and fifth,
+        // legato into the next bar, and in the full section (bars
+        // 9–16) they double the lead line itself.
+        if (orch) {
+            int[] pat = {0, 1, 2, 3, 2, 3, 1, 2};
+            for (int s = 0; s < steps; s++) {
+                int bar = s / 8;
+                int root = T_BASS[t][bar];
+                int third = (bar == 8) ? 3 : 4;
+                int[] tones = {0, third, 7, 12};
+                double f = mf(root + 24 + tones[pat[s % 8]]);
+                float hg = s < 16 ? 0.20f : s < 32 ? 0.17f : s < 64 ? 0.14f : 0.11f;
+                int len = per * 2;
+                for (int i = 0; i < len; i++) {
+                    double ph = (i * f / sr) % 1.0;
+                    double v = Math.sin(2 * Math.PI * ph) + 0.5 * Math.sin(4 * Math.PI * ph) + 0.22 * Math.sin(6 * Math.PI * ph);
+                    double env = Math.exp(-(i / (double) sr) * 7.0);
+                    mix[(s * per + i) % total] += v * env * hg;
+                }
+            }
+            for (int bar = 1; bar < bars; bar++) {
+                int root = T_BASS[t][bar];
+                int third = (bar == 8) ? 3 : 4;
+                float vg = bar < 4 ? 0.055f : bar < 8 ? 0.085f : 0.10f;
+                addViolin(mix, total, bar * 8 * per, per * 9, mf(root + 24 + third), vg, sr);
+                addViolin(mix, total, bar * 8 * per, per * 9, mf(root + 24 + 7), vg, sr);
+            }
+            for (int s = 64; s < steps; s++) {
+                int m = T_LEAD[t][s];
+                if (m < 0) continue;
+                addViolin(mix, total, s * per, (int) (per * 0.92), mf(m), 0.075f, sr);
             }
         }
         // wrap-around echo where the arrangement asks for space
