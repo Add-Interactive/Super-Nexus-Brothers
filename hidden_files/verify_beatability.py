@@ -104,6 +104,7 @@ class B:
         self.climbs = []           # (x0, x1, top h, bottom h)
         self.spans = []            # aidNear spans: (x0, x1) of PLAT/MOVING/SPRING/STAIRS/CRACK/CLIMB in dOut
         self.gates = []            # (x0, x1) hero-gate zones (aid suppression)
+        self.blockers = []         # v2.3-beta15: (x0, x1, base h, top h) per solid_h — the guard's blockers
         self.dplats = []           # (x, w, dy) authored plats = the Java dPlats list
         self.segs = []
         self.pits = []
@@ -139,6 +140,7 @@ class B:
         self.surf(x, x + 3, float(h)); self.spans.append((x, x + 3))
     def solid_h(self, x, h):
         self.surf(x, x + 3, h)
+        self.blockers.append((x, x + 3.0, h - 3.0, h))   # v2.3-beta15: the guard's blocker record (span, base, top)
     def stack(self, x, n):
         for k in range(1, n + 1):
             self.solid_h(x, 3.0 * k)
@@ -514,8 +516,12 @@ def anchor(surfs, px, ph, maxdrop):
             best, bestdrop = i, drop
     return best
 
-def reachable(b, start, hero):
-    rng0, rise_max = BUDGETS[hero]
+def reachable(b, start, hero, rng_mul=1.0, rise_mul=1.0, feather=False, blockers=None):
+    # v2.3-beta15: the optional parameters are the impossibility guard's
+    # extensions of the Java verifyReach — gear budget multipliers
+    # (Spring Soles / Drift Feather) and flight-obstruction blockers.
+    # With defaults the walk is the shipped VERIFY model, unchanged.
+    rng0, rise_max = BUDGETS[hero][0] * rng_mul, BUDGETS[hero][1] * rise_mul
     n = len(b.surfs)
     # climb groups (Nova only)
     groups = []
@@ -557,8 +563,19 @@ def reachable(b, start, hero):
             B = b.surfs[j]
             rng = rng0
             if hero == 'BOLT' and A.h - B.h >= 2:
-                rng = 29.0
+                rng = 29.0 * rng_mul
+            if feather and B.h < A.h - 0.01:
+                rng = max(rng, rng0 * 1.25)
             ok = gap(A, B) <= rng and B.h - A.h <= rise_max
+            if ok and blockers:
+                clo = chi = None
+                if B.x0 >= A.x1: clo, chi = A.x1, B.x0
+                elif A.x0 >= B.x1: clo, chi = B.x1, A.x0
+                if clo is not None and chi > clo:
+                    for (bx0, bx1, btop) in blockers:
+                        if bx0 < chi and bx1 > clo and btop > A.h + rise_max and btop > B.h + rise_max:
+                            ok = False
+                            break
             if ok and B.h < A.h - 0.01 and B.x0 >= A.x0 - 0.5 and B.x1 <= A.x1 + 0.5:
                 ok = False   # B is fully shadowed under A: you cannot fall
                 # through A to land on it (this is what makes a crack panel
@@ -594,6 +611,222 @@ def reachable(b, start, hero):
             if j not in seen:
                 seen.add(j); dq.append(j)
     return seen
+
+# ---------------- v2.3-beta15: THE IMPOSSIBILITY GUARD (port) ----------------
+# A faithful port of GameView's guard (guardVerdict / buildGuardGraph /
+# guardAfterOp's decision rule), over LObj-style object lists. The
+# refusal standard is PROOF, both ways: refuse only when the post-op
+# state is IMPOSSIBLE and the pre-op state was not; UNDECIDED (a
+# floating endpoint, a graph over budget, an unsettled fixed point)
+# always allows. The model is VERIFY's, extended with door-room and
+# tube portals, solid / gate blockers (surface splitting + flight
+# obstruction) and the in-course gear fixed point.
+O_PLAT, O_STAIRS, O_SLOPE, O_NEXUS, O_SOLID = 0, 1, 2, 3, 4
+O_SPRING, O_MOVING, O_CONVEYOR = 5, 6, 7
+O_ENEMY, O_DECOR = 12, 13
+O_FLAG, O_START, O_COIN = 15, 16, 17
+O_GROUND, O_CLIMB, O_CRACK = 21, 22, 23
+O_DOOR, O_TUBE, O_GEAR_GATE, O_CHEST = 24, 25, 26, 28
+GY = 37.0
+G_SOLES, G_FEATHER = 1, 5
+GV_CLEAR, GV_IMPOSSIBLE, GV_UNDECIDED = 0, 1, 2
+HERO_NAME = {0: 'PAX', 1: 'BOLT', 2: 'NOVA', 3: 'GEAR', 4: 'VEX'}
+GUARD_RELEVANT = {O_GROUND, O_PLAT, O_MOVING, O_CONVEYOR, O_STAIRS, O_SLOPE,
+                  O_SOLID, O_NEXUS, O_CRACK, O_CLIMB, O_SPRING, O_DOOR,
+                  O_TUBE, O_GEAR_GATE, O_CHEST, O_FLAG, O_START}
+
+class Obj:
+    __slots__ = ('type', 'x', 'y', 'w', 'variant', 'rng')
+    def __init__(self, t, x, y, w=4.0, variant=0, rng=0.0):
+        self.type, self.x, self.y, self.w, self.variant, self.rng = t, x, y, w, variant, rng
+
+def gobj(t, x, base_h, w=4.0, variant=0, rng=0.0):
+    """Fixture helper: an object whose base sits base_h above the ground line."""
+    return Obj(t, x, GY - base_h, w, variant, rng)
+
+def surfaces_from_objs(objs):
+    """verifySurfaces, transcribed from GameView."""
+    surfs, springs, climbs = [], [], []
+    link_seq = 0
+    for o in objs:
+        h = GY - o.y
+        if o.type == O_GROUND:
+            surfs.append(Surf(o.x, o.x + o.w, 0.0))
+        elif o.type in (O_PLAT, O_CONVEYOR):
+            surfs.append(Surf(o.x, o.x + o.w, h))
+        elif o.type == O_MOVING:
+            if o.variant == 1:
+                link_seq += 1
+                surfs.append(Surf(o.x, o.x + o.w, h - 6, link_seq))
+                surfs.append(Surf(o.x, o.x + o.w, h + 6, link_seq))
+            else:
+                surfs.append(Surf(o.x - 6, o.x + o.w + 6, h))
+        elif o.type in (O_STAIRS, O_SLOPE):
+            link_seq += 1
+            surfs.append(Surf(o.x, o.x + o.w, h, link_seq))
+            surfs.append(Surf(o.x, o.x + o.w, h + 3, link_seq))
+        elif o.type in (O_SOLID, O_NEXUS):
+            surfs.append(Surf(o.x, o.x + 3, h))
+        elif o.type == O_CRACK:
+            surfs.append(Surf(o.x, o.x + o.w, h, 0, True))
+        elif o.type == O_CLIMB:
+            top, bot = h, h - max(3, o.variant)
+            climbs.append((o.x, o.x + max(2, o.w), top, bot))
+            surfs.append(Surf(o.x, o.x + max(2, o.w), top))
+        elif o.type == O_SPRING:
+            springs.append((o.x + 1.5, h))
+    return surfs, springs, climbs
+
+def apply_blockers(surfs, blockers):
+    """The guard's blocker processing: split a surface a standing hero
+    would intersect, drop one fully inside the blocker, add a closed
+    gate's top. blockers: (x0, x1, baseH, topH, is_gate)."""
+    for (bx0, bx1, base, top, is_gate) in blockers:
+        kept = []
+        for s in surfs:
+            if not (base < s.h + 3.0 and top > s.h):
+                kept.append(s); continue
+            if s.x0 >= bx0 - 0.001 and s.x1 <= bx1 + 0.001:
+                continue   # inside the block: not standable
+            if s.x0 < bx0 - 0.001 and s.x1 > bx1 + 0.001:
+                kept.append(Surf(s.x0, bx0, s.h, s.link, s.crack))
+                kept.append(Surf(bx1, s.x1, s.h, s.link, s.crack))
+            else:
+                kept.append(s)   # partial overlap: generous, keep whole
+        surfs = kept
+        if is_gate:
+            surfs.append(Surf(bx0, bx1, top))
+    return surfs
+
+def obj_blockers(objs, gear):
+    out = []
+    for o in objs:
+        bh = GY - o.y
+        if o.type in (O_SOLID, O_NEXUS):
+            out.append((o.x, o.x + 3.0, bh - 3.0, bh, False))
+        elif o.type == O_GEAR_GATE and max(0, min(7, o.variant)) not in gear:
+            out.append((o.x, o.x + max(1.0, o.w), bh, bh + 5.0, True))
+    return out
+
+class GB:
+    """A reachable()-shaped bundle for the combined guard graph."""
+    def __init__(self, surfs, springs, climbs):
+        self.surfs, self.springs, self.climbs = surfs, springs, climbs
+
+def guard_link(surfs, idx, lk):
+    s = surfs[idx]
+    if s.link == 0:
+        s.link = lk; return
+    surfs.append(Surf(s.x0, s.x1, s.h, lk, s.crack))
+
+def build_guard_graph(course, rooms, gear, hero_idx):
+    spaces = [course] + [(rooms[r] if rooms and r < len(rooms) else None) for r in range(4)]
+    surfs, springs, climbs, combined_blockers, chest_at = [], [], [], [], []
+    start_surf = flag_surf = -1
+    entry = [-1] * 5
+    door_ends, tube_ends = [], []
+    for sp, objs in enumerate(spaces):
+        if objs is None or (sp > 0 and not objs):
+            continue
+        ls, lspr, lcl = surfaces_from_objs(objs)
+        bl = obj_blockers(objs, gear)
+        ls = apply_blockers(ls, bl)
+        off = sp * 100000.0
+        combined_blockers.extend((b[0] + off, b[1] + off, b[3]) for b in bl)
+        base = len(surfs)
+        if sp == 0:
+            for o in objs:
+                if o.type == O_START and start_surf == -1:
+                    a = anchor(ls, o.x + 1, GY - o.y, 1.5)
+                    start_surf = -2 if a < 0 else base + a
+                if o.type == O_FLAG and flag_surf == -1:
+                    a = anchor(ls, o.x + 1, GY - o.y, 1.5)
+                    flag_surf = -2 if a < 0 else base + a
+        else:
+            e = anchor(ls, 14, 0.0, 3.5)
+            if e < 0:
+                e = anchor(ls, 14, 0.0, 60.0)
+            if e >= 0:
+                entry[sp] = base + e
+        for o in objs:
+            if o.type == O_DOOR:
+                a = anchor(ls, o.x + 2.5, GY - o.y, 1.5)
+                if a >= 0:
+                    door_ends.append((sp, max(0, min(3, o.variant)), base + a))
+            elif o.type == O_TUBE and o.variant < 8:
+                a = anchor(ls, o.x + 1.5, GY - o.y, 1.5)
+                if a >= 0:
+                    tube_ends.append((o.variant, base + a, 1 if o.rng > 0.5 else 0))
+            elif o.type == O_CHEST and o.variant == 0:
+                gi = int(o.rng)
+                if 0 <= gi < 8:
+                    a = anchor(ls, o.x + 1.7, GY - o.y, 3.5)
+                    if a >= 0:
+                        chest_at.append((base + a, gi))
+        for s in ls:
+            surfs.append(Surf(s.x0 + off, s.x1 + off, s.h, sp * 10000 + s.link if s.link else 0, s.crack))
+        springs.extend((cx + off, bh) for (cx, bh) in lspr)
+        climbs.extend((c0 + off, c1 + off, t, bt) for (c0, c1, t, bt) in lcl)
+        if len(surfs) > 2600:
+            return None
+    link_seq = 900000
+    for (sp, var, si) in door_ends:
+        if sp == 0 and entry[var + 1] >= 0:
+            link_seq += 1
+            guard_link(surfs, si, link_seq); guard_link(surfs, entry[var + 1], link_seq)
+    for (sp, var, si) in door_ends:
+        if sp > 0:
+            for (csp, cvar, csi) in door_ends:
+                if csp == 0 and cvar == sp - 1:
+                    link_seq += 1
+                    guard_link(surfs, si, link_seq); guard_link(surfs, csi, link_seq)
+    for v in range(8):
+        ends = [si for (tv, si, veiled) in tube_ends if tv == v and (veiled == 0 or hero_idx == 3)]
+        if len(ends) >= 2:
+            link_seq += 1
+            for si in ends:
+                guard_link(surfs, si, link_seq)
+    return GB(surfs, springs, climbs), start_surf, flag_surf, chest_at, combined_blockers
+
+def guard_verdict(course, rooms, hero_idx):
+    if not any(o.type == O_START for o in course) or not any(o.type == O_FLAG for o in course):
+        return GV_IMPOSSIBLE
+    gear = set()
+    for _ in range(10):
+        built = build_guard_graph(course, rooms, gear, hero_idx)
+        if built is None:
+            return GV_UNDECIDED
+        g, ss, fs, chest_at, blockers = built
+        if ss < 0 or fs < 0:
+            return GV_UNDECIDED
+        reach = reachable(g, ss, HERO_NAME[hero_idx],
+                          1.06 if G_SOLES in gear else 1.0,
+                          1.12 if G_SOLES in gear else 1.0,
+                          G_FEATHER in gear, blockers)
+        grew = False
+        for (si, gi) in chest_at:
+            if si in reach and gi not in gear:
+                gear.add(gi); grew = True
+        if fs in reach:
+            return GV_CLEAR
+        if not grew:
+            return GV_IMPOSSIBLE
+    return GV_UNDECIDED
+
+def guard_refuses(pre, post, rooms, hero_idx, pre_rooms=None):
+    """guardAfterOp's decision, ported: refuse iff the post-op state is
+    PROVEN impossible and the pre-op state was not."""
+    if guard_verdict(post, rooms, hero_idx) != GV_IMPOSSIBLE:
+        return False
+    return guard_verdict(pre, rooms if pre_rooms is None else pre_rooms, hero_idx) != GV_IMPOSSIBLE
+
+def guard_sig(objs):
+    parts = []
+    for o in objs:
+        if o.type not in GUARD_RELEVANT:
+            continue
+        parts.append((o.type, round(o.x * 16), round(o.y * 16), round(o.w * 16), o.variant, round(o.rng * 16)))
+    return sorted(parts)
 
 # ---------------- the gate ----------------
 fails = []
@@ -631,6 +864,99 @@ for idx in DOOR_LEVELS:
     if bad:
         fails.append(f'L{idx+1} room: rewards unreachable by {hero}: {bad}')
 
+# ---- v2.3-beta15: the guard must declare NO stock course impossible ----
+# The guard's blocker extensions (surface splitting + flight
+# obstruction) run over every seeded graph; the designed hero must
+# still reach the flag everywhere, and every room reward too.
+for idx in range(20):
+    b = build_level(idx)
+    hero = CH_NAME[design_char(idx)]
+    surfs2 = apply_blockers([Surf(s.x0, s.x1, s.h, s.link, s.crack) for s in b.surfs],
+                            [(x0, x1, base, top, False) for (x0, x1, base, top) in b.blockers])
+    b2 = GB(surfs2, b.springs, b.climbs)
+    start = anchor(surfs2, 6.5, 0.0, 1.5)
+    flag = anchor(surfs2, WW - 5.5, 0.0, 1.5)
+    flight = [(x0, x1, top) for (x0, x1, base, top) in b.blockers]
+    if start < 0 or flag < 0 or flag not in reachable(b2, start, hero, blockers=flight):
+        fails.append(f'L{idx+1}: the guard (blocker model) declares the stock course impossible for {hero}')
+        rows.append(f'L{idx+1:<3} GUARD SWEEP: BLOCKER MODEL BREAKS THE STOCK COURSE')
+for idx in DOOR_LEVELS:
+    b, entry, rewards = build_room(idx)
+    hero = CH_NAME[design_char(idx)]
+    surfs2 = apply_blockers([Surf(s.x0, s.x1, s.h, s.link, s.crack) for s in b.surfs],
+                            [(x0, x1, base, top, False) for (x0, x1, base, top) in b.blockers])
+    b2 = GB(surfs2, b.springs, b.climbs)
+    e2 = anchor(surfs2, 14, 0.0, 3.5)
+    reach = reachable(b2, e2, hero, blockers=[(x0, x1, top) for (x0, x1, base, top) in b.blockers])
+    bad = [label for (label, ax, ah) in rewards
+           if anchor(surfs2, ax, ah, 3.5) < 0 or anchor(surfs2, ax, ah, 3.5) not in reach]
+    if bad:
+        fails.append(f'L{idx+1} room: the guard (blocker model) strands rewards: {bad}')
+rows.append('GUARD SWEEP: blocker model over all 20 seeded courses + 5 rooms — none declared impossible'
+            if not any('GUARD' in f or 'guard' in f for f in fails) else 'GUARD SWEEP: FAILURES ABOVE')
+
+# ---- v2.3-beta15 guard fixtures (a)-(f) ----
+# The port above is only meaningful while the shipped Java carries the
+# same engine — pin its presence (this is what turns the fixtures red
+# on a pre-beta15 tree).
+if 'int guardVerdict(' not in SRC or 'void guardAfterOp()' not in SRC or 'buildGuardGraph(' not in SRC:
+    fails.append('guard: GameView.java does not carry the beta15 guard engine (guardVerdict/buildGuardGraph/guardAfterOp)')
+
+def flat_course(extra=()):
+    return [gobj(O_GROUND, 0, 0, w=120), gobj(O_START, 5, 0), gobj(O_FLAG, 110, 0)] + list(extra)
+
+def wall(x, cols, height_blocks):
+    return [gobj(O_SOLID, x + 3 * c, 3 * k) for c in range(cols) for k in range(height_blocks)]
+
+# (a) walling off the only path with a solid block column -> refused
+pre, post = flat_course(), flat_course(wall(60, 1, 6))
+if not (guard_verdict(pre, None, 0) == GV_CLEAR and guard_verdict(post, None, 0) == GV_IMPOSSIBLE
+        and guard_refuses(pre, post, None, 0)):
+    fails.append('guard fixture (a): an 18-tall solid wall on the only path is not refused')
+# (a-control) a jumpable 2-block wall must NOT be refused (proof, both ways)
+post_low = flat_course(wall(60, 1, 2))
+if guard_verdict(post_low, None, 0) != GV_CLEAR or guard_refuses(pre, post_low, None, 0):
+    fails.append('guard fixture (a-control): a jumpable 6-tall wall was refused')
+# (b) the same wall WITH a tube pair bypassing it -> allowed
+post_b = flat_course(wall(60, 1, 6) + [gobj(O_TUBE, 50, 0, variant=0), gobj(O_TUBE, 70, 0, variant=0)])
+if guard_verdict(post_b, None, 0) != GV_CLEAR or guard_refuses(pre, post_b, None, 0):
+    fails.append('guard fixture (b): a tube pair bypassing the wall was refused')
+# (c) a gap widened beyond the hero's jump -> refused; with Spring
+# Soles in a reachable room chest -> allowed (gear fixed point)
+pre_c = [gobj(O_GROUND, 0, 0, w=62), gobj(O_GROUND, 76, 0, w=44), gobj(O_START, 5, 0), gobj(O_FLAG, 110, 0)]
+post_c = [gobj(O_GROUND, 0, 0, w=62), gobj(O_GROUND, 78, 0, w=42), gobj(O_START, 5, 0), gobj(O_FLAG, 110, 0)]
+if not (guard_verdict(pre_c, None, 0) == GV_CLEAR and guard_verdict(post_c, None, 0) == GV_IMPOSSIBLE
+        and guard_refuses(pre_c, post_c, None, 0)):
+    fails.append('guard fixture (c): a 16-wide gap (past Nando\'s 15.5 jump) is not refused')
+room_soles = [[gobj(O_GROUND, 0, 0, w=54), gobj(O_DOOR, 3, 0, variant=0),
+               gobj(O_CHEST, 30, 0, variant=0, rng=G_SOLES)], None, None, None]
+post_c2 = post_c + [gobj(O_DOOR, 20, 0, variant=0)]
+if guard_verdict(post_c2, room_soles, 0) != GV_CLEAR or guard_refuses(pre_c, post_c2, room_soles, 0):
+    fails.append('guard fixture (c-soles): Spring Soles in a reachable room chest did not legalise the 16-wide gap')
+# (d) deleting the only bridge platform -> refused
+pre_d = [gobj(O_GROUND, 0, 0, w=60), gobj(O_GROUND, 84, 0, w=36), gobj(O_PLAT, 60, 0, w=24),
+         gobj(O_START, 5, 0), gobj(O_FLAG, 110, 0)]
+post_d = [o for o in pre_d if o.type != O_PLAT]
+if not (guard_verdict(pre_d, None, 0) == GV_CLEAR and guard_verdict(post_d, None, 0) == GV_IMPOSSIBLE
+        and guard_refuses(pre_d, post_d, None, 0)):
+    fails.append('guard fixture (d): deleting the only bridge platform is not refused')
+# (e) a decor/enemy placement on the path -> allowed, and the guard
+# skips the check entirely (the relevance signature is unchanged)
+post_e = flat_course([gobj(O_DECOR, 60, 0), gobj(O_ENEMY, 62, 0), gobj(O_COIN, 64, 0)])
+if not (guard_sig(pre) == guard_sig(post_e) and guard_verdict(post_e, None, 0) == GV_CLEAR
+        and not guard_refuses(pre, post_e, None, 0)):
+    fails.append('guard fixture (e): a decor/enemy/coin placement on the path was checked or refused')
+# (f) an imported already-impossible course -> opens and saves without
+# refusal (the guard never traps an old course; SAVE reports it)
+pre_f = flat_course(wall(60, 1, 6))
+post_f = flat_course(wall(60, 1, 6) + [gobj(O_PLAT, 20, 6, w=6)])
+if not (guard_verdict(pre_f, None, 0) == GV_IMPOSSIBLE and not guard_refuses(pre_f, post_f, None, 0)):
+    fails.append('guard fixture (f): an already-impossible course was trapped by a later edit')
+rows.append('GUARD FIXTURES (a)-(f): wall refused / jumpable wall allowed / tube bypass allowed / '
+            'gap refused / soles-in-room allowed / bridge deletion refused / decor skipped / '
+            'already-impossible never trapped'
+            if not any(f.startswith('guard fixture') for f in fails) else 'GUARD FIXTURES: FAILURES ABOVE')
+
 for r in rows:
     print(' ', r)
 if fails:
@@ -639,4 +965,6 @@ if fails:
         print('  -', f)
     sys.exit(1)
 print('verify_beatability: GATE PASS — all 20 seeded levels clearable by their designed hero; '
-      'all 5 seeded rooms\' rewards reachable by theirs. The in-game VERIFY button may be wired.')
+      'all 5 seeded rooms\' rewards reachable by theirs. The in-game VERIFY button may be wired. '
+      'v2.3-beta15: the impossibility guard\'s blocker model declares no stock course impossible, '
+      'and fixtures (a)-(f) hold (refusal only on proof, gear fixed point, never traps an old course).')

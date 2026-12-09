@@ -120,7 +120,7 @@ import java.util.Set;
 public class GameView extends View {
     // ---------- screens ----------
     static final int S_LOAD = 0, S_MAP = 1, S_LEVEL = 2, S_EDIT = 3;
-    static final String BUILD_VERSION = "2.3-beta14";   // v2.2: shown in Settings + HELP > ABOUT (build.sh stamps the same string)
+    static final String BUILD_VERSION = "2.3-beta15";   // v2.2: shown in Settings + HELP > ABOUT (build.sh stamps the same string)
     int screen = S_LOAD;
     float loadT = 0f;   // v0.6: start-screen clock (was the load timer; the start screen no longer auto-advances)
     static final String[] TIPS = {
@@ -822,7 +822,8 @@ public class GameView extends View {
     final RectF btnWxSign = new RectF();
     static final String[] WX_NAMES = {"CLEAR", "CLOUDY", "RAIN", "SNOW", "STORM", "FOG"};
     // RINGER RESPECT
-    boolean setRinger = true; boolean ringerMuted = false; long ringerCheckMs = 0;
+    boolean setRinger = false; boolean ringerMuted = false; long ringerCheckMs = 0;   // v2.3-beta15: RINGER RESPECT defaults OFF (was ON — it muted the whole game on any vibrate/silent phone)
+    boolean ringerToastShown = false;   // v2.3-beta15: the mute explanation shows once per session
     // HUD tap targets (clock / battery), set by whichever screen draws them
     final RectF hudClockRect = new RectF(), hudBattRect = new RectF();
     // SWIPE GESTURES (map/start single-pointer + level HUD band)
@@ -1557,6 +1558,7 @@ public class GameView extends View {
     final RectF padBox = new RectF(), padBtnU = new RectF(), padBtnD = new RectF(),
             padBtnL = new RectF(), padBtnR = new RectF();
     int padHoldDir = 0;                   // 0 none, 1 up, 2 down, 3 left, 4 right (press-and-hold repeat)
+    boolean padBurstLive = false;         // v2.3-beta15: a pad burst is in flight — the guard runs when it ends
     long padHoldNextMs = 0;
     static final float PAD_STEP = 1f / 16f;   // one pad tap = 1/16 cell, never snapped
     final RectF edChipSnap = new RectF(), edChipNudge = new RectF();   // viewport chips (top-left, under the top bar)
@@ -1660,6 +1662,7 @@ public class GameView extends View {
         edSel = edObjs.size() - 1;
         markDirty(); edTap(); editorRebuild();
         showToast(d.tip);
+        guardAfterOp();   // v2.3-beta15
     }
     void drawStampPreview(Canvas cv, StampDef d, float bx, float by, float box) {
         float minX = 1e9f, minY = 1e9f, maxX = -1e9f, maxY = -1e9f;
@@ -1935,6 +1938,7 @@ public class GameView extends View {
     // ---- VERIFY (§3.8) ----
     boolean verifyOpen = false, verifyAiRun = false;
     String verifyAiLine = null;
+    String verifyGuardLine = null;   // v2.3-beta15: the impossibility guard's plain-language verdict
     float verifyScroll = 0f; int verifyDownRow = -1; float verifyDownY = 0f; boolean verifyScrolled = false;
     final RectF verifyBtnRun = new RectF(), verifyBtnClose = new RectF();
     int flashObj = -1, flashRoom = -1; long flashUntilMs = 0;
@@ -1947,6 +1951,16 @@ public class GameView extends View {
     // rows: 0 = BASE, 1..5 = heroes in cast order (Nando, Leo, Nova, Gearbeard, Vex)
     static final float[][] AI_BUDGETS = {
         {13.3f, 6f}, {15.5f, 10.5f}, {24f, 6f}, {13.3f, 6f}, {13.3f, 6f}, {20.5f, 6f}};
+    // v2.3-beta15: gear budget modifiers read by verifyReach — set ONLY
+    // by the impossibility guard around its own calls (the gear a run can
+    // earn in-course: Spring Soles lift the jump, the Drift Feather
+    // stretches a fall). VERIFY's own runs leave them neutral.
+    float reachRngMul = 1f, reachRiseMul = 1f; boolean reachFeather = false;
+    // v2.3-beta15: flight-obstruction blockers ({x0, x1, topH} in graph
+    // coords), set ONLY by the guard: a jump whose corridor crosses a
+    // blocker taller than the hero's apex from BOTH ends never leaves
+    // the ground. Null in VERIFY's runs — its model stays as shipped.
+    List<float[]> reachBlockers = null;
     static final float SPRING_RISE = 16.3f, SPRING_RANGE = 20f;
     static final String[] GEAR_SOURCE = {
         "LEVEL 4 — BEAT BRAMBLEBACK", "LEVEL 2'S DOOR ROOM", "LEVEL 3'S CLOUD VAULT", "LEVEL 7'S DOOR ROOM",
@@ -2021,7 +2035,7 @@ public class GameView extends View {
         int n = surfs.size();
         boolean[] seen = new boolean[n];
         if (start < 0 || start >= n) return seen;
-        float rng0 = AI_BUDGETS[heroRow][0] * scale, riseMax = AI_BUDGETS[heroRow][1] * scale;
+        float rng0 = AI_BUDGETS[heroRow][0] * scale * reachRngMul, riseMax = AI_BUDGETS[heroRow][1] * scale * reachRiseMul;
         // climb groups (Nova's row only)
         List<List<Integer>> groups = new ArrayList<>();
         if (heroRow == 3) for (float[] c : climbs) {
@@ -2064,8 +2078,20 @@ public class GameView extends View {
                 if (seen[j]) continue;
                 VSurf B = surfs.get(j);
                 float rng = rng0;
-                if (heroRow == 2 && A.h - B.h >= 2f) rng = 29f * scale;   // Leo off a +2 step
+                if (heroRow == 2 && A.h - B.h >= 2f) rng = 29f * scale * reachRngMul;   // Leo off a +2 step
+                if (reachFeather && B.h < A.h - 0.01f) rng = Math.max(rng, rng0 * 1.25f);   // v2.3-beta15: the Drift Feather stretches a fall (physics fall cap 30 vs 48)
                 boolean ok = vGap(A, B) <= rng && B.h - A.h <= riseMax;
+                if (ok && reachBlockers != null) {
+                    // the flight corridor between the two surfaces: a
+                    // blocker inside it that out-tops the jump apex from
+                    // both ends kills the edge (a wall, in one rule)
+                    float clo = -1f, chi = -1f;
+                    if (B.x0 >= A.x1) { clo = A.x1; chi = B.x0; }
+                    else if (A.x0 >= B.x1) { clo = B.x1; chi = A.x0; }
+                    if (chi > clo) for (float[] bl : reachBlockers) {
+                        if (bl[0] < chi && bl[1] > clo && bl[2] > A.h + riseMax && bl[2] > B.h + riseMax) { ok = false; break; }
+                    }
+                }
                 if (ok && B.h < A.h - 0.01f && B.x0 >= A.x0 - 0.5f && B.x1 <= A.x1 + 0.5f) ok = false;   // fully shadowed
                 if (ok && B.h < A.h - 0.01f) {
                     for (int ci = 0; ci < n; ci++) {   // landing interception
@@ -2104,6 +2130,11 @@ public class GameView extends View {
         List<LObj> course = edRoomMode ? edCourseStash : edObjs;
         List<LObj>[] rooms = editorRoomsSnapshot();
         int designed = customDesignChar(editLevel);
+        // v2.3-beta15: the guard's verdict rides the same panel — one
+        // engine, one plain-language answer ("CAN AUTO BEAT IT?").
+        int gverdict = guardVerdict(course, rooms, designed);
+        verifyGuardLine = gverdict == GV_CLEAR ? "CAN AUTO BEAT IT? — YES"
+                : gverdict == GV_IMPOSSIBLE ? "CAN AUTO BEAT IT? — NO" : "CAN AUTO BEAT IT? — CAN'T TELL";
         List<VFind> errors = new ArrayList<>(), warns = new ArrayList<>(), stranded = new ArrayList<>();
         // ---- course graph ----
         List<float[]> springs = new ArrayList<>(), climbs = new ArrayList<>();
@@ -2258,6 +2289,260 @@ public class GameView extends View {
             }
         }
     }
+    // ================= v2.3-beta15: THE IMPOSSIBILITY GUARD =================
+    // Jeff (2026-12-08 19:59): "As the user builds, if they make an
+    // obstacle that makes it impossible, give a warning and don't allow
+    // it." After every traversal-changing edit op, the guard re-proves
+    // the course with the FULL traversal model — the VERIFY engine
+    // (verifySurfaces/verifyAnchor/verifyReach) extended with the spaces
+    // VERIFY only warns about: door rooms, in-level tube pairs, solid /
+    // gate blockers, plus the gear a run can earn inside the course (fixed
+    // point: reachable chests join the gear set and the proof re-runs,
+    // so soles in a reachable room genuinely widen a legal gap).
+    //
+    // THE STANDARD IS PROOF, BOTH WAYS. The model is generous by
+    // construction (no ceilings, no enemy blocking — enemies never push
+    // the hero out in the physics, only solids/climb/gear rects do —
+    // tube ends clique-paired, gate tops standable), so a verdict of
+    // IMPOSSIBLE is a proof: no route exists even under the generous
+    // model. Anything the model can't settle (an endpoint that floats,
+    // a graph over budget, the fixed point not converging) is
+    // UNDECIDED — and UNDECIDED never refuses an edit. A refusal fires
+    // only when the post-op state is PROVEN impossible AND the pre-op
+    // state was not (an already-impossible legacy/imported course is
+    // never trapped: it opens, edits and saves freely; SAVE reports the
+    // verdict as information instead).
+    //
+    // Refusal mechanics: every op pushUndo()es its pre-state before
+    // mutating, so a refusal pops that snapshot and restores it — the
+    // refused op leaves NO undo entry and the editor state is exactly
+    // the pre-op state (the redo stack was already cleared by the op's
+    // own pushUndo, as for any new op).
+    static final int GV_CLEAR = 0, GV_IMPOSSIBLE = 1, GV_UNDECIDED = 2;
+
+    /** Object types that can create or destroy a route. Everything else
+     *  (coins, enemies, decor, hazards, apps) cannot block traversal in
+     *  this engine and skips the check entirely. */
+    static boolean guardRelevantType(int t) {
+        switch (t) {
+            case O_GROUND: case O_PLAT: case O_MOVING: case O_CONVEYOR:
+            case O_STAIRS: case O_SLOPE: case O_SOLID: case O_NEXUS:
+            case O_CRACK: case O_CLIMB: case O_SPRING: case O_DOOR:
+            case O_TUBE: case O_GEAR_GATE: case O_CHEST: case O_FLAG:
+            case O_START: return true;
+            default: return false;
+        }
+    }
+    /** A comparable signature of a space's traversal-relevant objects
+     *  (positions quantized to the pad's 1/16-cell step). */
+    static String guardSig(List<LObj> objs) {
+        List<String> parts = new ArrayList<>();
+        if (objs != null) for (LObj o : objs) {
+            if (!guardRelevantType(o.type)) continue;
+            parts.add(o.type + ":" + Math.round(o.x * 16) + ":" + Math.round(o.y * 16) + ":"
+                    + Math.round(o.w * 16) + ":" + o.variant + ":" + Math.round(o.rng * 16));
+        }
+        java.util.Collections.sort(parts);
+        StringBuilder sb = new StringBuilder();
+        for (String s : parts) sb.append(s).append(';');
+        return sb.toString();
+    }
+    static class GGraph {
+        final List<VSurf> surfs = new ArrayList<>();
+        final List<float[]> springs = new ArrayList<>(), climbs = new ArrayList<>();
+        final List<float[]> blockers = new ArrayList<>();   // combined coords {x0, x1, topH} for flight obstruction
+        final List<int[]> chestAt = new ArrayList<>();   // {combinedSurfIdx, gearIdx}
+        int startSurf = -1, flagSurf = -1;               // -2 = exists but floats (unprovable)
+    }
+    /** Give a surface a portal link id, cloning it when it already
+     *  carries a link (a clone at the same span/height is mutually
+     *  reachable with its original under verifyReach's edge rule). */
+    static void guardLink(GGraph g, int surfIdx, int linkId) {
+        VSurf s = g.surfs.get(surfIdx);
+        if (s.link == 0) { s.link = linkId; return; }
+        VSurf c = new VSurf();
+        c.x0 = s.x0; c.x1 = s.x1; c.h = s.h; c.crack = s.crack; c.link = linkId;
+        g.surfs.add(c);
+    }
+    /** Build the combined course+rooms graph for one gear set, or null
+     *  when it outgrows the proof budget (UNDECIDED). Spaces sit 100000
+     *  cells apart so verifyReach's span logic never bridges them;
+     *  travel between spaces is ONLY through portal links (doors, tube
+     *  pairs) — exactly like the runtime. */
+    GGraph buildGuardGraph(List<LObj> course, List<LObj>[] rooms, java.util.Set<Integer> gear, int hero) {
+        List<List<LObj>> spaces = new ArrayList<>();
+        spaces.add(course);
+        for (int r = 0; r < 4; r++) spaces.add(rooms != null && r < rooms.length ? rooms[r] : null);
+        GGraph g = new GGraph();
+        int[] entrySurf = new int[5];
+        java.util.Arrays.fill(entrySurf, -1);
+        List<int[]> doorEnds = new ArrayList<>();   // {space, roomVariant, combinedSurf}
+        List<int[]> tubeEnds = new ArrayList<>();   // {variant, combinedSurf, veiled}
+        for (int sp = 0; sp < spaces.size(); sp++) {
+            List<LObj> objs = spaces.get(sp);
+            if (objs == null || (sp > 0 && objs.isEmpty())) continue;
+            List<float[]> spr = new ArrayList<>(), clm = new ArrayList<>();
+            List<VSurf> surfs = verifySurfaces(objs, spr, clm);
+            // Blockers: in the physics, solids, Nexus blocks and CLOSED
+            // gear gates push the hero out — no route passes through
+            // them — but VERIFY's surfaces run straight underneath. The
+            // guard models the block: a surface a standing hero (3
+            // cells tall) would intersect is split at the blocker's
+            // span, a surface fully inside the blocker is dropped, and
+            // a closed gate's top joins as a standable surface. A
+            // blocker floating above head height never splits the
+            // ground below it (the hero walks under it), and partial
+            // overlaps keep the surface whole — generous, as a refusal
+            // must be a proof.
+            List<float[]> blockers = new ArrayList<>();   // {x0, x1, baseH, topH, isGate}
+            for (LObj o : objs) {
+                float bh = groundY - o.y;
+                if (o.type == O_SOLID || o.type == O_NEXUS)
+                    blockers.add(new float[]{o.x, o.x + 3, bh - 3, bh, 0});
+                else if (o.type == O_GEAR_GATE && !gear.contains(Math.max(0, Math.min(7, o.variant))))
+                    blockers.add(new float[]{o.x, o.x + Math.max(1, o.w), bh, bh + 5, 1});
+            }
+            for (float[] bl : blockers) {
+                List<VSurf> kept = new ArrayList<>();
+                for (VSurf s : surfs) {
+                    if (!(bl[2] < s.h + 3f && bl[3] > s.h)) { kept.add(s); continue; }
+                    if (s.x0 >= bl[0] - 0.001f && s.x1 <= bl[1] + 0.001f) continue;   // inside the block: not standable
+                    if (s.x0 < bl[0] - 0.001f && s.x1 > bl[1] + 0.001f) {
+                        VSurf a = new VSurf(); a.x0 = s.x0; a.x1 = bl[0]; a.h = s.h; a.link = s.link; a.crack = s.crack; kept.add(a);
+                        VSurf b = new VSurf(); b.x0 = bl[1]; b.x1 = s.x1; b.h = s.h; b.link = s.link; b.crack = s.crack; kept.add(b);
+                    } else kept.add(s);   // partial overlap: keep whole
+                }
+                surfs = kept;
+                if (bl[4] == 1f) { VSurf top = new VSurf(); top.x0 = bl[0]; top.x1 = bl[1]; top.h = bl[3]; surfs.add(top); }
+            }
+            for (float[] bl : blockers) g.blockers.add(new float[]{bl[0] + sp * 100000f, bl[1] + sp * 100000f, bl[3]});
+            int base = g.surfs.size();
+            float off = sp * 100000f;
+            if (sp == 0) {
+                for (LObj o : objs) {
+                    if (o.type == O_START && g.startSurf == -1) { int a = verifyAnchor(surfs, o.x + 1, groundY - o.y, 1.5f); g.startSurf = a < 0 ? -2 : base + a; }
+                    if (o.type == O_FLAG && g.flagSurf == -1) { int a = verifyAnchor(surfs, o.x + 1, groundY - o.y, 1.5f); g.flagSurf = a < 0 ? -2 : base + a; }
+                }
+            } else {
+                int e = verifyAnchor(surfs, 14, 0, 3.5f);
+                if (e < 0) e = verifyAnchor(surfs, 14, 0, 60f);
+                if (e >= 0) entrySurf[sp] = base + e;
+            }
+            for (LObj o : objs) {
+                if (o.type == O_DOOR) {
+                    int a = verifyAnchor(surfs, o.x + 2.5f, groundY - o.y, 1.5f);
+                    if (a >= 0) doorEnds.add(new int[]{sp, Math.max(0, Math.min(3, o.variant)), base + a});
+                } else if (o.type == O_TUBE && o.variant < 8) {
+                    int a = verifyAnchor(surfs, o.x + 1.5f, groundY - o.y, 1.5f);
+                    if (a >= 0) tubeEnds.add(new int[]{o.variant, base + a, o.rng > 0.5f ? 1 : 0});
+                } else if (o.type == O_CHEST && o.variant == 0) {
+                    int gi = (int) o.rng;
+                    if (gi >= 0 && gi < 8) {
+                        int a = verifyAnchor(surfs, o.x + 1.7f, groundY - o.y, 3.5f);
+                        if (a >= 0) g.chestAt.add(new int[]{base + a, gi});
+                    }
+                }
+            }
+            for (VSurf s : surfs) {
+                VSurf c = new VSurf();
+                c.x0 = s.x0 + off; c.x1 = s.x1 + off; c.h = s.h;
+                c.link = s.link != 0 ? sp * 10000 + s.link : 0; c.crack = s.crack;
+                g.surfs.add(c);
+            }
+            for (float[] s : spr) g.springs.add(new float[]{s[0] + off, s[1]});
+            for (float[] c : clm) g.climbs.add(new float[]{c[0] + off, c[1] + off, c[2], c[3]});
+            if (g.surfs.size() > 2600) return null;   // over budget: UNDECIDED, never a refusal
+        }
+        // Portals. Doors: course door <-> its room's entry anchor; a
+        // room's return door <-> the course door(s) of that room.
+        int linkSeq = 900000;
+        for (int[] d : doorEnds) if (d[0] == 0 && entrySurf[d[1] + 1] >= 0) {
+            int lk = ++linkSeq;
+            guardLink(g, d[2], lk); guardLink(g, entrySurf[d[1] + 1], lk);
+        }
+        for (int[] d : doorEnds) if (d[0] > 0) {
+            for (int[] c : doorEnds) if (c[0] == 0 && c[1] == d[0] - 1) {
+                int lk = ++linkSeq;
+                guardLink(g, d[2], lk); guardLink(g, c[2], lk);
+            }
+        }
+        // Tubes: same-variant in-level ends clique-paired (the runtime
+        // pairs nearest neighbours; the clique only ever ADDS routes —
+        // the generous direction). Veiled tubes are Gearbeard-only.
+        for (int v = 0; v < 8; v++) {
+            List<Integer> ends = new ArrayList<>();
+            for (int[] t : tubeEnds) if (t[0] == v && (t[2] == 0 || hero == CH_GEAR)) ends.add(t[1]);
+            if (ends.size() >= 2) {
+                int lk = ++linkSeq;
+                for (int idx : ends) guardLink(g, idx, lk);
+            }
+        }
+        return g;
+    }
+    /** The guard's verdict for a course state: CLEAR (a route exists),
+     *  IMPOSSIBLE (proven: none does), UNDECIDED (the model can't
+     *  settle it — never grounds for a refusal). */
+    int guardVerdict(List<LObj> course, List<LObj>[] rooms, int hero) {
+        boolean hasStart = false, hasFlag = false;
+        if (course != null) for (LObj o : course) {
+            if (o.type == O_START) hasStart = true;
+            if (o.type == O_FLAG) hasFlag = true;
+        }
+        if (!hasStart || !hasFlag) return GV_IMPOSSIBLE;   // no start or no finish: proven, not guessed
+        java.util.HashSet<Integer> gear = new java.util.HashSet<>();
+        try {
+            for (int iter = 0; iter < 10; iter++) {
+                GGraph g = buildGuardGraph(course, rooms, gear, hero);
+                if (g == null || g.startSurf < 0 || g.flagSurf < 0) return GV_UNDECIDED;
+                reachRngMul = gear.contains(G_SOLES) ? 1.06f : 1f;
+                reachRiseMul = gear.contains(G_SOLES) ? 1.12f : 1f;
+                reachFeather = gear.contains(G_FEATHER);
+                reachBlockers = g.blockers;
+                boolean[] reach = verifyReach(g.surfs, g.springs, g.climbs, g.startSurf, hero + 1, 1f);
+                boolean grew = false;
+                for (int[] c : g.chestAt) if (reach[c[0]] && gear.add(c[1])) grew = true;
+                if (reach[g.flagSurf]) return GV_CLEAR;
+                if (!grew) return GV_IMPOSSIBLE;
+            }
+            return GV_UNDECIDED;   // the fixed point didn't settle: allow
+        } finally {
+            reachRngMul = 1f; reachRiseMul = 1f; reachFeather = false; reachBlockers = null;
+        }
+    }
+    boolean guardBusy = false;
+    /** Run after every traversal-changing op commits. Refuses (reverts)
+     *  ONLY a proven-new impossibility; see the design note above. */
+    void guardAfterOp() {
+        if (guardBusy || undoStack.isEmpty()) return;
+        List<LObj> pre = undoStack.get(undoStack.size() - 1);
+        // Decor / enemy / coin ops can't block a route: if the op left
+        // every traversal-relevant object untouched, skip the check.
+        if (guardSig(pre).equals(guardSig(edObjs))) return;
+        int hero = customDesignChar(editLevel);
+        List<LObj> coursePost = edRoomMode ? edCourseStash : edObjs;
+        List<LObj>[] roomsPost = editorRoomsSnapshot();
+        if (guardVerdict(coursePost, roomsPost, hero) != GV_IMPOSSIBLE) return;
+        // Proven impossible NOW — but was it already? Rebuild the pre-op
+        // state (in room mode the undo snapshot belongs to the room).
+        List<LObj> coursePre; List<LObj>[] roomsPre;
+        if (edRoomMode) {
+            coursePre = edCourseStash;
+            roomsPre = edRooms.clone();
+            roomsPre[edRoomId] = pre;
+        } else { coursePre = pre; roomsPre = edRooms; }
+        if (guardVerdict(coursePre, roomsPre, hero) == GV_IMPOSSIBLE) return;   // already impossible: never trapped
+        // REFUSE: restore the op's own snapshot and consume it.
+        guardBusy = true;
+        undoStack.remove(undoStack.size() - 1);
+        edObjs.clear();
+        for (LObj o : pre) edObjs.add(o.copy());
+        clearEdSel();
+        editorRebuild();
+        guardBusy = false;
+        showToast("THAT MAKES THE COURSE IMPOSSIBLE — " + CAST_NAMES[hero] + " CAN'T GET THROUGH");
+        sfx(Snd.BUMP);
+    }
+
     /** A tapped report row: close the panel, pan the editor camera to the
      *  object (entering its room when needed) and flash its outline. */
     void locateFinding(VFind f) {
@@ -2514,7 +2799,7 @@ public class GameView extends View {
     }
     // ---- VERIFY panel (§3.8) ----
     float verifyRowH() { return C * 2.9f; }
-    float verifyListTop() { return panelY() + C * 4.6f + (verifyAiLine != null ? C * 2.6f : 0); }
+    float verifyListTop() { return panelY() + C * 4.6f + (verifyGuardLine != null ? C * 2.6f : 0) + (verifyAiLine != null ? C * 2.6f : 0); }
     float verifyListBot() { return panelY() + panelH() - C * 5.2f; }
     void layoutVerify() {
         float px = panelX(), py = panelY(), pw = panelW(), ph = panelH();
@@ -2528,6 +2813,11 @@ public class GameView extends View {
         drawPanelFrame(cv, px, py, pw, ph, "VERIFY — THE MAP SAYS…");
         textPx(cv, "STATIC CHECK — WATCH IS THE FINAL JUDGE", px + pw / 2f, py + C * 3.9f, C * 0.95f, th().panelDim, Paint.Align.CENTER);
         float ly = verifyListTop();
+        if (verifyGuardLine != null) {
+            float gy = ly - (verifyAiLine != null ? C * 2.6f : 0);
+            roundRectPx(cv, px + C * 1.2f, gy - C * 2.5f, pw - C * 2.4f, C * 2.2f, C * 0.4f, th().pill);
+            textPx(cv, verifyGuardLine, px + pw / 2f, gy - C * 1.05f, C * 1.0f, th().accent, Paint.Align.CENTER);
+        }
         if (verifyAiLine != null) {
             roundRectPx(cv, px + C * 1.2f, ly - C * 2.5f, pw - C * 2.4f, C * 2.2f, C * 0.4f, th().pill);
             textPx(cv, verifyAiLine, px + pw / 2f, ly - C * 1.05f, C * 1.0f, th().accent2, Paint.Align.CENTER);
@@ -2740,7 +3030,16 @@ public class GameView extends View {
         for (int i = 0; i < 8; i++) gearOwned[i] = prefs.getBoolean("gear_" + i, false);   // v1.2 gear (Phase A)
         for (int z = 0; z < 5; z++) shardMask[z] = prefs.getInt("shards_" + z, 0) & 0xF;   // v1.3 Star Shards (§4.1)
         // v0.95 persisted state
-        setRinger = prefs.getBoolean("set_ringer", true);
+        // v2.3-beta15: RINGER RESPECT used to default ON — on any phone
+        // left on vibrate/silent the whole game went mute while the
+        // Settings sliders looked healthy (Jeff's silent phone). The
+        // default is OFF now, and a one-time migration flips the
+        // persisted value on installs that carry the old default;
+        // anyone who truly wants it can re-enable it in Settings.
+        if (!prefs.getBoolean("ringer_migrated_v15", false)) {
+            setRinger = false;
+            prefs.edit().putBoolean("set_ringer", false).putBoolean("ringer_migrated_v15", true).apply();
+        } else setRinger = prefs.getBoolean("set_ringer", false);
         onboardDone = prefs.getBoolean("onboard_done", false);
         String hp = prefs.getString("hidden_pkgs", "");
         if (hp != null && !hp.isEmpty()) for (String s : hp.split(",")) if (!s.isEmpty()) hiddenPkgs.add(s);
@@ -3422,6 +3721,12 @@ public class GameView extends View {
             ringerMuted = muted;
             if (snd != null && !muted) snd.setMusicVol(setMusic / 100f);   // restore; musicTick keeps it current
             if (snd != null && muted) snd.setMusicVol(0f);
+            // v2.3-beta15: silence is never unexplained — when the gate
+            // engages, say so, once per session.
+            if (muted && !ringerToastShown) {
+                ringerToastShown = true;
+                showToast("PHONE ON SILENT — GAME MUTED BY RINGER RESPECT");
+            }
         }
     }
 
@@ -13265,6 +13570,16 @@ public class GameView extends View {
         drawActionRow(cv, px, pw, py + C * 66.8f, "REPLAY INTRO", "SHOW", btnSetReplay);   // v0.95
         drawAppOrderRow(cv, px, pw, py + C * 71.0f);   // v0.98
         drawActionRow(cv, px, pw, py + C * 75.2f, "SAFE MODE TEST", "TRY", btnSetSafeTest);   // v0.99 lab: enter Safe Mode on purpose (session only, no crash recorded)
+        // v2.3-beta15: the sound engine's health, in plain sight — a
+        // silent game must be diagnosable from one screenshot. The line
+        // sits between the last action row and the version footer.
+        String sndLine;
+        if (snd != null && snd.running()) sndLine = "SOUND: OK";
+        else if (snd != null && snd.failReason() != null) sndLine = "SOUND: FAILED — " + snd.failReason();
+        else sndLine = "SOUND: OFF";
+        if (sndLine.length() > 46) sndLine = sndLine.substring(0, 46);
+        textPx(cv, sndLine, W / 2f, py + C * 79.3f, C * 1.12f,
+                snd != null && snd.running() ? th().panelDim : 0xFFFF8A7A, Paint.Align.CENTER);
         // v2.2: the build identifies itself at the foot of Settings —
         // version for bug reports, art state so a degraded init (MUST-2)
         // is never silent.
@@ -14539,6 +14854,7 @@ public class GameView extends View {
         if (o.type == O_CLIMB) o.variant = Math.max(6, Math.min(21, o.variant + dir * 3));
         else o.w = Math.max(1, Math.min(popMaxW(o), o.w + dir));
         markDirty(); edTap(); editorRebuild();
+        guardAfterOp();   // v2.3-beta15
     }
 
     // ---------- snapping ----------
@@ -14625,6 +14941,7 @@ public class GameView extends View {
     void startPadHold(int dir) {
         if (!hasSelection()) return;
         pushUndo();
+        padBurstLive = true;   // v2.3-beta15: the guard judges the whole burst when the finger lifts
         applyPadNudge(dir);
         padHoldDir = dir;
         padHoldNextMs = System.currentTimeMillis() + 280;
@@ -14755,7 +15072,7 @@ public class GameView extends View {
                 case PK_NUDGE: padOpen = true; popOpen = false; edTap(); return;
                 case PK_SNAP: setEdSnap(!edSnapOn()); edTap(); return;
                 case PK_VAR:
-                    if (sel != null && hasVariant(sel)) { pushUndo(); cycleVariant(sel); markDirty(); edTap(); editorRebuild(); }
+                    if (sel != null && hasVariant(sel)) { pushUndo(); cycleVariant(sel); markDirty(); edTap(); editorRebuild(); guardAfterOp(); }
                     return;
                 case PK_FLIP:
                     if (multi) groupFlip();
@@ -14772,13 +15089,13 @@ public class GameView extends View {
                         pushUndo();
                         LObj c = sel.copy(); c.x = snap(c.x + 3); c.y = snap(c.y);
                         if (c.type == O_FLAG || c.type == O_START) { showToast("ONLY ONE PER LEVEL"); popOpen = true; }
-                        else { edObjs.add(c); clearEdSel(); edSel = edObjs.size() - 1; markDirty(); edTap(); editorRebuild(); popOpen = true; }
+                        else { edObjs.add(c); clearEdSel(); edSel = edObjs.size() - 1; markDirty(); edTap(); editorRebuild(); guardAfterOp(); popOpen = hasSelection(); }
                     }
                     return;
                 case PK_COPY: copySelection(); popOpen = false; return;
                 case PK_DEL:
                     if (multi) groupDelete();
-                    else if (sel != null) { pushUndo(); edObjs.remove(edSel); clearEdSel(); markDirty(); sfx(Snd.TAP); edBuzz(15); editorRebuild(); }
+                    else if (sel != null) { pushUndo(); edObjs.remove(edSel); clearEdSel(); markDirty(); sfx(Snd.TAP); edBuzz(15); editorRebuild(); guardAfterOp(); }
                     return;
                 case PK_CLOSE: popOpen = false; edTap(); return;
             }
@@ -14880,6 +15197,7 @@ public class GameView extends View {
         else if (o.type == O_GEAR_GATE) showToast("GATE: " + GEAR_NAMES[Math.max(0, Math.min(7, o.variant))] + " — TAP VARIANT TO CHANGE");
         float[] a = anchorOf(o);
         burst(o.x + a[0], o.y - 0.5f, edAccent());
+        guardAfterOp();   // v2.3-beta15: every placement path funnels through here
     }
     LibItem lastPlacedLib = null;   // v1.8: set by the tray paths before placeObject
 
@@ -14936,6 +15254,7 @@ public class GameView extends View {
         sfx(Snd.POWER); edBuzz(10);
         if (dropped > 0) showToast(dropped + " OBJECT(S) DIDN'T FIT THE ROOM — LEFT OUT");
         editorRebuild();
+        guardAfterOp();   // v2.3-beta15
     }
     void groupDelete() {
         if (edSelSet.size() < 2) return;
@@ -14947,6 +15266,7 @@ public class GameView extends View {
         markDirty();
         sfx(Snd.TAP); edBuzz(15);
         editorRebuild();
+        guardAfterOp();   // v2.3-beta15
     }
     void groupDup() {
         if (edSelSet.size() < 2) return;
@@ -14969,6 +15289,7 @@ public class GameView extends View {
         markDirty();
         edTap();
         editorRebuild();
+        guardAfterOp();   // v2.3-beta15
     }
     void groupFlip() {
         if (edSelSet.size() < 2) return;
@@ -14988,6 +15309,7 @@ public class GameView extends View {
         markDirty();
         edTap();
         editorRebuild();
+        guardAfterOp();   // v2.3-beta15
     }
 
     // ---------- v1.8 fill / line construction (§3.4) ----------
@@ -15084,6 +15406,7 @@ public class GameView extends View {
         pushRecent(armedLib);
         if (fillCapped) showToast("THAT'S THE LIMIT FOR ONE DRAG");
         editorRebuild();
+        guardAfterOp();   // v2.3-beta15
     }
 
     /** v1.3 ROOM mode (§3.5): swap the course list for the door's room
@@ -15139,7 +15462,16 @@ public class GameView extends View {
             showToast("SAME AS DEFAULT - NO CUSTOM SAVED");
             return;
         }
-        if (saveCustom(editLevel, edObjs, edWorldW, edRooms)) { edDirty = false; deleteDraft(editLevel); showToast("LEVEL " + (editLevel + 1) + " SAVED!"); }
+        if (saveCustom(editLevel, edObjs, edWorldW, edRooms)) {
+            edDirty = false; deleteDraft(editLevel);
+            // v2.3-beta15: SAVE never blocks — but it reports the guard's
+            // verdict as information, so an already-impossible course
+            // (legacy save, imported code) is saved AND labelled.
+            int sv = guardVerdict(edObjs, edRooms, customDesignChar(editLevel));
+            if (sv == GV_IMPOSSIBLE) showToast("LEVEL " + (editLevel + 1) + " SAVED — AUTO COULDN'T GET THROUGH THIS COURSE");
+            else if (sv == GV_CLEAR) showToast("LEVEL " + (editLevel + 1) + " SAVED — AUTO CAN GET THROUGH IT");
+            else showToast("LEVEL " + (editLevel + 1) + " SAVED!");
+        }
         else showToast("SAVE FAILED");
     }
     void tryExitEditor() {
@@ -15447,15 +15779,15 @@ public class GameView extends View {
                 // deck: selection actions
                 if (edSel >= 0 && edSel < edObjs.size()) {
                     LObj sel = edObjs.get(edSel);
-                    if (tbDel.contains(x, y)) { pushUndo(); edObjs.remove(edSel); clearEdSel(); markDirty(); sfx(Snd.TAP); edBuzz(15); editorRebuild(); return true; }
+                    if (tbDel.contains(x, y)) { pushUndo(); edObjs.remove(edSel); clearEdSel(); markDirty(); sfx(Snd.TAP); edBuzz(15); editorRebuild(); guardAfterOp(); return true; }
                     if (tbFlip.contains(x, y)) { pushUndo(); sel.flip = !sel.flip; if (sel.type == O_GROUND) sel.y = groundY; markDirty(); edTap(); editorRebuild(); return true; }
-                    if (tbVar.contains(x, y) && hasVariant(sel)) { pushUndo(); cycleVariant(sel); markDirty(); edTap(); editorRebuild(); return true; }
+                    if (tbVar.contains(x, y) && hasVariant(sel)) { pushUndo(); cycleVariant(sel); markDirty(); edTap(); editorRebuild(); guardAfterOp(); return true; }
                     if (tbCopy.contains(x, y)) { copySelection(); return true; }
                     if (tbDup.contains(x, y)) {
                         pushUndo();
                         LObj c = sel.copy(); c.x = snap(c.x + 3); c.y = snap(c.y);
                         if (c.type == O_FLAG || c.type == O_START) { showToast("ONLY ONE PER LEVEL"); }
-                        else { edObjs.add(c); clearEdSel(); edSel = edObjs.size() - 1; markDirty(); edTap(); editorRebuild(); }
+                        else { edObjs.add(c); clearEdSel(); edSel = edObjs.size() - 1; markDirty(); edTap(); editorRebuild(); guardAfterOp(); }
                         return true;
                     }
                     if (tbRoom.width() > 0 && tbRoom.contains(x, y)) {   // v1.3: ROOM / EXIT (§3.5)
@@ -15463,8 +15795,8 @@ public class GameView extends View {
                         else if (sel.type == O_DOOR) enterRoomEdit(sel);
                         return true;
                     }
-                    if (tbWm.contains(x, y) && resizable(sel)) { pushUndo(); sel.w = Math.max(1, sel.w - 1); markDirty(); edTap(); editorRebuild(); return true; }
-                    if (tbWp.contains(x, y) && resizable(sel)) { pushUndo(); sel.w = Math.min(maxW(sel), sel.w + 1); markDirty(); edTap(); editorRebuild(); return true; }
+                    if (tbWm.contains(x, y) && resizable(sel)) { pushUndo(); sel.w = Math.max(1, sel.w - 1); markDirty(); edTap(); editorRebuild(); guardAfterOp(); return true; }
+                    if (tbWp.contains(x, y) && resizable(sel)) { pushUndo(); sel.w = Math.min(maxW(sel), sel.w + 1); markDirty(); edTap(); editorRebuild(); guardAfterOp(); return true; }
                     if (edBtnDone.contains(x, y)) { clearEdSel(); edTap(); return true; }
                 }
                 // deck: main buttons (always visible when the tray is closed)
@@ -15715,7 +16047,7 @@ public class GameView extends View {
                         else { armedApp = dragApp; armedLib = null; showToast(dragApp.label.toUpperCase(Locale.US) + " ARMED - TAP LEVEL TO PLACE"); }
                     }
                 } else if (dragMode == 2) {
-                    if (dragMoved) markDirty();
+                    if (dragMoved) { markDirty(); guardAfterOp(); }   // v2.3-beta15: drag-release is an op commit
                     else popOpen = true;   // v2.3-beta13: a tap-select (grabbed, never dragged) opens the pop-up
                 }
                 dragMode = 0; dragLib = null; dragApp = null; dragObjIdx = -1; dragIdxs = null;
@@ -19299,6 +19631,9 @@ public class GameView extends View {
      *  the play HUD bar. */
     void drawEditor(Canvas cv) {
         layoutEditor();
+        // v2.3-beta15: a finished pad burst is an op commit — judge it
+        // once, here, never per nudge.
+        if (padBurstLive && padHoldDir == 0) { padBurstLive = false; guardAfterOp(); }
         // v2.3-beta13: the fine pad's press-and-hold repeat, checked on
         // the frame like the TEST long-press below (first step at 280ms,
         // then every 90ms until the finger lifts — touchEditor's UP

@@ -641,6 +641,33 @@ check("pad: three taps right = +3/16 exactly", x == 10.1875)
 x = 10.0 + 1.0 / 16.0
 check("pad: a step ignores a neighbour edge at 10.2 (no snap in the pad)", x == 10.0625)
 
+print("== impossibility guard wiring (v2.3-beta15) ==")
+# Jeff (2026-12-08 19:59): an edit that PROVES the course impossible is
+# refused + reverted with a warning; uncertainty always allows. The
+# guard's engine lives in guardVerdict (ported in verify_beatability);
+# here we pin the wiring: every op-commit path reaches guardAfterOp,
+# and the refusal consumes the op's own undo snapshot.
+check("guard: engine + hook exist", "int guardVerdict(" in GV and "void guardAfterOp()" in GV)
+check("guard: refusal restores the op's undo snapshot and consumes it",
+      "undoStack.remove(undoStack.size() - 1)" in body(GV, "void guardAfterOp()")
+      and "edObjs.add(o.copy())" in body(GV, "void guardAfterOp()"))
+check("guard: refusal only on proven-NEW impossibility",
+      "guardVerdict(coursePre, roomsPre, hero) == GV_IMPOSSIBLE" in body(GV, "void guardAfterOp()"))
+check("guard: decor/enemy/coin ops skip via the relevance signature",
+      "guardSig(pre).equals(guardSig(edObjs))" in body(GV, "void guardAfterOp()"))
+for fn in ("void placeObject(", "void placeStamp(", "void commitFill(", "void doPaste(",
+           "void groupDelete()", "void groupDup()", "void groupFlip()", "void popResizeAction("):
+    check("guard: %s commits through the guard" % fn.split("(")[0], "guardAfterOp();" in body(GV, fn))
+check("guard: drag-release commits through the guard",
+      "if (dragMoved) { markDirty(); guardAfterOp(); }" in GV)
+check("guard: pad burst ends through the guard (once, not per nudge)",
+      "padBurstLive = true;" in body(GV, "void startPadHold(")
+      and "padBurstLive && padHoldDir == 0" in GV and "guardAfterOp();" in GV)
+check("guard: warning names the course's hero",
+      '"THAT MAKES THE COURSE IMPOSSIBLE — " + CAST_NAMES[hero]' in GV)
+check("guard: VERIFY verdict + SAVE backstop wired",
+      "verifyGuardLine" in GV and "AUTO COULDN'T GET THROUGH THIS COURSE" in body(GV, "void saveEditor()"))
+
 print()
 if fails:
     print("verify_editor: %d FAILURES: %s" % (len(fails), ", ".join(fails)))

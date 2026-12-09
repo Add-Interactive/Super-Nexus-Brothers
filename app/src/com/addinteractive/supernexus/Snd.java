@@ -56,6 +56,12 @@ public class Snd {
 
     boolean running() { return running; }
 
+    // v2.3-beta15: the last start() failure, kept for the Settings
+    // "SOUND:" line — a dead audio engine must be diagnosable from one
+    // screenshot, not swallowed silently (that was Jeff's silent phone).
+    private volatile String failReason = null;
+    String failReason() { return failReason; }
+
     void setMusicVol(float v) {
         musicVol = Math.max(0f, Math.min(1f, v));
         AudioTrack t = musicTrack;
@@ -72,8 +78,11 @@ public class Snd {
             sfxTrack = new AudioTrack(AudioManager.STREAM_MUSIC, SR,
                     AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT,
                     Math.max(min, SR / 2), AudioTrack.MODE_STREAM);
+            if (sfxTrack.getState() != AudioTrack.STATE_INITIALIZED)
+                throw new IllegalStateException("SFX track not initialized");
             sfxTrack.play();
             running = true;
+            failReason = null;
             mixThread = new Thread(this::mixLoop, "snb-sfx");
             mixThread.setPriority(Thread.MIN_PRIORITY + 1);
             mixThread.start();
@@ -84,6 +93,13 @@ public class Snd {
             gen.setPriority(Thread.MIN_PRIORITY);
             gen.start();
         } catch (Exception e) {
+            // v2.3-beta15: record + log the failure (Settings shows it),
+            // drop any half-built track, and stay not-running — the host
+            // retries start() on every resume until the engine is up.
+            failReason = e.getClass().getSimpleName()
+                    + (e.getMessage() != null ? ": " + e.getMessage() : "");
+            android.util.Log.e("SNB-Snd", "audio start failed: " + failReason, e);
+            if (sfxTrack != null) { try { sfxTrack.release(); } catch (Exception ignored) {} sfxTrack = null; }
             running = false;
         }
     }

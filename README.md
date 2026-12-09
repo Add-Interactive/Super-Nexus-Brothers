@@ -2166,6 +2166,50 @@ read-only: its only state is view state, and it touches no gameplay
 code path. All nine harnesses pass (gen / ai / migration / enemy
 physics / gear / boot / editor / beatability / help).
 
+## v2.3-beta15 — THE IMPOSSIBILITY GUARD + THE SOUND FIX (2026-12-08)
+
+Jeff: "As the user builds, if they make an obstacle that makes it
+impossible, give a warning and don't allow it." The builder now
+watches every edit you make — and it also fixes the silence.
+
+- **The builder stops you sealing a course shut.** After any edit
+  that can change the route — placing, dragging, nudging, resizing,
+  deleting, duplicating, pasting, stamping, room edits — the builder
+  re-checks the whole course: can its hero still get from the start
+  to the flag? If the answer is provably NO, the edit is undone on
+  the spot and you get the warning: "THAT MAKES THE COURSE
+  IMPOSSIBLE — NANDO CAN'T GET THROUGH" (it names whichever hero
+  the course belongs to).
+- **Only proof refuses — clever courses are safe.** The check uses
+  the full traversal model: doors and their rooms, tube pairs,
+  springs, movers, conveyors, climbs, and the gear a run can earn
+  inside the course itself. Wall off the path but leave a tube pair
+  around the wall? Allowed — the tube route counts. Widen a pit past
+  jumping? Refused — unless the Spring Soles sit in a reachable room
+  chest, because then the longer jump is real and the gap is legal.
+  And if the checker can't decide, the edit is allowed: it never
+  refuses on a guess.
+- **Old courses are never trapped.** A course that's already
+  impossible (an old save, an imported code) opens, edits and saves
+  exactly as before — saving just tells you the verdict ("AUTO
+  COULDN'T GET THROUGH THIS COURSE") instead of blocking you. The
+  VERIFY panel now leads with the same answer in plain language:
+  "CAN AUTO BEAT IT? — YES / NO / CAN'T TELL".
+- **Sound: the vibrate-mute default is off for good.** RINGER
+  RESPECT used to default ON, which muted the whole game whenever
+  the phone was on vibrate or silent — sliders looking healthy, not
+  a peep. It defaults OFF now, and this update flips the saved
+  setting on existing installs once (if you truly want it, switch it
+  back on in Settings). If it ever does mute you, the game says so
+  out loud: "PHONE ON SILENT — GAME MUTED BY RINGER RESPECT".
+- **Settings now shows the sound engine's health.** A new line at
+  the foot of Settings reads "SOUND: OK" — or "SOUND: FAILED —"
+  with the reason, so any future silence can be diagnosed from one
+  screenshot. Under the hood the engine also logs its failures and
+  retries starting on every resume instead of giving up silently,
+  and the volume rocker now drives media volume while the game is
+  up.
+
 ## v2.3-beta14 — AUTO THE EXPLORER (2026-12-08)
 
 Jeff: "Make the auto player smarter — seek items, and use the doors

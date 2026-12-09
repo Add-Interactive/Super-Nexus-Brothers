@@ -69,6 +69,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onCreate(Bundle s) {
         super.onCreate(s);
+        setVolumeControlStream(android.media.AudioManager.STREAM_MUSIC);   // v2.3-beta15: the volume rocker drives media volume while the game is up
         installCrashHandler();   // v0.99: record + relaunch + Safe Mode boot (see below)
         // v2.2 (CODE_REVIEW MUST-1): NO unconditional FLAG_KEEP_SCREEN_ON.
         // GameView scopes keep-awake to active level play + AUTO via
