@@ -2166,6 +2166,52 @@ read-only: its only state is view state, and it touches no gameplay
 code path. All nine harnesses pass (gen / ai / migration / enemy
 physics / gear / boot / editor / beatability / help).
 
+## v2.3-beta11 — BUILDER EDITS ARE THE LEVEL (2026-12-08)
+
+Jeff, from the builder: "I changed level 12 and saved, but it didn't
+change the AUTO play level. The builder needs to actually change the
+game level and not save separately — so a user can adjust a level,
+then have AUTO play test it out." He was right, and here's the whole
+story: a builder SAVE always wrote the level file, and ordinary play
+always read it — but the AUTO campaign (and the attract/teaser
+showcases) were built on a separate path that never loaded the file
+at all, on an old rule that AUTO only ever plays the factory-seeded
+courses. That rule is retired. **There is now one loader, and every
+way into a level reads it the same way:** tap the level on the map,
+DEMO, the attract rotation, the start-screen teaser, and the AUTO
+campaign all play your saved version. Edit a level, save it, then run
+AUTO from the start screen or the map (CONTINUE — LEVEL 12, say) and
+AUTO plays *your* course, marker platform and all — that's the
+workflow this build exists for.
+
+The details, so nothing surprises you:
+
+- **The header tells you.** A level with a saved edit is marked
+  **· EDITED** in the builder's title bar, and its map node keeps the
+  gold **B** badge it already had.
+- **RESET means everywhere.** The reset confirm now spells it out —
+  "YOUR EDIT IS DELETED — PLAY AND AUTO USE THE ORIGINAL AGAIN" —
+  and that's exactly what it does: one delete, and every path is back
+  on the original seeded course.
+- **Your sky stays live.** The app-icon clouds were never really
+  layout — they're your most-used apps, dealt fresh. A saved edit
+  stores your designed course, and when the game builds it, the
+  clouds are re-dealt from your phone's current apps, exactly like a
+  seeded level. Install or remove apps and an edited level's sky
+  keeps up; it never freezes the app list from the day you saved.
+- **Bosses and hero gates still show up.** Those live in the level's
+  design spec rather than in the saved objects, so an edited boss
+  level (L12's Galehawk included) arms its current spec when it
+  builds — your edit changes the course, not the fight's rules.
+- **Your edits are yours.** They're stored with the rest of your
+  game data, survive updates untouched, and if a saved file ever
+  comes back unreadable the game quietly falls back to the original
+  course instead of breaking the level. Standalone custom levels and
+  level codes work exactly as before.
+
+The AUTO brain itself didn't change — same eyes, same rules, same
+five attempts. It just finally plays the level you actually made.
+
 ## v2.3-beta10 — THE BIGGER GAME (2026-12-08)
 
 Jeff, in the builder at 1.5x zoom: "I feel this is a better size for

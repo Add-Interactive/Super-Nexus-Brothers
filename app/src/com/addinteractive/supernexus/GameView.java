@@ -120,7 +120,7 @@ import java.util.Set;
 public class GameView extends View {
     // ---------- screens ----------
     static final int S_LOAD = 0, S_MAP = 1, S_LEVEL = 2, S_EDIT = 3;
-    static final String BUILD_VERSION = "2.3-beta10";   // v2.2: shown in Settings + HELP > ABOUT (build.sh stamps the same string)
+    static final String BUILD_VERSION = "2.3-beta11";   // v2.2: shown in Settings + HELP > ABOUT (build.sh stamps the same string)
     int screen = S_LOAD;
     float loadT = 0f;   // v0.6: start-screen clock (was the load timer; the start screen no longer auto-advances)
     static final String[] TIPS = {
@@ -1471,7 +1471,7 @@ public class GameView extends View {
     String edTitleText() {
         String nm = edMeta != null && !edMeta.name.isEmpty() ? edMeta.name.toUpperCase(Locale.US)
                 : LEVELS[editLevel].name.toUpperCase(Locale.US);
-        return (editLevel + 1) + " " + nm + (customSet.contains(editLevel) ? " *" : "");
+        return (editLevel + 1) + " " + nm + (customSet.contains(editLevel) ? " · EDITED" : "");   // v2.3-beta11: a saved override is THE level (play + AUTO) — the header says so in words, not a cryptic star
     }
     // ---- TEST FROM HERE (§3.7): session-only spawn override ----
     boolean edTestHeld = false, edTestLpFired = false; long edTestDownMs = 0;
@@ -7002,6 +7002,30 @@ public class GameView extends View {
         if (!hintPowerDone && hintPowerX > 0) plaque(cv, hintPowerX, hintPowerY - 7f + bob, "TRY IT!");
         cv.restore();
     }
+    /** v2.3-beta11: an override stores the DESIGNED layout — its app
+     *  clouds are not layout. The file's O_APP entries are the usage
+     *  distribution as it stood when the author saved: the same frozen
+     *  snapshot the v2.2-beta3 matcher refuses to judge identity by
+     *  (stripAppObjs). A run built from an override therefore strips
+     *  the stored clouds and re-deals this level's slice of the LIVE
+     *  distribution (appsForLevel, spread along the course with
+     *  genWide's own formula), so an edited level's sky tracks
+     *  installs, uninstalls and the usage grant exactly like a seeded
+     *  level's does. The authored objects pass through untouched and
+     *  in order; only the O_APP entries are re-dealt. */
+    List<LObj> withFreshClouds(List<LObj> objs, int idx, float ww) {
+        List<LObj> out = stripAppObjs(objs);
+        List<AppEntry> mine = appsForLevel(idx);
+        int count = mine.size();
+        for (int i = 0; i < count; i++) {
+            AppEntry a = mine.get(i);
+            LObj s = new LObj(O_APP, 16 + (ww - 32) * (count == 1 ? 0.5f : i / (float) (count - 1)), groundY);
+            s.pkg = a.pkg; s.cls = a.cls;
+            out.add(s);
+        }
+        return out;
+    }
+
     void buildForPlay(int idx) {
         // v1.2: per-run gear charges reset with every run build — the
         // Aegis re-forges, the Anchor re-charges (§1.1 G4/G7).
@@ -7014,7 +7038,18 @@ public class GameView extends View {
         // play and retries use the player's selected character.
         heroChar = aiMode == 2 ? (runMeta != null && runMeta.hero >= 0 ? runMeta.hero : designChar(idx)) : selChar;
         lastBuildCustom = custom != null;   // v0.7: customs earn no stars
-        if (custom != null) { srcRooms = loadCustomRooms(idx); buildCustomRuntime(custom, idx, customWorldW(idx)); return; }
+        if (custom != null) {
+            srcRooms = loadCustomRooms(idx);
+            // v2.3-beta11: the level's gates/boss are genWide side-state,
+            // never stored in the file — arm the CURRENT spec explicitly
+            // (the generated objects are discarded; the override's are
+            // the level), and re-deal the app clouds live. Wide files
+            // only: a legacy v1 single-screen layout has no arena
+            // geometry for the wide spec to govern.
+            if (customWorldW(idx) > COLS) genWide(idx);
+            buildCustomRuntime(withFreshClouds(custom, idx, customWorldW(idx)), idx, customWorldW(idx));
+            return;
+        }
         srcRooms = seededRooms(idx); curCustom = false;   // v1.3: room sources for this build (§3.2)
         List<LObj> wide = genWide(idx);
         verifyRoute(wideSegs, wide);
@@ -10528,9 +10563,10 @@ public class GameView extends View {
     }
 
     /** Start a DEMO/ATTRACT session at a level (coins snapshotted, restored at the end).
-     *  v0.6.1: ATTRACT (mode 3) joins the TEASER rotation and builds the seeded
-     *  layout directly (never a saved custom); the DEMO button keeps its
-     *  progression behaviour via buildForPlay. */
+     *  v0.6.1: ATTRACT (mode 3) joins the TEASER rotation and builds via
+     *  buildSeededRun; the DEMO button keeps its progression behaviour via
+     *  buildForPlay. v2.3-beta11: both routes run the shared loader, so a
+     *  builder override is what either one plays. */
     void startDemo(int idx, int mode) {
         aiCoinsSave = coins;
         aiMode = mode;
@@ -10637,12 +10673,16 @@ public class GameView extends View {
 
     /** Start the AUTO campaign (§4.2): entered ONLY from the start screen
      *  or the map, via the v2.3-beta6 start choice (the results card's
-     *  AGAIN is the third door, and it always goes FROM START). Seeded
-     *  layouts only (buildSeededRun — a custom file is never even
-     *  loaded), levels in order from startIdx, unlocks ignored, each
-     *  level run by its designed hero (buildSeededRun sets heroChar from
-     *  designChar; the player's char pref is never written). testMode +
-     *  demoMode are set from the first frame (§4.6). */
+     *  AGAIN is the third door, and it always goes FROM START). Levels
+     *  in order from startIdx, unlocks ignored, each level run by its
+     *  designed hero (buildSeededRun sets heroChar from designChar, or
+     *  an override's meta hero; the player's char pref is never
+     *  written). testMode + demoMode are set from the first frame
+     *  (§4.6). v2.3-beta11: the campaign builds through the shared
+     *  loader (buildSeededRun -> loadCustomOrSeeded) — a builder
+     *  override IS the level AUTO plays, which is the point of the
+     *  feature: adjust a level in the builder, then have AUTO test it.
+     *  The v2.0 seeded-only rule is retired by Jeff's directive. */
     void startAuto(int from, int startIdx) {
         autoFrom = from;
         if (introActive) stopIntro();   // §4.2: from the start screen, AUTO replaces the cinematic cleanly
@@ -14809,11 +14849,34 @@ public class GameView extends View {
         }
     }
 
-    /** Build a SEEDED wide level directly from genWide (never a saved custom),
-     *  for the teaser showcases. Shared by the intro and the map attract. */
+    /** Build a run of a level through the ONE loader every non-editor
+     *  run path shares (v2.3-beta11): the builder's saved override when
+     *  one exists — it IS the level — else the seeded layout straight
+     *  from genWide. Callers: the AUTO campaign (autoRunLevel), the
+     *  ATTRACT demo, the intro teaser. Before beta11 this method
+     *  bypassed the loader entirely (genWide only), so a builder edit
+     *  never reached AUTO: Jeff edited L12, saved, and the campaign
+     *  still played the original. The run plays the level's designed
+     *  hero (an override's meta hero when the author set one), and
+     *  earns nothing — callers latch testMode/demoMode themselves. */
     void buildSeededRun(int idx) {
-        runMeta = null;   // v1.9: teasers are always the seeded layout — no meta
+        List<LObj> custom = loadCustomOrSeeded(idx);
+        if (custom != null) {
+            runMeta = loadMeta(customFile(idx));   // v1.9: the override's meta rides along
+            heroChar = runMeta != null && runMeta.hero >= 0 ? runMeta.hero : designChar(idx);
+            srcRooms = loadCustomRooms(idx);
+            // the gates/boss spec is genWide side-state, never stored
+            // in the file: arm the CURRENT one (generated objects
+            // discarded — the override's are the level), clouds live.
+            if (customWorldW(idx) > COLS) genWide(idx);
+            buildCustomRuntime(withFreshClouds(custom, idx, customWorldW(idx)), idx, customWorldW(idx));
+            hearts = 3;
+            aiLastX = hx;
+            return;
+        }
+        runMeta = null;   // v1.9: a seeded run carries no meta
         heroChar = designChar(idx);   // v0.9: teasers run the designed character
+        srcRooms = seededRooms(idx); curCustom = false;   // mirror buildForPlay's seeded branch (was: left stale from the previous build)
         List<LObj> wide = genWide(idx);
         verifyRoute(wideSegs, wide);
         buildRuntime(wide, idx, wideSegs, COLS * 5f, wideLava);
@@ -14856,9 +14919,11 @@ public class GameView extends View {
         return idx;
     }
 
-    /** Build the intro run for a level: seeded layout straight from genWide
-     *  so a saved custom never leaks into the showcase (any level, locked or
-     *  not — this is a teaser). Learning lists survive (the AI keeps notes). */
+    /** Build the intro run for a level through the shared loader
+     *  (buildSeededRun): a builder override IS the level, so the
+     *  showcase shows the edited course too (v2.3-beta11; any level,
+     *  locked or not — this is a teaser). Learning lists survive
+     *  (the AI keeps notes). */
     void buildIntroRun(int idx) {
         buildSeededRun(idx);
     }
@@ -18463,14 +18528,16 @@ public class GameView extends View {
         boolean isExit = "exit".equals(modal);
         boolean isDraft = "draft".equals(modal);   // v1.8 (§3.13)
         boolean isOver = "overwrite".equals(modal);   // v1.9 (§3.11/§3.12)
+        boolean isReset = !isExit && !isDraft && !isOver;
         // v1.0 kit frame; the question moves up into the ribbon.
         drawPanelFrame(cv, px, py, pw, ph, isDraft ? "UNSAVED DRAFT" : isExit ? "UNSAVED CHANGES" : isOver ? "SLOT TAKEN" : "RESET LEVEL?");
         textPx(cv, isDraft ? "THE MASCOT FOUND UNSAVED WORK FROM LAST TIME"
                 : isExit ? "SAVE BEFORE LEAVING THE BUILDER?" : isOver ? "THIS SLOT ALREADY HAS A CUSTOM LEVEL."
-                : "RESTORE THE SEEDED DEFAULT LAYOUT?",
+                : "RESTORE THE ORIGINAL SEEDED LAYOUT?",
                 W / 2f, py + C * 4.4f, C * 1.0f, th().panelDim, Paint.Align.CENTER);
         if (isDraft) textPx(cv, "RESUME IT, OR THROW IT AWAY?", W / 2f, py + C * 5.9f, C * 1.0f, th().panelDim, Paint.Align.CENTER);
         if (isOver) textPx(cv, "REPLACE IT? THE OLD ONE IS GONE FOR GOOD.", W / 2f, py + C * 5.9f, C * 1.0f, th().panelDim, Paint.Align.CENTER);
+        if (isReset) textPx(cv, "YOUR EDIT IS DELETED — PLAY AND AUTO USE THE ORIGINAL AGAIN.", W / 2f, py + C * 5.9f, C * 0.92f, th().panelDim, Paint.Align.CENTER);   // v2.3-beta11: an override is THE level everywhere, so RESET says what restoring means everywhere
         float bw = pw * 0.28f, bh = C * 3.2f, byy = py + ph - bh - C * 1.1f;
         pixelButton(cv, mBtn1, px + pw * 0.04f, byy, bw, bh, isDraft ? "RESUME" : isExit ? "SAVE+EXIT" : isOver ? "REPLACE" : "RESET", isDraft || isOver ? th().btnOk : 0xFFE63946, 0xFFFFFFFF);
         if (isExit) pixelButton(cv, mBtn2, px + pw * 0.36f, byy, bw, bh, "DISCARD", 0xFF5A6272, 0xFFFFFFFF);

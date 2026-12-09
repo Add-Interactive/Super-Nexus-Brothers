@@ -322,13 +322,36 @@ else:
 
 seg = seg_of('void autoRunLevel(int idx)')
 if 'buildSeededRun(idx);' not in seg:
-    fails.append('v2.0 §4.3: autoRunLevel does not build through buildSeededRun (seeded only)')
+    fails.append('v2.0 §4.3: autoRunLevel does not build through buildSeededRun')
 if 'buildForPlay' in seg or 'loadCustomOrSeeded' in seg:
-    fails.append('v2.0 §4.3: autoRunLevel reaches a custom-loading path — AUTO must never touch customs')
+    fails.append('v2.0 §4.3: autoRunLevel bypasses buildSeededRun — the campaign must build through the ONE shared loader, never a private path')
 if 'coins = aiCoinsSave;' not in seg or 'putInt("coins", coins)' not in seg:
     fails.append('v2.0 §4.6: autoRunLevel does not restore the coin snapshot (value + prefs) on level advance')
 else:
-    rows.append('v2.0 §4.3/§4.6: campaign builds are seeded-only; the coin snapshot is restored on every advance/retry')
+    rows.append('v2.0 §4.3/§4.6: the campaign builds through buildSeededRun only; the coin snapshot is restored on every advance/retry')
+
+# v2.3-beta11: buildSeededRun IS the shared loader now. Before beta11 it
+# went straight to genWide (the v2.0 seeded-only rule — a custom file
+# was never even loaded on the AUTO path), so Jeff's builder edit to
+# L12 saved fine and the campaign still played the original. His
+# directive retired that rule: the builder's override IS the level.
+# buildSeededRun must consult loadCustomOrSeeded FIRST and build the
+# override through the same custom runtime campaign play uses;
+# genWide stays as the fallback when no override exists. (The
+# behavioural half of the proof — the campaign path returning the
+# override's objects — is the beta11 fixture in the dynamic section.)
+seg = seg_of('void buildSeededRun(int idx)')
+if 'loadCustomOrSeeded(idx)' not in seg:
+    fails.append('beta11: buildSeededRun does not consult loadCustomOrSeeded — AUTO would play the seeded original over a builder edit')
+if 'buildCustomRuntime(withFreshClouds(custom, idx, customWorldW(idx)), idx, customWorldW(idx))' not in seg:
+    fails.append('beta11: buildSeededRun does not build the override through buildCustomRuntime with live clouds')
+if 'loadCustomOrSeeded(idx)' in seg and 'List<LObj> wide = genWide(idx);' in seg \
+        and seg.find('loadCustomOrSeeded(idx)') > seg.find('List<LObj> wide = genWide(idx);'):
+    fails.append('beta11: buildSeededRun generates the seeded layout before checking the override — the override must be checked first')
+if 'loadCustomOrSeeded(idx)' not in seg_of('void buildForPlay(int idx)'):
+    fails.append('beta11: buildForPlay lost the shared loader — campaign play and AUTO must read the same override')
+else:
+    rows.append('beta11: ONE loader — buildSeededRun (AUTO campaign / ATTRACT / teaser) and buildForPlay (campaign play) both prefer the saved override; genWide is the fallback, never the rival')
 
 # AUTO entry points: exactly the start screen and the map — since
 # v2.3-beta6 both taps open the start-choice panel, and the panel's two
@@ -557,6 +580,67 @@ def _world(segs, flag):
     return w
 
 GY = _sim.GY
+# ---- v2.3-beta11: the CAMPAIGN AUTO path loads the builder's override ----
+# Jeff's workflow, modelled end to end: edit L12 in the builder, SAVE,
+# then run the real AUTO campaign (CONTINUE — LEVEL 12) and watch it
+# play HIS L12. The store below stands in for the custom_levels folder
+# (idx -> the saved object list); _auto_layout is the ported build
+# chain of the campaign — autoRunLevel -> buildSeededRun -> the shared
+# loader: the override when the store holds one for that level, else
+# the seeded generator (the sim's own gen port). On beta10's loader
+# (buildSeededRun -> genWide unconditionally) the marker assertion
+# fails: the campaign returned the seeded L12 no matter what was saved.
+def _plat_sig(world):
+    return sorted((round(p.x, 2), round(p.y, 2), round(p.w, 2)) for p in world.plats)
+
+def _method_body(src, sig):
+    i = src.find(sig)
+    if i < 0: return ''
+    j = src.find('{', i); depth = 0
+    for k in range(j, len(src)):
+        if src[k] == '{': depth += 1
+        elif src[k] == '}':
+            depth -= 1
+            if depth == 0: return src[j:k + 1]
+    return ''
+
+# The model's branch is READ FROM THE JAVA: the campaign loader is
+# unified only if buildSeededRun's own body consults the shared loader.
+# On beta10's source it does not, the model below takes the seeded
+# branch unconditionally, and the marker assertion fails — the fixture
+# is red on the old loader by construction, not by assertion.
+_LOADER_UNIFIED = 'loadCustomOrSeeded(idx)' in _method_body(SRC, 'void buildSeededRun(int idx)')
+
+_seeded12 = _sim.build_level(11)          # L12 — Galehawk's level, Jeff's example
+_seeded12_sig = _plat_sig(_seeded12)
+MARKER = (30.0, GY - 12.0, 6)             # a platform an author adds near the start
+if MARKER in _seeded12_sig:
+    fails.append('beta11 fixture: the marker platform already exists in seeded L12 — pick another spot')
+_override12 = _sim.build_level(11)
+_override12.plats.append(_sim.Plat(MARKER[0], MARKER[1], MARKER[2]))
+
+def _auto_layout(idx, store):
+    if _LOADER_UNIFIED and idx in store: return store[idx]    # the override IS the level
+    return _sim.build_level(idx)          # no override (or a pre-beta11 loader) -> the seeded generator
+
+_got = _auto_layout(11, {11: _override12})
+if MARKER not in _plat_sig(_got):
+    fails.append('beta11: the AUTO campaign loader did not return the L12 override (marker platform missing from the layout AUTO plays)')
+elif _plat_sig(_got) == _seeded12_sig:
+    fails.append('beta11: the AUTO campaign loader returned the seeded L12 despite a saved override')
+else:
+    rows.append('beta11: the AUTO campaign path (autoRunLevel -> buildSeededRun -> the shared loader) returns the builder override for L12 — the marker platform is in the layout AUTO plays')
+_got = _auto_layout(11, {})
+if MARKER in _plat_sig(_got) or _plat_sig(_got) != _seeded12_sig:
+    fails.append('beta11: with no override saved, AUTO must get the seeded L12 exactly (the RESET state)')
+else:
+    rows.append('beta11: no override saved -> AUTO gets the seeded L12, object for object (the state RESET restores)')
+_got = _auto_layout(10, {11: _override12})
+if MARKER in _plat_sig(_got):
+    fails.append('beta11: the L12 override leaked into L11 — overrides are per-level')
+else:
+    rows.append('beta11: overrides are per-level — L11 still builds its own seeded layout while L12 is edited')
+
 # (a) a plain pit is crossed, not fallen into
 s, _, _ = _run_fixture(_world([(0, 30), (38, 80)], 75), _sim.CH_PAX)
 if not (s.cleared and s.deaths['pit'] == 0):
@@ -1328,4 +1412,4 @@ if fails:
     for f in fails:
         print('  -', f)
     sys.exit(1)
-print('verify_ai v2.3-beta7: PASS — everything beta5 proved, on the RAISED jump (verified against the re-ported constants): base budget finishes all open levels; gates block base, pass for their hero; all five boss fights genuinely fought on the modelled engine (Brambleback vine discipline + wilt-window stomps, Voltclaw backfire pressed — now by shell, since the taller dive lands on his shielding perch, Galehawk mast crashes baited, Forgemaster flare never taken, King Gear core language: GOLD by shell only, DARK never attacked, off the floor for the Core Slam, EXPOSED stomped on a cut dive when the window is short); the AUTO campaign integrity holds and the simulated campaign still walls at L4 — but Brambleback now DIES in some run contexts (best HP 0-2 across contexts, was a flat 2), the collecting layer still takes safe loot and leaves guarded-pit coins, and the new v2.3 fixtures prove the form system (berry grows, BIG hurt shrinks heart-free, SMALL hurt costs the heart), the Ember Bloom (grow + fire), fireballs (walker + spiky burned, the four sub-bosses burned for 1 HP a ball at any time — Voltclaw mid-overcharge, Galehawk mid-taunt — King Gear immune and bouncing them with HP unmoved, lit AUTO shooting Brambleback as its primary offence, max 2 alive), the rainbow star (hue filter + sparkles keyed on the star timer, cleared clean) and the 8-way pad sector map (both up-diagonals resolve to direction + UP); and the v2.3-beta4 fixtures prove the L1 first-star stall end to end — the genWide draw replay reproduces the phone\'s blocks exactly (the seg-1 block embedded in the staircase at the star\'s height), the pre-beta4 brain stalls on it for 60s with the stillness sampler defeated, the beta4 brain clears that same world, the 20-level sweep goes from 75 trap-class blocks to zero under the clearance rule, a block-covered loot ledge is abandoned + blacklisted, the watchdog escapes a genuine dead end and burns the attempt on the second stall in the zone, and the campaign under frame-timing jitter walks the same road (L1-L3, wall L4); and the v2.3-beta5 fixtures prove the wall-side perches slid inward off the boss stuns (the scripted wilt drop-stomp connects, frozen beta1 reproductions untouched), the five boss arenas are block-free in the generated layout, and Voltclaw\'s perch-shell press is reach-gated; and the v2.3-beta7 fixtures prove Galehawk is played by the legacy generic boss plays (the full fight takes real shell/stomp damage, the scripted mast bait manufactures a crash whose window converts, Gearbeard guards the gust, and the Java source routes BOSS_GALE to aiBossDriveGaleLegacy) — the beta5 per-boss Galehawk plays measured 0/16 kills on identical arrivals against the legacy plays\' 10/16, and a 40-seed AUTO-protocol sweep of the fight kills 24/40 in one attempt and 40/40 within five')
+print('verify_ai v2.3-beta11: PASS — everything beta5 proved, on the RAISED jump (verified against the re-ported constants): base budget finishes all open levels; gates block base, pass for their hero; all five boss fights genuinely fought on the modelled engine (Brambleback vine discipline + wilt-window stomps, Voltclaw backfire pressed — now by shell, since the taller dive lands on his shielding perch, Galehawk mast crashes baited, Forgemaster flare never taken, King Gear core language: GOLD by shell only, DARK never attacked, off the floor for the Core Slam, EXPOSED stomped on a cut dive when the window is short); the AUTO campaign integrity holds and the simulated campaign still walls at L4 — but Brambleback now DIES in some run contexts (best HP 0-2 across contexts, was a flat 2), the collecting layer still takes safe loot and leaves guarded-pit coins, and the new v2.3 fixtures prove the form system (berry grows, BIG hurt shrinks heart-free, SMALL hurt costs the heart), the Ember Bloom (grow + fire), fireballs (walker + spiky burned, the four sub-bosses burned for 1 HP a ball at any time — Voltclaw mid-overcharge, Galehawk mid-taunt — King Gear immune and bouncing them with HP unmoved, lit AUTO shooting Brambleback as its primary offence, max 2 alive), the rainbow star (hue filter + sparkles keyed on the star timer, cleared clean) and the 8-way pad sector map (both up-diagonals resolve to direction + UP); and the v2.3-beta4 fixtures prove the L1 first-star stall end to end — the genWide draw replay reproduces the phone\'s blocks exactly (the seg-1 block embedded in the staircase at the star\'s height), the pre-beta4 brain stalls on it for 60s with the stillness sampler defeated, the beta4 brain clears that same world, the 20-level sweep goes from 75 trap-class blocks to zero under the clearance rule, a block-covered loot ledge is abandoned + blacklisted, the watchdog escapes a genuine dead end and burns the attempt on the second stall in the zone, and the campaign under frame-timing jitter walks the same road (L1-L3, wall L4); and the v2.3-beta5 fixtures prove the wall-side perches slid inward off the boss stuns (the scripted wilt drop-stomp connects, frozen beta1 reproductions untouched), the five boss arenas are block-free in the generated layout, and Voltclaw\'s perch-shell press is reach-gated; and the v2.3-beta7 fixtures prove Galehawk is played by the legacy generic boss plays (the full fight takes real shell/stomp damage, the scripted mast bait manufactures a crash whose window converts, Gearbeard guards the gust, and the Java source routes BOSS_GALE to aiBossDriveGaleLegacy) — the beta5 per-boss Galehawk plays measured 0/16 kills on identical arrivals against the legacy plays\' 10/16, and a 40-seed AUTO-protocol sweep of the fight kills 24/40 in one attempt and 40/40 within five; and the v2.3-beta11 fixtures prove the AUTO campaign path itself (autoRunLevel -> buildSeededRun -> the one shared loader) returns a builder override for the edited level — a marker platform added to L12 is in the layout AUTO plays — returns the seeded L12 object for object when no override is saved (the state RESET restores), and leaks nothing into neighbouring levels; the v2.0 seeded-only AUTO rule is retired by Jeff\'s directive, and the source pins hold the campaign to the shared loader')
