@@ -2166,6 +2166,30 @@ read-only: its only state is view state, and it touches no gameplay
 code path. All nine harnesses pass (gen / ai / migration / enemy
 physics / gear / boot / editor / beatability / help).
 
+## v2.3-beta19 — SOUND, FIXED FOR REAL (2026-12-08)
+
+The Settings line did its job: on some phones the sound engine was
+failing to start at all — it had exactly one audio setup to try,
+and if your phone didn't like that one, the game stayed silent
+forever. This time it's fixed properly:
+
+- **Sound startup is a ladder now.** The game tries several audio
+  configurations in order — the modern audio API, different sample
+  rates, mono then stereo — and keeps the first one your phone
+  actually accepts, checking each one really switched on before
+  trusting it.
+- **The music follows wherever the ladder lands.** If your phone
+  settles on a different sample rate, the whole score is
+  synthesized at that rate, so the tunes play at the right pitch
+  and speed — never chipmunked, never dragged. On phones that take
+  the first choice, the sound is sample-for-sample the beta18
+  score.
+- **Settings tells the whole truth.** A working engine reads
+  SOUND: OK — plus the configuration it settled on, if it needed a
+  fallback. If anything still fails, the reason now prints in full
+  across two lines instead of cutting off mid-word, and a music-only
+  failure no longer takes the sound effects down with it.
+
 ## v2.3-beta18 — THE SCORE (2026-12-08)
 
 The game has a real soundtrack now — a whole original score,

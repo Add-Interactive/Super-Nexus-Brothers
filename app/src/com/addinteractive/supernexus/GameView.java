@@ -120,7 +120,7 @@ import java.util.Set;
 public class GameView extends View {
     // ---------- screens ----------
     static final int S_LOAD = 0, S_MAP = 1, S_LEVEL = 2, S_EDIT = 3;
-    static final String BUILD_VERSION = "2.3-beta18";   // v2.2: shown in Settings + HELP > ABOUT (build.sh stamps the same string)
+    static final String BUILD_VERSION = "2.3-beta19";   // v2.2: shown in Settings + HELP > ABOUT (build.sh stamps the same string)
     int screen = S_LOAD;
     float loadT = 0f;   // v0.6: start-screen clock (was the load timer; the start screen no longer auto-advances)
     static final String[] TIPS = {
@@ -13553,6 +13553,17 @@ public class GameView extends View {
 
     /** Settings panel: music/SFX sliders + haptics/attract/intro toggles.
      *  Reachable from the pause menu, the map and the start screen. */
+    /** v2.3-beta19: wrap the Settings sound line over at most two
+     *  lines of 46 chars, breaking on a space where one is near —
+     *  the beta15 one-liner hard-truncated the failure reason that
+     *  mattered ("IllegalArgumentException: Inva…"). */
+    static String[] wrapSndFooter(String s) {
+        if (s.length() <= 46) return new String[]{s, null};
+        int cut = s.lastIndexOf(' ', 46);
+        if (cut < 20) cut = 46;
+        return new String[]{s.substring(0, cut), s.substring(cut).trim()};
+    }
+
     void drawSettings(Canvas cv) {
         float pw = W * 0.88f, px = (W - pw) / 2f, ph = C * 89.5f, py = (H - ph) / 2f;   // v0.98: panel grew for the APP ORDER row + CLOSE clearance (v0.97: 73.8); v0.99: grew again for the SAFE MODE TEST lab row; v2.2: +5 for the version/art footer line
         setPanel.set(px, py, px + pw, py + ph);
@@ -13582,13 +13593,21 @@ public class GameView extends View {
         // v2.3-beta15: the sound engine's health, in plain sight — a
         // silent game must be diagnosable from one screenshot. The line
         // sits between the last action row and the version footer.
+        // v2.3-beta19: the reason is never cut mid-word again (the
+        // beta18 screenshot died at "Inva…") — it wraps over two lines,
+        // and a healthy engine that needed a fallback audio
+        // configuration names the one it settled for.
         String sndLine;
-        if (snd != null && snd.running()) sndLine = "SOUND: OK";
-        else if (snd != null && snd.failReason() != null) sndLine = "SOUND: FAILED — " + snd.failReason();
+        String sndFail = snd != null ? snd.failReason() : null;
+        boolean sndOk = snd != null && snd.running() && sndFail == null;
+        if (sndOk) sndLine = "SOUND: OK" + snd.rateNote();
+        else if (sndFail != null) sndLine = "SOUND: FAILED — " + sndFail;
         else sndLine = "SOUND: OFF";
-        if (sndLine.length() > 46) sndLine = sndLine.substring(0, 46);
-        textPx(cv, sndLine, W / 2f, py + C * 79.3f, C * 1.12f,
-                snd != null && snd.running() ? th().panelDim : 0xFFFF8A7A, Paint.Align.CENTER);
+        String[] sndWrap = wrapSndFooter(sndLine);
+        textPx(cv, sndWrap[0], W / 2f, py + C * (sndWrap[1] == null ? 79.3f : 78.55f), C * 1.12f,
+                sndOk ? th().panelDim : 0xFFFF8A7A, Paint.Align.CENTER);
+        if (sndWrap[1] != null)
+            textPx(cv, sndWrap[1], W / 2f, py + C * 80.05f, C * 1.12f, 0xFFFF8A7A, Paint.Align.CENTER);
         // v2.2: the build identifies itself at the foot of Settings —
         // version for bug reports, art state so a degraded init (MUST-2)
         // is never silent.

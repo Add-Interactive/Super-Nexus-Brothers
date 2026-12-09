@@ -1,7 +1,7 @@
 package com.addinteractive.supernexus;
 
+import android.media.AudioAttributes;
 import android.media.AudioFormat;
-import android.media.AudioManager;
 import android.media.AudioTrack;
 
 import java.util.ArrayList;
@@ -25,9 +25,34 @@ import java.util.Random;
  *
  *  Lifecycle is owned by GameView: start() on host resume, stop() on host
  *  pause. Every call is guarded — if audio is unavailable the game just
- *  stays silent, never crashes. */
+ *  stays silent, never crashes.
+ *
+ *  v2.3-beta19 SOUND, FIXED FOR REAL — Jeff's beta18 Settings screenshot
+ *  ("SOUND: FAILED — IllegalArgumentException: Inva…") proved start()
+ *  itself throws on his phone: the engine had exactly ONE configuration
+ *  to try (the legacy constructor, the preferred rate, mono) and one
+ *  unchecked assumption inside it — getMinBufferSize's error value was
+ *  masked by Math.max, so a device that rejects that rate/channel combo
+ *  handed the constructor a buffer size it then refused. Startup is now
+ *  a LADDER: the modern Builder API, sample rates in order, mono then
+ *  stereo, every minimum error-checked, and a rung only wins when its
+ *  track reaches STATE_INITIALIZED. The winning configuration is kept
+ *  in sr/chMask/chCount and ALL synthesis reads those fields, so a
+ *  fallback rate renders the same score at the same pitch and tempo —
+ *  every step length, envelope and phase step is computed from sr. */
 public class Snd {
-    static final int SR = 22050;
+    /** The PREFERRED sample rate — the rate the score was composed and
+     *  proven at (hidden_files/render_score.py renders at this rate and
+     *  the shipped tables are unchanged). It is the ladder's first rung;
+     *  the numeral lives on this line only. */
+    static final int SR_PREF = 22050;
+    private static final int[] RATE_LADDER = {SR_PREF, 44100, 48000};
+    private volatile int sr = SR_PREF;
+    private volatile int chMask = AudioFormat.CHANNEL_OUT_MONO;
+    private volatile int chCount = 1;
+    // the configuration the cached buffers (sfxBuf + trackBuf) were
+    // rendered for; start() re-renders them if the ladder lands elsewhere
+    private int builtSr = SR_PREF, builtCh = 1;
 
     /** v2.3-beta18: music track ids — 0..4 are the zone themes;
      *  playMusic() also takes these two specials. */
@@ -62,11 +87,35 @@ public class Snd {
 
     boolean running() { return running; }
 
-    // v2.3-beta15: the last start() failure, kept for the Settings
+    // v2.3-beta15: the last audio failure, kept for the Settings
     // "SOUND:" line — a dead audio engine must be diagnosable from one
     // screenshot, not swallowed silently (that was Jeff's silent phone).
+    // v2.3-beta19: the record is STAGE-tagged ("sfx-track: …",
+    // "music-track: …", "mixer-thread: …") with the exception class and
+    // its FULL message — never truncated at the source — and every
+    // failure is also Log.e'd under SNB-Snd.
     private volatile String failReason = null;
     String failReason() { return failReason; }
+
+    private static String describe(String stage, Exception e) {
+        return stage + ": " + e.getClass().getSimpleName()
+                + (e.getMessage() != null ? ": " + e.getMessage() : "");
+    }
+
+    private void recordFail(String stage, Exception e) {
+        failReason = describe(stage, e);
+        android.util.Log.e("SNB-Snd", "audio " + stage + " failed: " + failReason, e);
+    }
+
+    /** "" on the preferred configuration; otherwise what the ladder
+     *  settled for, so Settings can show e.g. "SOUND: OK · 44100HZ". */
+    String rateNote() {
+        if (sr == SR_PREF && chCount == 1) return "";
+        String s = "";
+        if (sr != SR_PREF) s += " · " + sr + "HZ";
+        if (chCount == 2) s += " · STEREO";
+        return s;
+    }
 
     void setMusicVol(float v) {
         musicVol = Math.max(0f, Math.min(1f, v));
@@ -76,39 +125,138 @@ public class Snd {
 
     void setSfxVol(float v) { sfxVol = Math.max(0f, Math.min(1f, v)); }
 
+    /** v2.3-beta19: one ladder rung — build a track with the modern
+     *  Builder API (media attributes, not the deprecated stream-type
+     *  constructor) and prove it reached STATE_INITIALIZED. The rung's
+     *  minimum buffer is ERROR-CHECKED first: getMinBufferSize returns
+     *  ERROR / ERROR_BAD_VALUE (<= 0) for a rate+channel combo the
+     *  device does not have, and the pre-beta19 code masked that value
+     *  with Math.max and handed the constructor a size it refused.
+     *  Returns null and appends the reason to errs when this
+     *  configuration is unusable here; bufBytes is a floor for stream
+     *  tracks and the exact size for static ones (the max() with the
+     *  device minimum covers both). */
+    private AudioTrack tryTrack(int rate, int ch, int mode, int bufBytes, String stage, StringBuilder errs) {
+        int channels = ch == AudioFormat.CHANNEL_OUT_STEREO ? 2 : 1;
+        int min = AudioTrack.getMinBufferSize(rate, ch, AudioFormat.ENCODING_PCM_16BIT);
+        if (min <= 0) {
+            String d = stage + ": getMinBufferSize=" + min + " @ " + rate + "Hz x" + channels;
+            android.util.Log.e("SNB-Snd", "audio rung unusable: " + d);
+            if (errs.length() > 0) errs.append(" | ");
+            errs.append(d);
+            return null;
+        }
+        int bytes = Math.max(min, bufBytes);
+        bytes -= bytes % (channels * 2);   // whole frames only
+        try {
+            AudioTrack t = new AudioTrack.Builder()
+                    .setAudioAttributes(new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build())
+                    .setAudioFormat(new AudioFormat.Builder()
+                            .setSampleRate(rate)
+                            .setChannelMask(ch)
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .build())
+                    .setBufferSizeInBytes(bytes)
+                    .setTransferMode(mode)
+                    .build();
+            if (t.getState() != AudioTrack.STATE_INITIALIZED) {
+                String d = stage + ": track not STATE_INITIALIZED @ " + rate + "Hz x" + channels;
+                android.util.Log.e("SNB-Snd", "audio rung unusable: " + d);
+                if (errs.length() > 0) errs.append(" | ");
+                errs.append(d);
+                try { t.release(); } catch (Exception ignored) {}
+                return null;
+            }
+            return t;
+        } catch (Exception e) {
+            String d = describe(stage, e);
+            android.util.Log.e("SNB-Snd", "audio rung failed: " + d, e);
+            if (errs.length() > 0) errs.append(" | ");
+            errs.append(d);
+            return null;
+        }
+    }
+
     synchronized void start() {
         if (running) return;
+        // a dead mixer can leave a stale track behind; the retry on
+        // every host resume starts from a clean slate either way
+        if (sfxTrack != null) { try { sfxTrack.release(); } catch (Exception ignored) {} sfxTrack = null; }
+        mixThread = null;
+        // THE LADDER (v2.3-beta19): rates in order, mono then stereo —
+        // the first rung whose track constructs, initializes AND plays
+        // becomes the engine's configuration
+        StringBuilder errs = new StringBuilder();
+        AudioTrack t = null;
+        int pickRate = 0, pickCh = AudioFormat.CHANNEL_OUT_MONO;
+        outer:
+        for (int rate : RATE_LADDER) {
+            for (int ch : new int[]{AudioFormat.CHANNEL_OUT_MONO, AudioFormat.CHANNEL_OUT_STEREO}) {
+                int channels = ch == AudioFormat.CHANNEL_OUT_STEREO ? 2 : 1;
+                AudioTrack cand = tryTrack(rate, ch, AudioTrack.MODE_STREAM, rate * channels, "sfx-track", errs);
+                if (cand == null) continue;
+                try {
+                    cand.play();
+                    t = cand; pickRate = rate; pickCh = ch;
+                    break outer;
+                } catch (Exception e) {
+                    String d = describe("sfx-track", e);
+                    android.util.Log.e("SNB-Snd", "audio rung failed at play(): " + d, e);
+                    if (errs.length() > 0) errs.append(" | ");
+                    errs.append(d);
+                    try { cand.release(); } catch (Exception ignored) {}
+                }
+            }
+        }
+        if (t == null) {
+            // every rung refused: record the whole ladder (the FIRST
+            // rung's reason leads — it is the pre-beta19 failure,
+            // reproduced), log it, and stay not-running; the host
+            // retries start() on every resume until the engine is up
+            failReason = errs.toString();
+            android.util.Log.e("SNB-Snd", "audio start failed: " + failReason);
+            running = false;
+            return;
+        }
+        int pickCount = pickCh == AudioFormat.CHANNEL_OUT_STEREO ? 2 : 1;
+        sr = pickRate; chMask = pickCh; chCount = pickCount;
+        if (pickRate != builtSr || pickCount != builtCh) {
+            // the cached buffers were rendered for another rate: drop
+            // them (zone() is synchronized on this monitor, so no
+            // render can be in flight) and rebuild SFX at the new rate
+            stopMusicLocked();
+            java.util.Arrays.fill(trackBuf, null);
+            buildSfx();
+            builtSr = pickRate; builtCh = pickCount;
+        }
+        sfxTrack = t;
+        running = true;
+        failReason = null;
         try {
-            int min = AudioTrack.getMinBufferSize(SR, AudioFormat.CHANNEL_OUT_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT);
-            sfxTrack = new AudioTrack(AudioManager.STREAM_MUSIC, SR,
-                    AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT,
-                    Math.max(min, SR / 2), AudioTrack.MODE_STREAM);
-            if (sfxTrack.getState() != AudioTrack.STATE_INITIALIZED)
-                throw new IllegalStateException("SFX track not initialized");
-            sfxTrack.play();
-            running = true;
-            failReason = null;
             mixThread = new Thread(this::mixLoop, "snb-sfx");
             mixThread.setPriority(Thread.MIN_PRIORITY + 1);
             mixThread.start();
-            // pre-render the score off the UI thread — the main theme
-            // first: the title screen is already asking for it
+        } catch (Exception e) {
+            recordFail("mixer-thread", e);
+            running = false;
+            if (sfxTrack != null) { try { sfxTrack.release(); } catch (Exception ignored) {} sfxTrack = null; }
+            return;
+        }
+        // pre-render the score off the UI thread — the main theme
+        // first: the title screen is already asking for it
+        try {
             Thread gen = new Thread(() -> {
                 int[] order = {MUSIC_MAIN, 0, 1, 2, 3, 4, MUSIC_BOSS};
-                for (int t : order) zone(t);
+                for (int tr : order) zone(tr);
             }, "snb-music-gen");
             gen.setPriority(Thread.MIN_PRIORITY);
             gen.start();
         } catch (Exception e) {
-            // v2.3-beta15: record + log the failure (Settings shows it),
-            // drop any half-built track, and stay not-running — the host
-            // retries start() on every resume until the engine is up.
-            failReason = e.getClass().getSimpleName()
-                    + (e.getMessage() != null ? ": " + e.getMessage() : "");
-            android.util.Log.e("SNB-Snd", "audio start failed: " + failReason, e);
-            if (sfxTrack != null) { try { sfxTrack.release(); } catch (Exception ignored) {} sfxTrack = null; }
-            running = false;
+            // non-fatal: playMusic renders lazily on first use
+            android.util.Log.e("SNB-Snd", "audio music pre-render thread failed: " + describe("music-track", e), e);
         }
     }
 
@@ -133,6 +281,12 @@ public class Snd {
         musicZone = -1;
     }
 
+    // v2.3-beta19: a failed music track retries at most once per
+    // couple of seconds per track (musicTick asks every frame) and is
+    // recorded under its own stage — SFX keep playing either way.
+    private int musicFailZone = -1;
+    private long musicFailMs = 0;
+
     /** Play track z's loop (0..4 zone themes, MUSIC_MAIN, MUSIC_BOSS).
      *  No-op if already playing it. */
     void playMusic(int z) {
@@ -141,18 +295,45 @@ public class Snd {
             if (z == musicZone && musicTrack != null) return;
             short[] buf = zone(z);
             if (buf == null) return;
+            long now = System.currentTimeMillis();
+            if (z == musicFailZone && now - musicFailMs < 2000) return;
+            // the music track is built with the SAME ladder discipline
+            // (Builder API, error-checked minimum, STATE_INITIALIZED
+            // proof) at the configuration start() settled on; the
+            // static buffer is sized to the rendered loop at that rate
+            StringBuilder errs = new StringBuilder();
+            AudioTrack t = tryTrack(sr, chMask, AudioTrack.MODE_STATIC,
+                    buf.length * chCount * 2, "music-track", errs);
+            if (t == null) {
+                musicFailZone = z; musicFailMs = now;
+                failReason = errs.toString();
+                android.util.Log.e("SNB-Snd", "audio music-track failed: " + failReason);
+                return;
+            }
             try {
-                AudioTrack t = new AudioTrack(AudioManager.STREAM_MUSIC, SR,
-                        AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT,
-                        buf.length * 2, AudioTrack.MODE_STATIC);
-                t.write(buf, 0, buf.length);
+                if (chCount == 1) {
+                    t.write(buf, 0, buf.length);
+                } else {
+                    // stereo fallback: the rendered loop is mono —
+                    // duplicate it into both channels (L=R)
+                    short[] st = new short[buf.length * 2];
+                    for (int i = 0; i < buf.length; i++) st[2 * i] = st[2 * i + 1] = buf[i];
+                    t.write(st, 0, st.length);
+                }
                 t.setLoopPoints(0, buf.length, -1);
                 t.setVolume(musicVol);
                 t.play();
-                AudioTrack old = musicTrack;
-                musicTrack = t; musicZone = z;
-                if (old != null) { try { old.stop(); } catch (Exception ignored) {} old.release(); }
-            } catch (Exception ignored) {}
+            } catch (Exception e) {
+                musicFailZone = z; musicFailMs = now;
+                recordFail("music-track", e);
+                try { t.release(); } catch (Exception ignored) {}
+                return;
+            }
+            AudioTrack old = musicTrack;
+            musicTrack = t; musicZone = z;
+            musicFailZone = -1;
+            if (failReason != null && failReason.startsWith("music-track")) failReason = null;
+            if (old != null) { try { old.stop(); } catch (Exception ignored) {} old.release(); }
         }
     }
 
@@ -170,6 +351,7 @@ public class Snd {
     private void mixLoop() {
         short[] chunk = new short[1024];
         int[] mix = new int[1024];
+        short[] out = new short[1024 * 2];   // stereo rung: mono mix duplicated L=R
         while (running) {
             for (int i = 0; i < mix.length; i++) mix[i] = 0;
             synchronized (voices) {
@@ -187,8 +369,22 @@ public class Snd {
                 chunk[i] = (short) s;
             }
             if (sfxTrack != null) {
-                try { sfxTrack.write(chunk, 0, chunk.length); }
-                catch (Exception e) { return; }
+                try {
+                    if (chCount == 2) {
+                        for (int i = 0; i < chunk.length; i++) out[2 * i] = out[2 * i + 1] = chunk[i];
+                        sfxTrack.write(out, 0, out.length);
+                    } else {
+                        sfxTrack.write(chunk, 0, chunk.length);
+                    }
+                } catch (Exception e) {
+                    // v2.3-beta19: a dead mixer is a RECORDED failure,
+                    // not a silent one — running drops so the Settings
+                    // footer flips to FAILED and the next host resume
+                    // retries start() from the top of the ladder
+                    recordFail("mixer-thread", e);
+                    running = false;
+                    return;
+                }
             }
         }
     }
@@ -197,15 +393,15 @@ public class Snd {
     private static double mf(int midi) { return 440.0 * Math.pow(2.0, (midi - 69) / 12.0); }
 
     /** One swept tone. wave: 0 square(soft), 1 sine, 2 triangle, 3 saw(soft). */
-    private static short[] tone(double f0, double f1, double dur, int wave, double vol, double noiseAmt, long seed) {
-        int n = Math.max(1, (int) (SR * dur));
+    private short[] tone(double f0, double f1, double dur, int wave, double vol, double noiseAmt, long seed) {
+        int n = Math.max(1, (int) (sr * dur));
         short[] out = new short[n];
         Random rnd = new Random(seed);
         double phase = 0;
         for (int i = 0; i < n; i++) {
             double t = i / (double) n;
             double f = f0 + (f1 - f0) * t;
-            phase += f / SR;
+            phase += f / sr;
             double ph = phase - Math.floor(phase);
             double s;
             switch (wave) {
@@ -215,16 +411,16 @@ public class Snd {
                 default: s = Math.sin(2 * Math.PI * ph);
             }
             if (noiseAmt > 0) s = s * (1 - noiseAmt) + (rnd.nextDouble() * 2 - 1) * noiseAmt;
-            double env = Math.min(1, i / (SR * 0.008)) * Math.pow(1 - t, 1.4);
+            double env = Math.min(1, i / (sr * 0.008)) * Math.pow(1 - t, 1.4);
             out[i] = (short) (s * env * vol * 30000);
         }
         return out;
     }
 
     /** A little note sequence rendered into one buffer (jingles/fanfares). */
-    private static short[] seq(int[] notes, double step, int wave, double vol) {
-        int per = (int) (SR * step);
-        short[] out = new short[per * notes.length + SR / 10];
+    private short[] seq(int[] notes, double step, int wave, double vol) {
+        int per = (int) (sr * step);
+        short[] out = new short[per * notes.length + sr / 10];
         for (int k = 0; k < notes.length; k++) {
             if (notes[k] < 0) continue;
             short[] one = tone(mf(notes[k]), mf(notes[k]), step * 1.15, wave, vol, 0, 77 + k);
@@ -244,13 +440,13 @@ public class Snd {
         sfxBuf[BUMP] = tone(150, 110, 0.09, 0, 0.55, 0.3, 14);
         // spring: rising sweep with a wobble
         {
-            int n = (int) (SR * 0.28); short[] b = new short[n];
+            int n = (int) (sr * 0.28); short[] b = new short[n];
             double ph = 0;
             for (int i = 0; i < n; i++) {
                 double t = i / (double) n;
                 double f = 200 + 1000 * t + 60 * Math.sin(t * 40);
-                ph += f / SR;
-                double env = Math.min(1, i / (SR * 0.006)) * Math.pow(1 - t, 1.1);
+                ph += f / sr;
+                double env = Math.min(1, i / (sr * 0.006)) * Math.pow(1 - t, 1.1);
                 b[i] = (short) (Math.sin(2 * Math.PI * ph) * env * 0.5 * 30000);
             }
             sfxBuf[SPRING] = b;
@@ -264,7 +460,7 @@ public class Snd {
         // v1.6 whoosh: a filtered-noise sweep that dives as it fades —
         // the warp tube swallowing (and spitting out) the hero.
         {
-            int n = (int) (SR * 0.38); short[] b = new short[n];
+            int n = (int) (sr * 0.38); short[] b = new short[n];
             long seed = 1234567L; double lp = 0;
             for (int i = 0; i < n; i++) {
                 double t = i / (double) n;
@@ -593,7 +789,7 @@ public class Snd {
         int steps = T_LEAD[t].length;
         int bars = steps / 8;
         double stepDur = 60.0 / T_TEMPO[t] / 2.0;
-        int per = (int) (SR * stepDur);
+        int per = (int) (sr * stepDur);
         int total = per * steps;
         double[] mix = new double[total];
         // lead: soft square (saw for the castle) with a per-note envelope
@@ -603,11 +799,11 @@ public class Snd {
             double f = mf(m);
             int len = (int) (per * 0.92);
             for (int i = 0; i < len; i++) {
-                double ph = (i * f / SR) % 1.0;
+                double ph = (i * f / sr) % 1.0;
                 double v = T_LEAD_WAVE[t] == 1
                         ? Math.tanh(1.6 * (ph * 2 - 1))
                         : Math.tanh(2.0 * Math.sin(2 * Math.PI * ph));
-                double env = Math.min(1, i / (SR * 0.01)) * (1 - 0.45 * (i / (double) len));
+                double env = Math.min(1, i / (sr * 0.01)) * (1 - 0.45 * (i / (double) len));
                 mix[(s * per + i) % total] += v * env * T_LEAD_GAIN[t];
             }
         }
@@ -619,9 +815,9 @@ public class Snd {
             double f = mf(m);
             int len = (int) (per * T_HARM_LEN[t]);
             for (int i = 0; i < len; i++) {
-                double ph = (i * f / SR) % 1.0;
+                double ph = (i * f / sr) % 1.0;
                 double tri = ph < 0.5 ? (ph * 4 - 1) : (3 - ph * 4);
-                double env = Math.min(1, i / (SR * 0.02)) * Math.min(1, (len - i) / (SR * 0.05));
+                double env = Math.min(1, i / (sr * 0.02)) * Math.min(1, (len - i) / (sr * 0.05));
                 mix[(s * per + i) % total] += tri * env * T_HARM_GAIN[t];
             }
         }
@@ -641,10 +837,10 @@ public class Snd {
                 int s = bar * 8 + at[k];
                 int len = (int) (per * bLen);
                 for (int i = 0; i < len; i++) {
-                    double ph = (i * f / SR) % 1.0;
+                    double ph = (i * f / sr) % 1.0;
                     double tri = ph < 0.5 ? (ph * 4 - 1) : (3 - ph * 4);
                     double sq = Math.tanh(2.0 * Math.sin(2 * Math.PI * ph));
-                    double env = Math.min(1, i / (SR * 0.008)) * (1 - 0.3 * (i / (double) len));
+                    double env = Math.min(1, i / (sr * 0.008)) * (1 - 0.3 * (i / (double) len));
                     mix[(s * per + i) % total] += (tri * 0.7 + sq * 0.3) * env * 0.30;
                 }
             }
@@ -657,26 +853,26 @@ public class Snd {
             int kit = T_DRUM[t];
             int inBar = s % 8;
             if (inBar == 0 || (kit != DRUM_SOFT && inBar == 4)) {
-                int len = (int) (SR * 0.09);
+                int len = (int) (sr * 0.09);
                 double ph = 0;
                 for (int i = 0; i < len; i++) {
                     double f = 120 - 70 * (i / (double) len);
-                    ph += f / SR;
+                    ph += f / sr;
                     mix[(s * per + i) % total] += Math.sin(2 * Math.PI * ph) * (1 - i / (double) len) * (kit == DRUM_SOFT ? 0.28 : 0.32);
                 }
             }
             if (kit == DRUM_FULL && (inBar == 2 || inBar == 6)) {
-                int len = (int) (SR * 0.07);
+                int len = (int) (sr * 0.07);
                 double ph = 0;
                 for (int i = 0; i < len; i++) {
                     double d = 1 - i / (double) len;
-                    ph += 190.0 / SR;
+                    ph += 190.0 / sr;
                     mix[(s * per + i) % total] += (rnd.nextDouble() * 2 - 1) * d * d * 0.16
                             + Math.sin(2 * Math.PI * ph) * d * 0.10;
                 }
             }
             if (s % 2 == 1) {
-                int len = (int) (SR * 0.03);
+                int len = (int) (sr * 0.03);
                 for (int i = 0; i < len; i++)
                     mix[(s * per + i) % total] += (rnd.nextDouble() * 2 - 1) * (1 - i / (double) len) * (kit == DRUM_SOFT ? 0.05 : 0.10);
             }
